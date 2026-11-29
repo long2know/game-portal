@@ -585,7 +585,7 @@ test("Changsha PCM follows fresh commits only and falls back to table cues while
   await expect(changshaOption(page)).toBeDisabled();
   await button(page, "Close dialog").tap();
   await cueInstead(state => meld(state, 3, "chi"));
-  expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe("still:changsha");
+  expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe("inkstone:changsha");
 
   await inspectPack(page, key, "corrupt");
   await page.reload();
