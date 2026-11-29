@@ -88,6 +88,14 @@
   .play:has(> .exposed-panel:not([hidden])):not(:has(> .phone-claim:not([hidden]))) .seat-ledger { display: none; }
 }
 @media (orientation: landscape) and (max-height: 520px) and (min-width: 630px) {
+  .table-actions:has(> .exposed-trigger) {
+    justify-content: flex-end;
+    > .exposed-trigger { flex-basis: auto; inline-size: auto; padding-inline: 8px; }
+    /* The board already shows the claim choices. Keep the live hint out of the rack's grid sizing. */
+    > .action-hint {
+      position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+    }
+  }
   .board-stage .seat-label--right { top: calc(46% - 16px); }
   .play:has(.local-melds > :nth-child(3), .local-melds > .meld-added) .board-stage {
     > :is(.seat-label--left, .seat-label--right) { top: 46%; max-inline-size: 17%; }
@@ -95,5 +103,12 @@
     > .seat-label--near { left: 33%; }
     > .seat-label--far { left: 70%; }
     .seat-inspect > :is(.seat-wind, .seat-ledger) { display: none; }
+  }
+}
+@media (orientation: landscape) and (max-height: 350px) and (min-width: 630px) {
+  .play:not(:has(.local-melds > :nth-child(3), .local-melds > .meld-added)) .board-stage {
+    /* Keep the full-height nameplate beside its actor, not in front of the near wall. */
+    > .seat-label--near { left: 0; transform: none; }
+    > .seat-label--left { top: min(46%, calc(100% - 96px)); }
   }
 }

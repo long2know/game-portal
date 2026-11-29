@@ -493,6 +493,10 @@ for (const [width, height, picked] of [[320, 700, 3], [740, 320, 4], [667, 320, 
           .setProperty(`--safe-${edge}`, `${[10, 22, 13, 25][i]}px`));
       });
     }
+    if (width === 740 || width === 667) {
+      // Reproduce the wrapped action hint with wider text metrics, independently of the host font.
+      await page.addStyleTag({ content: ".action-hint { word-spacing: .1em; letter-spacing: .04em; }" });
+    }
     const before = await rack.boundingBox();
     await settings.focus();
     const offer = phoneClaim(turn);
