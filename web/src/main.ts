@@ -390,7 +390,6 @@ class LanternTable {
         selected: () => this.audio.play("select"),
         results: () => this.openTableDialog(true, true),
         manage: () => this.openTableDialog(),
-        showLastTurns: (content, opener) => this.modal.show("turns", "Last turns", content, opener),
         motionStopped: () => this.finishResultReveal(),
         pause: () => {
           const room = this.bound();
@@ -419,10 +418,16 @@ class LanternTable {
     try {
       const { showSettings } = await import("./settings");
       if (!this.guest || this.modal.root.open) return;
+      const table = this.table;
       this.overlayActions = showSettings({
         guest: this.guest, snapshot: () => this.session.snapshot,
         available: this.session.available && !this.profileBusy, portal: fromPortal,
         audio: this.audio, modal: this.modal, opener: this.settingsButton,
+        reviewTurns: table?.root.isConnected ? () => {
+          if (!table.root.isConnected) return;
+          this.modalClosed();
+          this.modal.show("turns", "Last turns", table.lastTurns.root);
+        } : undefined,
         leave: payload => this.command({ op: "leaveRoom", payload }),
         releasingSeat: () => this.session.releasingSeat,
         save: (name, prefs, form, control, choices) => void this.saveSettings(name, prefs, form, control, choices),

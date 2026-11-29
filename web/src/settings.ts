@@ -13,6 +13,7 @@ interface Settings {
   audio: LanternAudio;
   modal: Modal;
   opener: HTMLButtonElement;
+  reviewTurns?: () => void;
   leave: (payload: Payloads["leaveRoom"]) => boolean;
   releasingSeat: () => boolean;
   save: (name: string, prefs: Preferences, form: HTMLFormElement, control: HTMLButtonElement, choices?: AudioChoices) => void;
@@ -29,7 +30,7 @@ function select(options: [string, string][], value: string): HTMLSelectElement {
   return input;
 }
 
-export function showSettings({ guest, snapshot, available, portal, audio, modal, opener, leave, releasingSeat, save }: Settings): (enabled: boolean) => void {
+export function showSettings({ guest, snapshot, available, portal, audio, modal, opener, reviewTurns, leave, releasingSeat, save }: Settings): (enabled: boolean) => void {
   const name = nameField(guest.displayName);
   name.required = true;
   const preferences = guest.preferences;
@@ -82,6 +83,7 @@ export function showSettings({ guest, snapshot, available, portal, audio, modal,
   const control = submit("Save settings");
   const actions = el("div", "row-actions", control);
   const form = el("form", "form", field("Display name", name), sound.field, music.field);
+  if (reviewTurns) form.prepend(el("div", "row-actions", button("Last turns", "btn secondary", reviewTurns)));
   if (track) form.append(field("Soundtrack", track));
   form.append(el("label", "field", readout, volume), test, audioNote);
   if (voice && recordingKey) {

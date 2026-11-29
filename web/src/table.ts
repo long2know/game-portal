@@ -143,13 +143,12 @@ export interface TableHooks {
   results: () => void;
   pause: () => void;
   manage?: () => void;
-  showLastTurns?: (content: HTMLElement, opener: HTMLButtonElement) => void;
   motionStopped?: () => void;
 }
 
 export class TableView {
   readonly root = el("section", "play");
-  private readonly lastTurns = new LastTurns();
+  readonly lastTurns = new LastTurns();
   private readonly exposed = new MeldViewer(this.root, () => this.hooks.inspectExposed?.());
   private readonly stage = el("div", "board-stage");
   private readonly plane = el("div", "board-plane");
@@ -224,11 +223,8 @@ export class TableView {
     this.optionsButton.title = "Table options";
     this.optionsButton.setAttribute("aria-label", "Table options");
     this.optionsButton.setAttribute("aria-haspopup", "dialog");
-    const recap = button("Last turns", "btn subtle turns-trigger", () => hooks.showLastTurns?.(this.lastTurns.root, recap));
-    recap.setAttribute("aria-haspopup", "dialog");
-    recap.hidden = !hooks.showLastTurns;
     const status = el("div", "turnbar", el("div", "turn-ident", this.phase, this.gameInfo, this.profile),
-      el("div", "turn-tools", recap, this.timer, this.pauseButton, this.optionsButton));
+      el("div", "turn-tools", this.timer, this.pauseButton, this.optionsButton));
     this.profile.hidden = !hooks.portal;
     for (const [group, label] of [[this.replacements, "Kong replacements"], [this.kongDiscards, "Kong discards"]] as const) {
       group.setAttribute("role", "group");
@@ -512,7 +508,7 @@ export class TableView {
     });
     if (observedGame && settling && game.settlement) recap.push(...game.settlement.winners.map(({ seat, winBy, winningTiles }) =>
       ({ seat, win: { winBy, winningTiles } })));
-    if (this.hooks.showLastTurns) this.lastTurns.add(state, recap);
+    this.lastTurns.add(state, recap);
 
     const ordered = self.hand.filter(tile => tile.tileId !== self.drawnTileId)
       .sort((a, b) => a.face.localeCompare(b.face) || a.tileId.localeCompare(b.tileId));

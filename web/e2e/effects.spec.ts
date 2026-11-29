@@ -513,6 +513,10 @@ for (const [width, height, picked] of [[320, 700, 3], [740, 320, 4], [667, 320, 
       // Reproduce the wrapped action hint with wider text metrics, independently of the host font.
       await page.addStyleTag({ content: ".action-hint { word-spacing: .1em; letter-spacing: .04em; }" });
     }
+    if (width === 320) {
+      // Exercise wider status text and timer metrics without depending on the runner's installed fonts.
+      await page.addStyleTag({ content: ".turn-title { word-spacing: .18em; letter-spacing: .045em; } .timer { letter-spacing: .08em; }" });
+    }
     const before = await rack.boundingBox();
     await settings.focus();
     const offer = phoneClaim(turn);
@@ -1029,13 +1033,26 @@ test("the cast glances at the committed public river, not private Kong tiles or 
   await expect(gazes).toHaveCount(0);
 });
 
+async function openLastTurns(page: Page, keyboard = false) {
+  const options = page.getByRole("button", { name: "Settings" });
+  const recap = page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Last turns" });
+  if (keyboard) {
+    await options.press("Enter");
+    await recap.press("Enter");
+  } else {
+    await options.tap();
+    await recap.tap();
+  }
+}
+
 test("Last turns is a bounded public recap at phone size even in quiet mode", async ({ page }, info) => {
   await page.setViewportSize({ width: 320, height: 730 });
   const initial = kongCandidate(231, "sum");
   initial.game!.seats[3].discards.push("d8");
   initial.self.inspectionGraceAvailable = true;
+  initial.room.hostSeat = 1;
   const wire = await open(page, initial, true);
-  const control = page.getByRole("button", { name: "Last turns" });
+  const control = page.getByRole("button", { name: "Settings" });
   const recap = page.getByRole("dialog", { name: "Last turns" });
   const rows = recap.getByRole("listitem");
   const entries = rows.locator("strong");
@@ -1048,7 +1065,7 @@ test("Last turns is a bounded public recap at phone size even in quiet mode", as
   await expect(control).toBeInViewport({ ratio: 1 });
   const box = (await control.boundingBox())!;
   expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
-  await control.press("Enter");
+  await openLastTurns(page, true);
   await expect(recap.getByRole("heading", { name: "Last turns" })).toBeFocused();
   await expect(empty).toBeVisible();
   await expect(rows).toHaveCount(0);
@@ -1060,7 +1077,7 @@ test("Last turns is a bounded public recap at phone size even in quiet mode", as
 
   const batch = kongBatch(initial, ["c3", "c6"], false);
   wire.publish(batch);
-  await control.tap();
+  await openLastTurns(page);
   await expect(entries).toHaveText(["You discarded"]);
   await expect(details).toHaveText(["3 characters, 6 characters"]);
   await expect(recap.locator('[aria-live="polite"], [role="log"]')).toHaveCount(0);
@@ -1136,11 +1153,11 @@ test("Last turns and the blink clock reset only on the committed restart of hand
   const drop = discardFrom(initial, 3, "b5");
   wire.publish(drop);
   await expect(page.locator(".river--left .last-discard")).toHaveCount(1);
-  const control = page.getByRole("button", { name: "Last turns" });
+  const control = page.getByRole("button", { name: "Settings" });
   const recap = page.getByRole("dialog", { name: "Last turns" });
   const empty = recap.getByText("No public turns seen in this hand yet.");
   await expect(control).toBeInViewport({ ratio: 1 });
-  await control.tap();
+  await openLastTurns(page);
   await expect(recap.getByText("Jade discarded")).toBeVisible();
   await page.keyboard.press("Escape");
   const blink = eyes(actor(page, 0), "closed");
@@ -1160,7 +1177,7 @@ test("Last turns and the blink clock reset only on the committed restart of hand
   expect(await blink.evaluate(element => Number(element.getAnimations()[0].currentTime))).toBeLessThan(750);
   await expect(page.locator(".table-caption")).toHaveText("Hand 1 / 4");
   await expect(page.locator(".seat-actor[data-looking]")).toHaveCount(0);
-  await control.tap();
+  await openLastTurns(page);
   await expect(empty).toBeVisible();
 
   const played = discardFrom(restarted, 0, "d9");
