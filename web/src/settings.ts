@@ -1,3 +1,4 @@
+import { soundtrack } from "./audio";
 import type { AudioChoices, LanternAudio } from "./audio";
 import type { Modal } from "./dialog";
 import { button, el, text } from "./dom";
@@ -41,7 +42,9 @@ export function showSettings({ guest, snapshot, available, portal, audio, modal,
   volume.max = "100";
   volume.value = String(Math.round(preferences.volume * 100));
   const readout = el("span", "", `Volume · ${volume.value}%`);
-  const track = audio.deviceChoices ? select([["still", "Still Water"], ["bamboo", "Bamboo by the Xiang"]], audio.choices.track) : undefined;
+  const track = audio.deviceChoices ? select([
+    ["inkstone", "Rain on the Inkstone"], ["apricot", "Apricot Steps"], ["still", "Still Water"], ["bamboo", "Bamboo by the Xiang"],
+  ], audio.choices.track) : undefined;
   const recordingKey = audio.callRecordingKey;
   const voice = recordingKey ? select([
     ["off", "Off"], ["mixed", "English Cha · Mandarin Peng/Hu"],
@@ -49,7 +52,7 @@ export function showSettings({ guest, snapshot, available, portal, audio, modal,
     ["changsha", "Changsha dialect (your recordings)"],
   ], audio.choices.voice) : undefined;
   let changshaReady = false;
-  const chosenTrack = () => track?.value === "bamboo" ? "bamboo" : "still";
+  const chosenTrack = () => track ? soundtrack(track.value) : audio.choices.track;
   const preview = () => audio.preview({
     sound: sound.input.checked, music: [music.input.checked, Number(volume.value) / 100, chosenTrack()],
   });

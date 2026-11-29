@@ -1,10 +1,15 @@
 import { defaultPreferences } from "./protocol";
 import type { Preferences } from "./protocol";
 import type { Callouts } from "./callouts";
-import type { Ambient, BarPlayer } from "./portal/ambient";
+import type { MahjongMusic } from "./mahjong-music";
 import type { Effect, TileSounds } from "./table-sounds";
 
-type Soundtrack = "still" | "bamboo";
+const defaultTrack = "inkstone";
+export type Soundtrack = typeof defaultTrack | "apricot" | "still" | "bamboo";
+export function soundtrack(track?: string): Soundtrack {
+  return track === "still" || track === "bamboo" || track === "apricot" ? track : defaultTrack;
+}
+
 export type CallVoice = "off" | "mixed" | "lower" | "higher" | "changsha";
 export interface AudioChoices { track: Soundtrack; voice: CallVoice }
 type MusicChoice = [enabled: boolean, volume: number, track: Soundtrack];
@@ -13,12 +18,7 @@ type AudioDraft = { sound: boolean; music: MusicChoice };
 export class LanternAudio {
   private context: AudioContext | null = null;
   private effects: GainNode | null = null;
-  private music?: Ambient;
-  private musicLoading = false;
-  private musicFailed = false;
-  private bamboo?: BarPlayer;
-  private bambooLoading = false;
-  private bambooFailed = false;
+  private music?: MahjongMusic | "loading" | "failed";
   private draft?: AudioDraft;
   private callouts?: Callouts;
   private callsLoading = false;
@@ -37,7 +37,7 @@ export class LanternAudio {
   private blocked = false;
   private prefs = defaultPreferences;
   private unavailable = false;
-  choices: AudioChoices = { track: "still", voice: "off" };
+  choices: AudioChoices = { track: defaultTrack, voice: "off" };
   changed?: () => void;
 
   constructor(private readonly key?: string) {
@@ -45,7 +45,7 @@ export class LanternAudio {
       try {
         const [track, voice] = localStorage.getItem(key)?.split(":") ?? [];
         this.choices = {
-          track: track === "bamboo" ? "bamboo" : "still",
+          track: soundtrack(track),
           voice: voice === "mixed" || voice === "lower" || voice === "higher" || voice === "changsha" ? voice : "off",
         };
       } catch { /* Storage is optional. */ }
@@ -78,7 +78,7 @@ export class LanternAudio {
   }
 
   get note(): string {
-    const [music, volume, track] = this.musicChoice;
+    const [music, volume] = this.musicChoice;
     const sound = this.draft?.sound ?? this.prefs.sound;
     if (!sound && !music) return "Tile sounds and music are off in Settings.";
     if (!volume) return sound ? "Audio is muted at 0% volume." : "Music is muted at 0% volume.";
@@ -89,13 +89,14 @@ export class LanternAudio {
       return "Audio is paused. Tap Test sound to start or resume it.";
     }
     if (sound && this.cuesFailed) return "Tile sounds couldn’t load. Reload this page to try again.";
-    if (music && (this.musicFailed || this.music?.unavailable)) return "Music is unavailable.";
-    if (music && track === "bamboo" && this.bambooFailed) return "Bamboo by the Xiang is unavailable.";
+    const player = typeof this.music === "object" ? this.music : undefined;
+    if (music && this.music === "failed") return "Music is unavailable.";
+    if (music && player?.error) return player.error;
     const voice = this.choices.voice;
     if (voice !== "off" && (this.callsFailed || this.callouts?.unavailable(voice)))
       return "Spoken calls are unavailable. Table cues still play.";
     if (this.pendingTest) return "Preparing the tile sound…";
-    if (music) return this.music?.playing ? "Music preview · Save settings to keep changes." : "Music is paused.";
+    if (music) return this.music === "loading" ? "Preparing music…" : player?.status ?? "Music is paused.";
     return "Tap Test sound to hear a tile cue. If it’s silent, check device volume and audio output.";
   }
 
@@ -161,9 +162,8 @@ export class LanternAudio {
     this.callouts?.dispose();
     this.clearTest();
     this.ready = false;
-    this.cues = this.test = this.music = this.bamboo = this.callouts = undefined;
-    this.musicLoading = this.bambooLoading = this.callsLoading = false;
-    this.musicFailed = this.bambooFailed = this.callsFailed = false;
+    this.cues = this.test = this.music = this.callouts = undefined;
+    this.callsLoading = this.callsFailed = false;
     this.context = context;
     this.effects = effects;
     context.addEventListener("statechange", () => {
@@ -268,35 +268,20 @@ export class LanternAudio {
   }
 
   private updateMusic(): void {
-    const [music, volume, track] = this.musicChoice;
+    const [music, level, track] = this.musicChoice;
+    const volume = music && this.running && this.visible ? level : 0;
     const context = this.context;
-    if (music && volume && context && this.running && this.visible && !this.musicLoading) {
-      this.musicLoading = true;
-      const url = new URL("./portal/ambient.js?no-inline", import.meta.url).href;
-      void (import(/* @vite-ignore */ url) as Promise<typeof import("./portal/ambient")>).then(({ Ambient }) => {
+    if (volume && context && !this.music) {
+      this.music = "loading";
+      void import("./mahjong-music").then(({ MahjongMusic }) => {
         if (context !== this.context) return;
-        this.music = new Ambient(context, () => this.changed?.());
+        this.music = new MahjongMusic(context, () => this.changed?.());
         this.updateMusic();
       }).catch(() => {
-        if (context === this.context) { this.musicFailed = true; this.changed?.(); }
+        if (context === this.context) { this.music = "failed"; this.changed?.(); }
       });
     }
-    if (music && volume && track === "bamboo" && context && this.running && this.visible && !this.bambooLoading) {
-      this.bambooLoading = true;
-      void import("./bamboo").then(({ bamboo }) => {
-        if (context !== this.context) return;
-        this.bamboo = bamboo(context);
-        this.updateMusic();
-      }).catch(() => {
-        if (context === this.context) { this.bambooFailed = true; this.updateMusic(); }
-      });
-    }
-    if (!music || !volume || this.bambooFailed && track === "bamboo") this.music?.setVolume(0);
-    else if (track === "still" || this.bamboo) {
-      this.music?.setTrack(track === "bamboo" ? this.bamboo : undefined);
-      this.music?.setVolume(volume);
-    }
-    this.changed?.();
+    if (typeof this.music === "object") this.music.select(track, volume);
   }
 
   private get tableAudible(): boolean {

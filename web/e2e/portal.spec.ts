@@ -2,6 +2,7 @@ import { gzipSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import type { Ack, ClientMessage, Command, Guest, PublicRoom, ServerMessage, Snapshot } from "../src/protocol";
+import type { BarPlayer } from "../src/portal/ambient";
 import type { MoveReply, Table } from "../src/portal/api";
 import { checkLattice, paintedUses } from "./east-court-support";
 import { fitsPhone, observeMotion, projected, receive, state, tap, urls } from "./portal-support";
@@ -44,14 +45,17 @@ function expectPoint(actual: Point, expected: Point) {
 }
 
 type AudioProbe = Window & {
-  audioSignal: () => { running: boolean; rms: number; peak: number; taps: number; breaths: number; rooms: number; tones: number };
+  audioSignal: () => {
+    running: boolean; rms: number; peak: number; taps: number; breaths: number; rooms: number; tones: number; frequencies: number[];
+  };
 };
 
 async function observeAudio(page: Page) {
   await page.addInitScript(() => {
     const taps: AnalyserNode[] = [];
     const echoes = new Set<DelayNode>();
-    let breaths = 0, tones = 0;
+    const frequencies: number[] = [];
+    let breaths = 0;
     const start = AudioBufferSourceNode.prototype.start;
     AudioBufferSourceNode.prototype.start = function (...args: Parameters<typeof start>) {
       if (this.loop) breaths++;
@@ -59,7 +63,7 @@ async function observeAudio(page: Page) {
     };
     const tone = OscillatorNode.prototype.start;
     OscillatorNode.prototype.start = function (...args: Parameters<typeof tone>) {
-      tones++;
+      frequencies.push(this.frequency.value);
       tone.apply(this, args);
     };
     const connect = AudioNode.prototype.connect;
@@ -87,7 +91,8 @@ async function observeAudio(page: Page) {
         rms = Math.max(rms, Math.sqrt(samples.reduce((sum, i) => sum + i * i, 0) / samples.length));
         peak = Math.max(peak, ...samples.map(Math.abs));
       }
-      return { running: taps.some(tap => tap.context.state === "running"), rms, peak, taps: taps.length, breaths, rooms: echoes.size, tones };
+      return { running: taps.some(tap => tap.context.state === "running"), rms, peak, taps: taps.length, breaths, rooms: echoes.size,
+        tones: frequencies.length, frequencies };
     };
   });
   return () => page.evaluate(() => (window as unknown as AudioProbe).audioSignal());
@@ -98,6 +103,42 @@ async function audible(signal: Awaited<ReturnType<typeof observeAudio>>, floor =
     const { running, rms, peak } = await signal();
     return running && rms > floor && peak < .65;
   }, { intervals: [20, 40, 100, 250] }).toBe(true);
+}
+
+async function pitchedPreview(signal: Awaited<ReturnType<typeof observeAudio>>, midi: number, since = 0) {
+  const frequency = 440 * 2 ** ((midi - 69) / 12);
+  await expect.poll(async () => (await signal()).frequencies.slice(since).some(hz => Math.abs(hz - frequency) < .02)).toBe(true);
+  await audible(signal, .016);
+}
+
+function renderScore(page: Page, name: "inkstone" | "apricot", asset: string) {
+  return page.evaluate(async ({ name, asset }) => {
+    const makePlayer = (await import(asset))[name] as (context: BaseAudioContext) => BarPlayer;
+    const rate = 24000;
+    const offline = new OfflineAudioContext(1, 76 * rate, rate);
+    const play = makePlayer(offline);
+    const room = offline.createGain();
+    room.connect(offline.destination);
+    const times = [.1];
+    for (let bar = 0; bar < 29; bar++) times.push(times[bar] + play(room, times[bar], bar));
+    const frames = times.map(time => Math.round(time * rate));
+    const pcm = (await offline.startRendering()).getChannelData(0);
+    function rms(from: number, to: number) {
+      let sum = 0;
+      for (let i = frames[from]; i < frames[to]; i++) sum += pcm[i] ** 2;
+      return Math.sqrt(sum / (frames[to] - frames[from]));
+    }
+    let peak = 0;
+    for (const sample of pcm) peak = Math.max(peak, Math.abs(sample));
+    let loopDelta = 0;
+    const length = frames[1] - frames[0];
+    for (let i = 0; i < length; i++) loopDelta += (pcm[frames[0] + i] - pcm[frames[28] + i]) ** 2;
+    return {
+      seconds: times[28] - times[0], peak, rms: rms(0, 28), loopDelta: Math.sqrt(loopDelta / length),
+      quietestBar: Math.min(...Array.from({ length: 28 }, (_, bar) => rms(bar, bar + 1))),
+      sections: [rms(0, 8), rms(8, 16), rms(16, 24), rms(24, 28)],
+    };
+  }, { name, asset });
 }
 
 async function simulateVisibility(page: Page, hidden: boolean) {
@@ -887,9 +928,11 @@ test.describe("mounted Jade Court portal", () => {
       const signal = await observeAudio(page);
       const optional: string[] = [];
       page.on("request", request => {
-        if (/\/(?:ambient|bamboo|callouts|table-sounds)-|\.(mp3|wav)$/.test(new URL(request.url()).pathname))
+        if (/\/(?:ambient|mahjong-music|score-synth|inkstone|apricot|bamboo|callouts|table-sounds)-|\.(mp3|wav)$/
+          .test(new URL(request.url()).pathname))
           optional.push(request.url());
       });
+      const scoreAsset = (track: string) => optional.find(asset => new URL(asset).pathname.includes(`/assets/${track}-`));
       const patches = () => page.evaluate(() => performance.getEntriesByName(location.origin + "/portal/api/profile").length);
       await page.goto(url("mahjong/"));
       await expect(page.locator(".connection")).toHaveAttribute("data-status", "online");
@@ -903,17 +946,29 @@ test.describe("mounted Jade Court portal", () => {
       };
       await settings.tap();
       await expect(music).not.toBeChecked();
-      await expect(track).toHaveValue("still");
+      await expect(track).toHaveValue("inkstone");
+      await track.selectOption("apricot");
+      await track.selectOption("inkstone");
       expect(optional).toEqual([]);
       expect(await signal()).toMatchObject({ rms: 0, breaths: 0 });
       await music.check();
-      await audible(signal);
-      const still = await signal();
-      expect(still.breaths).toBe(0);
-      expect(optional.every(asset => !asset.includes("/bamboo-"))).toBe(true);
+      await pitchedPreview(signal, 45);
+      const inkstone = scoreAsset("inkstone")!;
+      expect(inkstone).toMatch(/\/portal\/assets\/inkstone-[\w-]+\.js$/);
+      expect(scoreAsset("apricot")).toBeUndefined();
+      expect(scoreAsset("bamboo")).toBeUndefined();
+      const inkstonePreview = await signal();
+      await track.selectOption({ label: "Apricot Steps" });
+      await pitchedPreview(signal, 43, inkstonePreview.tones);
+      const apricot = scoreAsset("apricot")!;
+      expect(apricot).toMatch(/\/portal\/assets\/apricot-[\w-]+\.js$/);
+      expect(new URL(inkstone).origin).toBe(new URL(url()).origin);
+      expect(new URL(apricot).origin).toBe(new URL(url()).origin);
+      expect(await signal()).toMatchObject({ breaths: 0, rooms: 1 });
+      expect(scoreAsset("bamboo")).toBeUndefined();
       await track.selectOption({ label: "Bamboo by the Xiang" });
       await bamboo();
-      expect(await signal()).toMatchObject({ taps: still.taps, rooms: 1 });
+      expect(await signal()).toMatchObject({ rooms: 1 });
       expect(await patches()).toBe(0);
       await page.screenshot({ path: info.outputPath("mahjong-music-preview.png") });
       await music.uncheck();
@@ -927,7 +982,7 @@ test.describe("mounted Jade Court portal", () => {
 
       await settings.tap();
       await expect(music).not.toBeChecked();
-      await expect(track).toHaveValue("still");
+      await expect(track).toHaveValue("inkstone");
       await track.selectOption("bamboo");
       await music.check();
       const changed = receive(page, url("api/profile"), "PATCH");
@@ -948,7 +1003,7 @@ test.describe("mounted Jade Court portal", () => {
       await bamboo();
       const savedTrack = await signal();
       await track.selectOption("still");
-      await audible(signal);
+      await pitchedPreview(signal, 50, savedTrack.tones);
       expect(await signal()).toMatchObject({ breaths: savedTrack.breaths, taps: savedTrack.taps, rooms: 1 });
       await dialog.getByRole("button", { name: "Close dialog" }).tap();
       await bamboo(savedTrack.breaths);
@@ -968,7 +1023,98 @@ test.describe("mounted Jade Court portal", () => {
       await expect.poll(async () => (await signal()).rms).toBeLessThan(.001);
       await dialog.getByRole("button", { name: "Close dialog" }).tap();
       await audible(signal, .016);
+
+      await settings.tap();
+      const bambooPreview = await signal();
+      await track.selectOption("apricot");
+      await pitchedPreview(signal, 43, bambooPreview.tones);
+      const savedApricot = receive(page, url("api/profile"), "PATCH");
+      await dialog.getByRole("button", { name: "Save settings" }).tap();
+      expect((await savedApricot).ok()).toBe(true);
+      await expect(dialog.getByText("Settings saved.")).toBeVisible();
+      optional.length = 0;
+      await page.reload();
+      await expect(settings).toBeEnabled();
+      expect(optional).toEqual([]);
+      await settings.tap();
+      await expect(track).toHaveValue("apricot");
+      await expect(music).toBeChecked();
+      await pitchedPreview(signal, 43);
+      await music.uncheck();
+      const levels = {
+        inkstone: await renderScore(page, "inkstone", inkstone),
+        apricot: await renderScore(page, "apricot", apricot),
+      };
+      await info.attach("original-score-levels", { body: JSON.stringify(levels, null, 2), contentType: "application/json" });
+      for (const [name, seconds] of [["inkstone", 67.2], ["apricot", 70]] as const) {
+        const score = levels[name];
+        expect(score.seconds, name).toBeCloseTo(seconds, 4);
+        expect(score.quietestBar, name).toBeGreaterThan(.013);
+        expect(score.rms, name).toBeLessThan(.12);
+        expect(score.peak, name).toBeLessThan(.55);
+        expect(Math.max(...score.sections) - Math.min(...score.sections), name).toBeGreaterThan(.004);
+        expect(score.loopDelta, name).toBeLessThan(.012);
+      }
     });
+
+  test("Mahjong keeps an explicit Still Water choice and reports a missing score without playing another",
+    async ({ page, context, baseURL }) => {
+      const url = urls(baseURL!);
+      await seedPreferences(context.request, url());
+      await page.addInitScript(key => localStorage.setItem(key, "still:off"), new URL(url("mahjong/audio")).pathname);
+      const signal = await observeAudio(page);
+      const apricot = /\/assets\/apricot-[\w-]+\.js$/;
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      await page.route(apricot, async route => { await held; await route.abort(); });
+      await page.goto(url("mahjong/"));
+      await page.getByRole("button", { name: "Settings", exact: true }).tap();
+      const dialog = page.getByRole("dialog", { name: "Settings" });
+      const track = dialog.getByRole("combobox", { name: "Soundtrack", exact: true });
+      const note = dialog.locator("#table-audio-note");
+      await expect(track).toHaveValue("still");
+      await dialog.getByLabel("Quiet table music").check();
+      await pitchedPreview(signal, 50);
+      const before = (await signal()).tones;
+      try {
+        const request = page.waitForRequest(apricot);
+        await track.selectOption("apricot");
+        await request;
+        await expect(note).toHaveText("Preparing music…");
+        await expect.poll(async () => {
+          const { rms, rooms, tones } = await signal();
+          return rms < .001 && rooms === 0 && tones === before;
+        }).toBe(true);
+      } finally { release(); }
+      await expect(note).toHaveText("The selected soundtrack couldn’t load. Choose another or reload.");
+      expect(await signal()).toMatchObject({ tones: before, rooms: 0 });
+      await track.selectOption("inkstone");
+      await pitchedPreview(signal, 45, before);
+      await expect(note).toContainText("Music preview");
+    });
+});
+
+test("standalone Mahjong previews the new default without offering portal audio choices", async ({ page, context, baseURL }) => {
+  const mount = new URL(baseURL!);
+  test.skip(/^\/(?:portal|game-portal)\/$/.test(mount.pathname), "Requires standalone Mahjong.");
+  await seedPreferences(context.request, mount.href);
+  const signal = await observeAudio(page);
+  const scores = /\/assets\/(?:ambient|mahjong-music|inkstone|apricot|bamboo)-[\w-]+\.js$/;
+  const requested: string[] = [];
+  page.on("request", request => { if (scores.test(new URL(request.url()).pathname)) requested.push(request.url()); });
+  await page.goto(mount.href);
+  await page.getByRole("button", { name: "Settings", exact: true }).tap();
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  const music = dialog.getByLabel("Quiet table music");
+  await expect(dialog.getByRole("combobox", { name: "Soundtrack" })).toHaveCount(0);
+  await expect(music).not.toBeChecked();
+  expect(requested).toEqual([]);
+  await music.check();
+  await pitchedPreview(signal, 45);
+  expect(requested.map(asset => new URL(asset).pathname)).toEqual(expect.arrayContaining([
+    expect.stringMatching(/^\/.*assets\/inkstone-[\w-]+\.js$/),
+  ]));
+  expect(requested.every(asset => new URL(asset).origin === mount.origin && new URL(asset).pathname.startsWith(`${mount.pathname}assets/`))).toBe(true);
 });
 
 function watchMahjong(page: Page, mount: string) {
