@@ -76,6 +76,20 @@ internal static class Fixture
     internal static GameState Expire(GameState state, DateTimeOffset? now = null) =>
         Move(state, new Expire(state.Window!.Id), now ?? state.Window.ClosesAt);
 
+    internal static GameState Inspect(GameState state, int seat, DateTimeOffset? now = null)
+    {
+        Assert.True(ChangshaEngine.CanInspectExposed(state, seat));
+        return Move(state, new InspectExposed(seat, state.Window!.Id), now ?? state.AdvancedAtGameTime);
+    }
+
+    internal static void AssertCannotInspect(GameState state, int seat)
+    {
+        Assert.False(ChangshaEngine.CanInspectExposed(state, seat));
+        var result = ChangshaEngine.Apply(state, new InspectExposed(seat, state.Window!.Id), state.AdvancedAtGameTime);
+        Assert.Equal(MoveStatus.IllegalChoice, result.Status);
+        Assert.Same(state, result.State);
+    }
+
     internal static GameState Move(GameState state, GameAction action, DateTimeOffset now)
     {
         var result = ChangshaEngine.Apply(state, action, now);

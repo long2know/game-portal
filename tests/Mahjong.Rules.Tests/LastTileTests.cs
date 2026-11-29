@@ -99,6 +99,28 @@ public sealed class LastTileTests
         AssertBalanced(nobodyWon.Settlement, 0, 0, 0, 0);
     }
 
+    [Fact]
+    public void InspectionOnLastTileRequiresAcceptingTheDrawAndEndsWithDiscard()
+    {
+        var offered = Offer(AtTurn(["b9", "", "b3 b4 c1 c2 c3 d1 d2 d3 d7 d8 d9 c2 c2", ""], "b5"), 0);
+        AssertCannotInspect(offered, 1);
+        var turn = Select(offered, 1, "draw");
+        Assert.Equal(DrawKind.LastTile, turn.Window!.DrawKind);
+        var extended = Inspect(turn, 1);
+        Assert.Equal(turn.Window.ClosesAt.AddSeconds(5), extended.Window!.ClosesAt);
+
+        var claim = Select(extended, 1, "discard");
+        Assert.Equal(DecisionKind.Discard, claim.Window!.Kind);
+        Assert.True(Has(claim, 2, "hu"));
+        AssertCannotInspect(claim, 1);
+        AssertCannotInspect(claim, 2);
+        var settled = Expire(claim);
+        Assert.False(ChangshaEngine.CanInspectExposed(settled, 1));
+        var stale = ChangshaEngine.Apply(settled, new InspectExposed(1, turn.Window.Id), settled.AdvancedAtGameTime);
+        Assert.Equal(MoveStatus.StaleWindow, stale.Status);
+        Assert.Same(settled, stale.State);
+    }
+
     [Theory]
     [InlineData(ChangshaEngine.Profile)]
     [InlineData(ChangshaEngine.TwoBirdProfile)]

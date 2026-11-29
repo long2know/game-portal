@@ -224,6 +224,26 @@ public sealed class KongTests
             Assert.Null(view.KongRoll);
     }
 
+    [Theory]
+    [InlineData("bu", ChangshaEngine.Profile)]
+    [InlineData("gang", ChangshaEngine.Profile)]
+    [InlineData("gang", ChangshaEngine.TwoTileKongProfile)]
+    public void AddedKongDoesNotResetInspectionBudget(string kind, string profile)
+    {
+        var before = Inspect(Added(profile), 0);
+        var pending = Select(before, 0, kind, "b5");
+        Assert.Equal(DecisionKind.RobKong, pending.Window!.Kind);
+        Assert.True(Has(pending, 1, "hu"));
+        AssertCannotInspect(pending, 0);
+        AssertCannotInspect(pending, 1);
+
+        var replacement = Expire(RoundTrip(pending));
+        Assert.Equal((DecisionKind.Turn, 0), (replacement.Window!.Kind, replacement.Window.Seat));
+        Assert.NotEqual(before.Window!.Id, replacement.Window.Id);
+        Assert.Equal(before.DiscardCount, replacement.DiscardCount);
+        AssertCannotInspect(replacement, 0);
+    }
+
     [Fact]
     public void APreviouslyHeldFourthTileCannotUpgradeAPeng()
     {

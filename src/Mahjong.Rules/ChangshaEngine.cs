@@ -57,6 +57,17 @@ public static partial class ChangshaEngine
             OpenWindow(state, DecisionKind.Opening, input.DealerSeat, now, opening.ToImmutable());
     }
 
+    /// <summary>Checks turn eligibility only; the host and Apply check the clock.</summary>
+    public static bool CanInspectExposed(GameState state, int seat)
+    {
+        CheckVersion(state);
+        return ValidSeat(seat) && state.Settlement is null &&
+            state.Window is { Kind: DecisionKind.Turn } window && window.Seat == seat &&
+            state.InspectionDiscardCount != state.DiscardCount &&
+            window.Decisions.Any(decision => decision.Seat == seat && decision.Response is null &&
+                decision.Options.Any(option => option.Kind is "discard" or "discardKong"));
+    }
+
     public static MoveResult Apply(GameState state, GameAction action, DateTimeOffset gameNow)
     {
         CheckVersion(state);
@@ -64,6 +75,7 @@ public static partial class ChangshaEngine
         var windowId = action switch
         {
             Choose choice => choice.WindowId,
+            InspectExposed inspect => inspect.WindowId,
             Expire expiry => expiry.WindowId,
             _ => null
         };
@@ -80,9 +92,23 @@ public static partial class ChangshaEngine
         }
         if (now >= window.ClosesAt)
             return new(MoveStatus.WindowElapsed, state);
+        if (now < state.AdvancedAtGameTime)
+            return new(MoveStatus.IllegalChoice, state);
+
+        if (action is InspectExposed inspection)
+        {
+            if (!CanInspectExposed(state, inspection.Seat))
+                return new(MoveStatus.IllegalChoice, state);
+            return new(MoveStatus.Accepted, state with
+            {
+                AdvancedAtGameTime = now,
+                Window = window with { ClosesAt = window.ClosesAt.AddSeconds(5) },
+                InspectionDiscardCount = state.DiscardCount
+            });
+        }
 
         var choose = (Choose)action;
-        if (now < state.AdvancedAtGameTime || !ValidSeat(choose.Seat))
+        if (!ValidSeat(choose.Seat))
             return new(MoveStatus.IllegalChoice, state);
         var decision = window.Decisions.FirstOrDefault(entry => entry.Seat == choose.Seat);
         var option = decision?.Options.FirstOrDefault(entry => entry.Id == choose.OptionId);

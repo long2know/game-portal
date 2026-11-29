@@ -12,6 +12,8 @@ public abstract record GameAction;
 
 public sealed record Choose(int Seat, string WindowId, string OptionId) : GameAction;
 
+public sealed record InspectExposed(int Seat, string WindowId) : GameAction;
+
 public sealed record Expire(string WindowId) : GameAction;
 
 public enum MoveStatus

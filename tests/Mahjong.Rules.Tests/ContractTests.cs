@@ -94,6 +94,62 @@ public sealed class ContractTests
     }
 
     [Fact]
+    public void InspectionExtendsOnlyTheCurrentDeadlineAndSurvivesCheckpointRecovery()
+    {
+        var dealt = ChangshaEngine.StartHand(Start(dealer: 2), Now);
+        var initial = dealt.Window!.Kind == DecisionKind.Opening ? Expire(dealt) : dealt;
+        var saved = Checkpoint(initial);
+        Assert.DoesNotContain("\"inspectionDiscardCount\"", saved);
+        var state = RoundTrip(initial);
+        var window = state.Window!;
+        var seat = window.Seat;
+        var inspect = new InspectExposed(seat, window.Id);
+        var discard = new Choose(seat, window.Id, Option(state, seat, "discard").OptionId);
+        var expiry = new Expire(window.Id);
+        AssertCannotInspect(state, (seat + 1) % 4);
+        AssertCannotInspect(state, -1);
+        AssertCannotInspect(state, 4);
+        Check(MoveStatus.StaleWindow, state, inspect with { WindowId = "old" }, state.AdvancedAtGameTime);
+        Check(MoveStatus.IllegalChoice, state, inspect, state.AdvancedAtGameTime.AddTicks(-1));
+        Check(MoveStatus.WindowElapsed, state, inspect, window.ClosesAt);
+
+        var requestedAt = window.ClosesAt.AddTicks(-1);
+        var inspected = Inspect(state, seat, requestedAt.ToOffset(TimeSpan.FromHours(-7)));
+        var deadline = window.ClosesAt.AddSeconds(5);
+        Assert.Equal(requestedAt, inspected.AdvancedAtGameTime);
+        Assert.Equal(TimeSpan.Zero, inspected.AdvancedAtGameTime.Offset);
+        Assert.Equal(deadline, inspected.Window!.ClosesAt);
+        Assert.Equal(saved, Checkpoint(state));
+        Assert.Equal(saved, Checkpoint(inspected with
+        {
+            InspectionDiscardCount = null,
+            AdvancedAtGameTime = state.AdvancedAtGameTime,
+            Window = inspected.Window with { ClosesAt = window.ClosesAt }
+        }));
+        var publicView = ChangshaEngine.ViewPublic(inspected);
+        Assert.Equal(deadline, publicView.Window!.ClosesAtGameTime);
+        Assert.Equal(Checkpoint(ChangshaEngine.ViewPublic(state)),
+            Checkpoint(publicView with { Window = publicView.Window with { ClosesAtGameTime = window.ClosesAt } }));
+        Assert.Equal(Checkpoint(ChangshaEngine.ViewSeat(state, seat)), Checkpoint(ChangshaEngine.ViewSeat(inspected, seat)));
+
+        var recovered = RoundTrip(inspected);
+        Assert.Equal(state.DiscardCount, recovered.InspectionDiscardCount);
+        Assert.Equal(Checkpoint(inspected), Checkpoint(recovered));
+        AssertCannotInspect(recovered, seat);
+        Check(MoveStatus.NotDue, recovered, expiry, deadline.AddTicks(-1));
+        Check(MoveStatus.WindowElapsed, recovered, discard, deadline);
+        Check(MoveStatus.WindowElapsed, recovered, inspect, deadline);
+        Assert.Equal(state.DiscardCount + 1, Move(recovered, discard, window.ClosesAt).DiscardCount);
+
+        var timedOut = Expire(recovered);
+        Assert.Equal(deadline, timedOut.AdvancedAtGameTime);
+        Assert.Contains(state.Seats[seat].Drawn!.Value, timedOut.Seats[seat].Discards);
+        var next = timedOut.Window!.Kind == DecisionKind.Discard ? Expire(timedOut) : timedOut;
+        var extendedNext = Inspect(next, next.Window!.Seat);
+        Assert.Equal(next.Window.ClosesAt.AddSeconds(5), extendedNext.Window!.ClosesAt);
+    }
+
+    [Fact]
     public void UnsupportedVersionsAndProfilesFailClosed()
     {
         Assert.Throws<ArgumentException>(() => ChangshaEngine.StartHand(Start() with { Profile = "other" }, Now));

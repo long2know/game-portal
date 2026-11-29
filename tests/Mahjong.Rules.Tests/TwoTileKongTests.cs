@@ -227,6 +227,28 @@ public sealed class TwoTileKongTests
     }
 
     [Fact]
+    public void UnspentKongReplacementTurnIsEligibleAndTheBatchResetsInspectionBudget()
+    {
+        var rolled = RollCannon();
+        var owner = ChangshaEngine.ViewSeat(rolled, 0);
+        Assert.Equal("discardKong", Assert.Single(owner.LegalOptions).Kind);
+        var inspected = Inspect(rolled, 0, rolled.Window!.ClosesAt.AddTicks(-1));
+        Assert.Equal(rolled.Window.ClosesAt.AddSeconds(5), inspected.Window!.ClosesAt);
+        Assert.Equal(Checkpoint(owner), Checkpoint(ChangshaEngine.ViewSeat(inspected, 0)));
+
+        var claim = Select(inspected, 0, "discardKong", now: rolled.Window.ClosesAt);
+        Assert.Equal(DecisionKind.KongDiscard, claim.Window!.Kind);
+        Assert.Equal(rolled.DiscardCount + 1, claim.DiscardCount);
+        AssertCannotInspect(claim, 0);
+        AssertCannotInspect(claim, 1);
+
+        var next = Expire(claim);
+        Assert.Equal((DecisionKind.Turn, 1), (next.Window!.Kind, next.Window.Seat));
+        var extendedNext = Inspect(next, 1);
+        Assert.Equal(next.Window.ClosesAt.AddSeconds(5), extendedNext.Window!.ClosesAt);
+    }
+
+    [Fact]
     public void IdenticalFacesOfferDistinctPhysicalChoicesAndOnlyRemoveEachCaughtTileOnce()
     {
         var rolled = RollCannon(Stock.Replace("c8 d5", "d5 d5", StringComparison.Ordinal), identical: true);

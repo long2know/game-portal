@@ -10,6 +10,10 @@ public sealed record GameState(int CheckpointVersion, int ShuffleVersion, HandSt
     int DiscardCount, int? LastTileSeat, PhysicalTile? ClaimedWinTile,
     ImmutableArray<PhysicalTile> Birds, Settlement? Settlement)
 {
+    // A turn can open several windows before producing a discard event.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? InspectionDiscardCount { get; init; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ImmutableArray<PhysicalTile>? ClaimedKongWinTiles { get; init; }
 

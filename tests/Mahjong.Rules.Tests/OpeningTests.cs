@@ -21,6 +21,7 @@ public sealed class OpeningTests
         Assert.Null(publicOpening.Settlement);
         var opening = publicOpening.Window!;
         Assert.Equal("opening", opening.Reason);
+        AssertCannotInspect(initial, 0);
         Assert.Null(opening.Trigger);
         Assert.Equal(Now + initial.Start.ClaimLimit, opening.ClosesAtGameTime);
         Assert.Equal(new[] { "b1", "b1", "b1", "b1", "c3", "c3", "c3" }, Option(initial, 0, "reveal").Faces);
