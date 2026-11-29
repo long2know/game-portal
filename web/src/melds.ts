@@ -10,8 +10,12 @@ export function meldKey(meld: Meld, index: number): string {
 
 export function meldLabel(meld: Meld, dealer: Seat): string {
   const from = meld.fromSeat === null ? null : wind(meld.fromSeat, dealer);
+  return `${meldTitle(meld)}${from ? ` · from ${from}` : ""}`;
+}
+
+export function meldTitle(meld: Meld): string {
   const method = meld.method === "added" ? "Added " : meldMethod(meld) === "concealed" ? "Concealed " : "";
-  return `${method}${meldNames[meld.kind]}${from ? ` · from ${from}` : ""}`;
+  return `${method}${meldNames[meld.kind]}`;
 }
 
 function meldMethod(meld: Meld): NonNullable<Meld["method"]> {

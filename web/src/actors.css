@@ -44,10 +44,14 @@
 }
 
 .seat-actor :is([data-eyes], [data-mouth], [data-hand]) { display: none; }
-.seat-actor :is([data-eyes="open"], [data-mouth="rest"], [data-hand="rest"]) { display: inline; }
-.seat-actor[data-mood="ready"] [data-pupils] { transform: translate(2px, 1px); }
+.seat-actor :is([data-eyes="open"], [data-eyes="closed"], [data-mouth="rest"], [data-hand="rest"]) { display: inline; }
+.seat-actor [data-eyes="open"] { --eye-rest: 1; --eye-lid: 0; }
+.seat-actor [data-eyes="closed"] { --eye-rest: 0; --eye-lid: 1; opacity: 0; }
+.seat-actor [data-pupils] { transform: translate(var(--look-x, 0px), var(--look-y, 0px)); }
+.seat-actor[data-mood="ready"] [data-pupils] { transform: translate(var(--look-x, 2px), var(--look-y, 1px)); }
 .seat-actor[data-gesture="discard"] [data-pupils] { transform: translate(3px, 1px); }
 .seat-actor[data-gesture="gather"] [data-pupils] { transform: translate(1px, 2px); }
+.seat-actor[data-gesture="call"] [data-pupils] { transform: translate(0, -1.5px); }
 .seat-actor:is([data-gesture="discard"], [data-gesture="call"], [data-gesture="win"], [data-gesture="loss"], [data-mood="win"], [data-mood="loss"]) [data-mouth="rest"] {
   display: none;
 }
@@ -57,8 +61,8 @@
 .seat-actor:is([data-gesture="loss"], [data-mood="loss"]) [data-mouth="loss"] { display: inline; }
 
 .seat-actor[data-gesture="call"] [data-brows] { transform: translateY(-4px); }
-.seat-actor:is([data-gesture="win"], [data-mood="win"], [data-gesture="loss"], [data-mood="loss"]) [data-eyes="open"] {
-  display: none;
+.seat-actor:is([data-gesture="win"], [data-mood="win"], [data-gesture="loss"], [data-mood="loss"]) :is([data-eyes="open"], [data-eyes="closed"]) {
+  visibility: hidden;
 }
 .seat-actor:is([data-gesture="win"], [data-mood="win"]) [data-eyes="win"],
 .seat-actor:is([data-gesture="loss"], [data-mood="loss"]) [data-eyes="loss"] { display: inline; }
@@ -73,26 +77,27 @@
 .seat-actor[data-gesture="call"] [data-main-paw] [data-hand="point"],
 .seat-actor[data-gesture="win"] [data-hand="fist"] { display: inline; }
 
-.seat-actor[data-character="Maple"] { --idle-period: 8.6s; --idle-delay: 2.5s; --idle-mark: rotate(4deg); }
-.seat-actor[data-character="Pip"] { --idle-period: 9.7s; --idle-delay: 4.2s; --idle-mark: rotate(-6deg); }
-.seat-actor[data-character="Tallow"] { --idle-period: 10.1s; --idle-delay: 5.9s; --idle-mark: translate(2px, -.5px); }
-.seat-actor[data-character="Nori"] { --idle-period: 11.6s; --idle-delay: 7.65s; --idle-mark: scaleX(1.075); }
+.seat-actor[data-character="Maple"] { --idle-period: 5.7s; --idle-delay: .78s; --idle-mark: rotate(4deg); }
+.seat-actor[data-character="Pip"] { --idle-period: 6.4s; --idle-delay: 1.21s; --idle-mark: rotate(-6deg); }
+.seat-actor[data-character="Tallow"] { --idle-period: 7.15s; --idle-delay: 1.65s; --idle-mark: translate(1px, -1.7px); }
+.seat-actor[data-character="Nori"] { --idle-period: 7.8s; --idle-delay: 2.06s; --idle-mark: scaleX(1.075); }
 
 @media (prefers-reduced-motion: no-preference) {
-  .seat-cast[data-idling]:not(:has([data-gesture])) [data-eyes="open"] {
-    transform-box: fill-box;
-    transform-origin: center;
+  .seat-cast[data-idling] :is([data-eyes="open"], [data-eyes="closed"]) {
     animation: court-blink var(--idle-period) ease-in-out var(--idle-delay) infinite;
   }
-  .seat-cast[data-idling]:not(:has([data-gesture])) [data-idle-mark] {
+  .seat-cast[data-idling] [data-idle-mark] {
     transform-box: view-box;
     transform-origin: 60px 34px;
     animation: court-fidget calc(2 * var(--idle-period)) ease-in-out var(--idle-delay) infinite;
   }
+  .seat-cast[data-idling] .seat-actor[data-looking]:not([data-gesture]) [data-pupils] { transition: transform 155ms ease-out; }
+  .seat-actor[data-gesture] :is([data-eyes="open"], [data-eyes="closed"]) { --eye-lid: var(--eye-rest); }
+  .seat-actor[data-gesture] [data-idle-mark] { --idle-mark: none; }
 }
 @keyframes court-blink {
-  0%, 2.5%, 100% { transform: none; }
-  1.2% { transform: scaleY(.12); }
+  0%, 5.2%, 100% { opacity: var(--eye-rest); }
+  1.3%, 3.9% { opacity: var(--eye-lid); }
 }
 @keyframes court-fidget {
   0%, 7.5%, 12%, 100% { transform: none; }

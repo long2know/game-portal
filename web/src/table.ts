@@ -3,6 +3,7 @@ import "./kong.css";
 import type { ActorMoment, SeatCast } from "./actors";
 import { button, el, places, reconcile, text, wind } from "./dom";
 import { center, seatSpot, TableEffects } from "./effects";
+import { LastTurns, type PublicTurn } from "./last-turns";
 import { canManageMatch, rulesProfile, tableScore, twoTileKongRules } from "./mahjong-profile";
 import { meldKey, meldNames, publicMelds, setMelds } from "./melds";
 import { MeldViewer } from "./meld-viewer";
@@ -23,6 +24,25 @@ const phoneShortSide = 500;
 export type TableCue = "draw" | "discard" | "call" | "chi" | "peng" | "turn" | "win" | "exhausted";
 
 const signed = (points: number) => points > 0 ? `+${points}` : points < 0 ? `−${-points}` : "0";
+
+function continuesHand(before: Snapshot, after: Snapshot): boolean {
+  const prior = before.game, game = after.game;
+  if (!prior || !game) return prior === game;
+  if (prior.handNumber !== game.handNumber || prior.dealerSeat !== game.dealerSeat ||
+    (prior.settlement && !game.settlement) || game.wallCount > prior.wallCount) return false;
+  if (before.roomRevision === after.roomRevision || before.gameRevision === after.gameRevision ||
+    after.room.status !== "playing" || game.handNumber !== 1 || game.window?.windowId === prior.window?.windowId) return true;
+  // An in-place restart can replace hand 1 with another hand 1 without a waiting snapshot.
+  return game.seats.some(seat => seat.discards.length || seat.melds.length || seat.revealedTiles.length);
+}
+
+function publicChanges(before: GameSeat, after: GameSeat) {
+  // Calls can remove river tiles, but only an appended suffix is a newly observed discard.
+  const discards = after.discards.length > before.discards.length &&
+    before.discards.every((face, i) => after.discards[i] === face) ? after.discards.slice(before.discards.length) : [];
+  const melds = after.melds.filter((meld, i) => !before.melds[i] || meldKey(meld, i) !== meldKey(before.melds[i], i));
+  return { discards, melds, revealed: after.revealedTiles.length > before.revealedTiles.length };
+}
 
 interface Lane {
   inspect: HTMLButtonElement;
@@ -123,11 +143,13 @@ export interface TableHooks {
   results: () => void;
   pause: () => void;
   manage?: () => void;
+  showLastTurns?: (content: HTMLElement, opener: HTMLButtonElement) => void;
   motionStopped?: () => void;
 }
 
 export class TableView {
   readonly root = el("section", "play");
+  private readonly lastTurns = new LastTurns();
   private readonly exposed = new MeldViewer(this.root, () => this.hooks.inspectExposed?.());
   private readonly stage = el("div", "board-stage");
   private readonly plane = el("div", "board-plane");
@@ -167,8 +189,10 @@ export class TableView {
   #cast?: SeatCast;
   #castLoad?: Promise<void>;
   #pendingCast?: (cast: SeatCast) => void;
+  #discardLook?: Element;
   #needsVisibleBaseline = false;
   #idleEligible = false;
+  #restartIdle = false;
   private state: Snapshot | null = null;
   private canChoose = false;
   private selection: string | null = null;
@@ -200,8 +224,11 @@ export class TableView {
     this.optionsButton.title = "Table options";
     this.optionsButton.setAttribute("aria-label", "Table options");
     this.optionsButton.setAttribute("aria-haspopup", "dialog");
+    const recap = button("Last turns", "btn subtle turns-trigger", () => hooks.showLastTurns?.(this.lastTurns.root, recap));
+    recap.setAttribute("aria-haspopup", "dialog");
+    recap.hidden = !hooks.showLastTurns;
     const status = el("div", "turnbar", el("div", "turn-ident", this.phase, this.gameInfo, this.profile),
-      el("div", "turn-tools", this.timer, this.pauseButton, this.optionsButton));
+      el("div", "turn-tools", recap, this.timer, this.pauseButton, this.optionsButton));
     this.profile.hidden = !hooks.portal;
     for (const [group, label] of [[this.replacements, "Kong replacements"], [this.kongDiscards, "Kong discards"]] as const) {
       group.setAttribute("role", "group");
@@ -239,7 +266,10 @@ export class TableView {
       syncMotion();
     });
     window.addEventListener("online", () => this.#syncIdles());
-    window.addEventListener("offline", () => this.#syncIdles());
+    window.addEventListener("offline", () => {
+      this.#clearCast();
+      this.#syncIdles();
+    });
     const viewport = window.visualViewport;
     const size = () => [innerWidth, innerHeight, viewport?.width, viewport?.height, viewport?.scale].join();
     let dimensions = size();
@@ -247,7 +277,8 @@ export class TableView {
       const current = size();
       if (current !== dimensions) {
         dimensions = current;
-        this.#clearCast();
+        this.#clearCast(false);
+        if (this.#discardLook?.isConnected) this.#cast?.lookAt(this.#discardLook);
       }
     };
     this.primaryTouch.addEventListener("change", () => this.paintActions());
@@ -313,6 +344,7 @@ export class TableView {
       const state = this.state;
       if (state?.game && this.stage.isConnected) {
         cast.present(state);
+        cast.lookAt(this.#discardLook);
         this.#pendingCast?.(cast);
         this.#syncIdles();
       }
@@ -324,26 +356,41 @@ export class TableView {
     }
   }
 
-  #clearCast(): void {
+  #clearCast(clearLook = true): void {
     this.#pendingCast = undefined;
     this.#cast?.clear();
+    if (clearLook) this.#lookAt();
+  }
+
+  #lookAt(target?: Element): void {
+    if (this.#discardLook === target) return;
+    this.#discardLook = target;
+    this.#cast?.lookAt(target);
   }
 
   #syncIdles(): void {
-    this.#cast?.setIdle(this.#idleEligible && this.root.isConnected && navigator.onLine && this.motionEnabled);
+    this.#cast?.setIdle(this.#idleEligible && this.root.isConnected && navigator.onLine && this.motionEnabled, this.#restartIdle);
+    this.#restartIdle = false;
   }
 
-  update(state: Snapshot, canAct: boolean, now: number, effect = false, canChoose = canAct): TableCue | undefined {
+  update(state: Snapshot, canAct: boolean, now: number, effect = false, canChoose = canAct, online = canAct): TableCue | undefined {
     const game = state.game;
     const previous = this.state;
     this.state = state;
     const { self, room } = state;
     const sameTable = previous?.roomId === state.roomId && previous.self.seat === self.seat;
-    const sameHand = previous?.game?.handNumber === game?.handNumber;
+    const sameHandNumber = sameTable && previous.game?.handNumber === game?.handNumber;
+    const sameHand = sameHandNumber && continuesHand(previous, state);
     const settling = game?.settlement && !previous?.game?.settlement;
     const changed = !sameTable || previous.gameRevision !== state.gameRevision;
-    const live = sameTable && effect && previous.gameRevision + 1 === state.gameRevision &&
+    const observed = sameTable && effect && previous.gameRevision + 1 === state.gameRevision;
+    const replacedFirstHand = sameHandNumber && !sameHand && game?.handNumber === 1;
+    const live = observed && !replacedFirstHand &&
       !previous.room.paused && !room.paused && !document.hidden && !this.#needsVisibleBaseline;
+    // A catch-up sample may hide a restart of hand 1, even if the new hand has since settled.
+    const missedBoundary = sameHand && changed && !observed && game?.handNumber === 1 &&
+      state.roomRevision - previous.roomRevision > Number(previous.room.status !== room.status);
+    if (!sameHand || missedBoundary) this.lastTurns.reset();
     // A snapshot delivered after the browser was suspended might be a queued commit.
     if (changed) this.#needsVisibleBaseline = false;
     const still = room.paused || !this.motionEnabled;
@@ -351,14 +398,16 @@ export class TableView {
     if ((!live && changed) || still || !sameHand || settling) this.#clearCast();
     else if (changed) this.#pendingCast = undefined;
     this.#castLoad ??= this.#loadCast();
-    this.#idleEligible = canAct && room.status === "playing" && !room.paused && game?.phase === "turn" && !game.settlement;
+    this.#idleEligible = online && room.status === "playing" && !room.paused && !!game && !game.settlement;
+    this.#restartIdle ||= !sameHand;
     this.#syncIdles();
-    this.exposed.update(state, sameTable && sameHand ? previous : null);
+    this.exposed.update(state, sameHandNumber ? previous : null);
     if (!game) return;
     const motion = live && !still;
     const cast = this.#cast;
     cast?.present(state, motion);
-    const priorGame = live && sameHand ? previous.game : null;
+    const observedGame = observed && sameHand ? previous.game : null;
+    const priorGame = live ? observedGame : null;
     const deal = motion && room.status === "playing" && !game.settlement && (
       previous.room.status === "waiting" && !previous.game && game.handNumber === 1 ||
       previous.room.status === "betweenHands" && previous.game?.settlement &&
@@ -412,13 +461,16 @@ export class TableView {
     const discards: { lane: Lane; seat: Seat; face: Tile["face"]; own: boolean }[] = [];
     const calls: { lane: Lane; seat: Seat; kind: Meld["kind"] | "reveal" }[] = [];
     const scores: { lane: Lane; seat: Seat; delta: number; cause: string }[] = [];
+    const recap: PublicTurn[] = [];
+    const looks: Element[] = [];
     let kongDiscard = false;
     this.lanes.forEach((lane, i) => {
       const seat = ((self.seat + i) % 4) as Seat;
       const lobby = room.seats.find(item => item.seat === seat);
       const table = game.seats.find(item => item.seat === seat);
       if (!lobby || !table) return;
-      const before = priorGame?.seats.find(item => item.seat === seat);
+      const before = observedGame?.seats.find(item => item.seat === seat);
+      const changes = before && publicChanges(before, table);
       const blocksLeft = Math.ceil(game.wallCount / 3);
       const count = Math.floor(blocksLeft / 4) + (seat < blocksLeft % 4 ? 1 : 0);
       // An added-kong trigger uses the matching Peng and the drawn fourth copy,
@@ -427,12 +479,17 @@ export class TableView {
         trigger.faces.length === 1 && trigger.faces[0] === table.discards.at(-1));
       updateLane(lane, lobby, table, self.seat, game.dealerSeat,
         game.turnSeat === seat && game.phase === "turn", count, recent, tableScore(state, seat));
-      if (before && table.discards.length > before.discards.length) {
-        if (twoTile && (residue?.seat === seat || priorGame?.kongRoll?.seat === seat)) kongDiscard = true;
-        else if (table.discards.length === before.discards.length + 1) {
-          discards.push({ lane, seat, face: table.discards.at(-1)!, own: seat === self.seat });
+      if (changes?.discards.length) {
+        recap.push({ seat, discards: changes.discards });
+        if (motion && navigator.onLine) looks.push(lane.river.lastElementChild!);
+        if (priorGame) {
+          if (twoTile && (residue?.seat === seat || priorGame.kongRoll?.seat === seat)) kongDiscard = true;
+          else if (changes.discards.length === 1) {
+            discards.push({ lane, seat, face: changes.discards[0], own: seat === self.seat });
+          }
         }
       }
+      if (changes) recap.push(...changes.melds.map(meld => ({ seat, meld })));
       if (seat === self.seat) {
         setMelds(this.melds, table.melds, game.dealerSeat, true);
         this.melds.hidden = table.melds.length === 0;
@@ -446,15 +503,16 @@ export class TableView {
         text(lane.feedback, `${cause ? `${cause} · ` : ""}${signed(score.delta)}`);
         if (newSettlement) scores.push({ lane, seat, delta: score.delta, cause });
       } else if (changed || room.paused) {
-        const meld = before && table.melds.find((item, index) => meldKey(item, index) !==
-          (before.melds[index] && meldKey(before.melds[index], index)));
-        const kind = meld?.kind ?? (before && table.revealedTiles.length > before.revealedTiles.length ? "reveal" : null);
+        const kind = priorGame && (changes?.melds[0]?.kind ?? (changes?.revealed ? "reveal" : null));
         lane.feedback.hidden = !kind;
         lane.feedback.dataset.kind = "call";
         text(lane.feedback, kind === "reveal" ? "Reveal" : kind ? meldNames[kind] : "");
         if (kind) calls.push({ lane, seat, kind });
       }
     });
+    if (observedGame && settling && game.settlement) recap.push(...game.settlement.winners.map(({ seat, winBy, winningTiles }) =>
+      ({ seat, win: { winBy, winningTiles } })));
+    if (this.hooks.showLastTurns) this.lastTurns.add(state, recap);
 
     const ordered = self.hand.filter(tile => tile.tileId !== self.drawnTileId)
       .sort((a, b) => a.face.localeCompare(b.face) || a.tileId.localeCompare(b.tileId));
@@ -517,6 +575,8 @@ export class TableView {
     this.resultButton.hidden = !game.settlement;
     text(this.resultButton, room.status === "complete" ? "Match results" : "Hand results");
     this.tick(now, true);
+    if (looks.length === 1 && !game.settlement) this.#lookAt(looks[0]);
+    else if (looks.length > 1 || this.#discardLook && !this.#discardLook.isConnected) this.#lookAt();
 
     const drawFlight = motion && priorGame && newDraw && !previous.self.hand.some(tile => tile.tileId === drawn.tileId);
     if (motion && (deal || drawFlight || discards.length || calls.length || scores.length)) {
@@ -614,10 +674,12 @@ export class TableView {
     if (resetInteraction) {
       this.selection = null;
       this.exposed.close(false);
+      this.lastTurns.reset();
     }
     this.effects.clear();
     this.#idleEligible = false;
     this.#syncIdles();
+    this.#restartIdle = resetInteraction;
     this.#clearCast();
     for (const { feedback } of this.lanes) {
       if (feedback.dataset.kind === "call") feedback.hidden = true;

@@ -1,0 +1,22 @@
+.turns-trigger {
+  min-inline-size: 44px; padding: 3px 6px; font-size: .79rem;
+  border-color: #66745c;
+}
+.last-turns { display: grid; gap: 8px; }
+.last-turns-list {
+  display: grid; gap: 4px; list-style: none; margin: 0; padding: 0;
+}
+.last-turns-list li {
+  display: grid; border: 1px solid #536a56; border-inline-start: 3px solid #bc9066;
+  border-radius: 6px; background: #152820; padding: 5px 8px;
+  font-size: .9rem; overflow-wrap: anywhere;
+}
+.last-turns-list li > span { color: var(--muted); font-size: .85rem; }
+
+@media (max-width: 430px), (orientation: landscape) and (max-height: 520px) and (min-width: 630px) {
+  .turns-trigger { inline-size: 44px; padding-inline: 3px; font-size: .74rem; }
+}
+@media (max-width: 365px) {
+  .turn-tools:has(.turns-trigger:not([hidden])) { gap: 3px; }
+  .turnbar:has(.turns-trigger:not([hidden])) .turn-title { font-size: .9rem; }
+}

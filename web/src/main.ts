@@ -304,6 +304,7 @@ class LanternTable {
       this.main.replaceChildren(scene === "home" ? this.home.root : scene === "waiting" ? this.waiting.root :
         scene === "play" ? this.table!.root : el("p", "note", "Opening the table…"));
       if (this.modal.kind === "create" || this.modal.kind === "invite" || this.modal.kind === "results" || this.modal.kind === "match" ||
+        this.modal.kind === "turns" ||
         (scene === "home" && this.modal.kind === "chat")) {
         this.modal.close();
       }
@@ -321,7 +322,7 @@ class LanternTable {
       if (scene === "waiting") this.waiting.update(state, available);
       // Remember the same-room waiting projection before the first live hand.
       if (state.game || waiting) cue = this.table?.update(state, available, this.session.now, effect && !restarted,
-        this.session.canChoose && !this.profileBusy && !this.handoffFailed);
+        this.session.canChoose && !this.profileBusy && !this.handoffFailed, this.session.status === "online");
     }
     if (restarted && this.modal.kind === "match") this.modal.close();
     this.audio.setTableActive(scene === "play" && this.session.status === "online" && !state?.room.paused);
@@ -389,6 +390,7 @@ class LanternTable {
         selected: () => this.audio.play("select"),
         results: () => this.openTableDialog(true, true),
         manage: () => this.openTableDialog(),
+        showLastTurns: (content, opener) => this.modal.show("turns", "Last turns", content, opener),
         motionStopped: () => this.finishResultReveal(),
         pause: () => {
           const room = this.bound();

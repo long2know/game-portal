@@ -170,13 +170,17 @@ const distance = (a: { x: number; y: number }, b: { x: number; y: number }) => M
 
 async function seekCast(page: Page, milliseconds: number) {
   await page.locator(".seat-cast").evaluate((root, time) => {
-    for (const animation of root.getAnimations({ subtree: true })) animation.currentTime = time;
+    for (const animation of root.getAnimations({ subtree: true })) {
+      if (animation.effect?.getTiming().iterations !== Infinity) animation.currentTime = time;
+    }
   }, milliseconds);
 }
 
 async function finishCast(page: Page) {
   await page.locator(".seat-cast").evaluate(root => {
-    for (const animation of root.getAnimations({ subtree: true })) animation.finish();
+    for (const animation of root.getAnimations({ subtree: true })) {
+      if (animation.effect?.getTiming().iterations !== Infinity) animation.finish();
+    }
   });
   await expect(gesture(page)).toHaveCount(0);
 }
@@ -194,6 +198,17 @@ function discardFrom(prior: Snapshot, seat: Seat, face: Face): Snapshot {
     state.self.hand = state.self.hand.filter(tile => tile.tileId !== state.self.drawnTileId);
     state.self.drawnTileId = null;
   }
+  state.self.legalOptions = [];
+  return state;
+}
+
+function publicTurn(prior: Snapshot, seat: Seat): Snapshot {
+  const state = advance(prior);
+  const game = state.game!;
+  game.phase = "turn";
+  game.turnSeat = seat;
+  game.window = { windowId: `turn-${state.gameRevision}`, anchorGameRevision: state.gameRevision, reason: "turn",
+    trigger: null, deadlineUtc: new Date(Date.now() + 30000).toISOString() };
   state.self.legalOptions = [];
   return state;
 }
@@ -748,37 +763,45 @@ test("the resting cast blinks and fidgets without competing with table actions",
   await expect(cast.locator(".seat-actor")).toHaveCount(4);
   const idles = () => cast.evaluate(root => root.getAnimations({ subtree: true }).filter(animation =>
     (animation.effect as KeyframeEffect).getComputedTiming().iterations === Infinity).length);
-  await expect.poll(idles).toBe(8);
+  await expect.poll(idles).toBe(12);
   const sampled = await cast.evaluate(root => {
     const props = () => ({
       boxes: [...document.querySelectorAll(".seat-actor, .seat-label, .rack, .hand-tile, .discard-confirm")].map(node =>
         node.getBoundingClientRect().toJSON()),
       joints: [...root.querySelectorAll("[data-joint]")].map(node => getComputedStyle(node).transform),
     });
-    const motion = root.getAnimations({ subtree: true }).map(animation => {
+    const motion = root.getAnimations({ subtree: true }).filter(animation => animation.effect?.getTiming().iterations === Infinity).map(animation => {
       const effect = animation.effect as KeyframeEffect;
       const mark = effect.target!;
       const { delay = 0, duration } = effect.getComputedTiming();
-      const blink = mark.matches('[data-eyes="open"]');
+      const pose = mark.getAttribute("data-eyes");
       animation.pause();
       animation.currentTime = delay;
-      return { animation, mark, blink, delay, duration: Number(duration), seat: mark.closest(".seat-actor")!.getAttribute("data-character") };
+      return { animation, mark, pose, delay, duration: Number(duration), seat: mark.closest(".seat-actor")!.getAttribute("data-character") };
     });
     const before = props();
-    const moves = motion.map(({ animation, mark, blink, delay, duration, seat }) => {
-      const rest = getComputedStyle(mark).transform;
-      animation.currentTime = delay + duration * (blink ? .012 : .095);
-      const peak = getComputedStyle(mark).transform;
-      return { seat, blink, delay, changed: rest !== peak, height: peak === "none" ? 1 : new DOMMatrix(peak).m22 };
+    const moves = motion.map(({ animation, mark, pose, delay, duration, seat }) => {
+      const value = () => getComputedStyle(mark)[pose ? "opacity" : "transform"];
+      const rest = value();
+      animation.currentTime = delay + duration * (pose ? .026 : .095);
+      return { seat, pose, delay, duration, rest, peak: value() };
     });
+    (root as Element & { storedIdles?: Animation[] }).storedIdles = motion.map(move => move.animation);
     return { before, peak: props(), moves };
   });
   expect(sampled.peak).toEqual(sampled.before);
-  expect(sampled.moves.every(move => move.changed)).toBe(true);
-  const blinks = sampled.moves.filter(move => move.blink);
+  expect(sampled.moves.every(move => move.rest !== move.peak)).toBe(true);
+  const blinks = sampled.moves.filter(move => move.pose === "open");
   expect(new Set(blinks.map(move => move.delay)).size).toBe(4);
-  expect(blinks.every(move => move.height < .25)).toBe(true);
-  expect(sampled.moves.filter(move => !move.blink).map(move => move.seat)).toEqual(["Maple", "Pip", "Tallow", "Nori"]);
+  expect(new Set(blinks.map(move => move.duration)).size).toBe(4);
+  expect(blinks.every(move => move.rest === "1" && move.peak === "0")).toBe(true);
+  expect(sampled.moves.filter(move => move.pose === "closed").every(move => move.rest === "0" && move.peak === "1")).toBe(true);
+  expect(sampled.moves.filter(move => !move.pose).map(move => move.seat)).toEqual(["Maple", "Pip", "Tallow", "Nori"]);
+  const sameTimers = () => cast.evaluate(root => {
+    const stored = (root as Element & { storedIdles?: Animation[] }).storedIdles!;
+    const current = root.getAnimations({ subtree: true });
+    return stored.filter(animation => current.includes(animation) && animation.playState === "paused").length;
+  });
 
   const eye = await midpoint(eyes(actor(page, 1), "open").locator("ellipse").first());
   await page.touchscreen.tap(eye.x, eye.y);
@@ -791,11 +814,31 @@ test("the resting cast blinks and fidgets without competing with table actions",
   called.game!.seats[1].melds.push({ kind: "peng", fromSeat: 0, tiles: ["b8", "b8", "b8"] });
   wire.publish(called);
   await expect(actor(page, 1)).toHaveAttribute("data-gesture", "call");
-  expect(await idles()).toBe(0);
+  await expect(eyes(actor(page, 1), "open")).toHaveCSS("opacity", "1");
+  await expect(eyes(actor(page, 1), "closed")).toHaveCSS("opacity", "0");
+  await expect(eyes(actor(page, 2), "closed")).toHaveCSS("opacity", "1");
+  expect(await sameTimers()).toBe(12);
   await finishCast(page);
-  await expect.poll(idles).toBe(8);
+  expect(await sameTimers()).toBe(12);
 
-  const paused = structuredClone(called);
+  const claim = discardFrom(called, 3, "c4");
+  wire.publish(claim);
+  await expect(actor(page, 3)).toHaveAttribute("data-gesture", "discard");
+  await expect(page.locator(".turn-title")).toHaveText("Claim window");
+  expect(await sameTimers()).toBe(12);
+  await expect(eyes(actor(page, 0), "closed")).toHaveCSS("opacity", "1");
+  await finishCast(page);
+
+  const turn = advance(claim);
+  turn.game!.phase = "turn";
+  turn.game!.turnSeat = 0;
+  turn.game!.window = { ...called.game!.window!, windowId: `turn-${turn.gameRevision}`, anchorGameRevision: turn.gameRevision };
+  turn.self = called.self;
+  wire.publish(turn);
+  await expect(page.locator(".turn-title")).toHaveText("Your turn");
+  expect(await sameTimers()).toBe(12);
+
+  const paused = structuredClone(turn);
   paused.roomRevision++;
   paused.room.paused = true;
   paused.room.autoResumeAtUtc = new Date(Date.now() + 60_000).toISOString();
@@ -803,9 +846,10 @@ test("the resting cast blinks and fidgets without competing with table actions",
   wire.publish(paused);
   await expect(page.locator(".turn-title")).toHaveText("Table paused");
   expect(await idles()).toBe(0);
-  const resumed = { ...called, roomRevision: paused.roomRevision + 1 };
+  const resumed = { ...turn, roomRevision: paused.roomRevision + 1 };
   wire.publish(resumed);
-  await expect.poll(idles).toBe(8);
+  await expect.poll(idles).toBe(12);
+  expect(await sameTimers()).toBe(0);
 
   const suspend = (kind: "hidden" | "offline", value: boolean) => page.evaluate(({ kind, value }) => {
     const object = kind === "hidden" ? document : navigator;
@@ -819,14 +863,14 @@ test("the resting cast blinks and fidgets without competing with table actions",
     await suspend(kind, true);
     await expect.poll(idles).toBe(0);
     await suspend(kind, false);
-    await expect.poll(idles).toBe(8);
+    await expect.poll(idles).toBe(12);
     expect(await cast.evaluate(root => root.getAnimations({ subtree: true }).every(animation =>
       animation.effect?.getComputedTiming().progress == null))).toBe(true);
   }
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect.poll(idles).toBe(0);
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await expect.poll(idles).toBe(8);
+  await expect.poll(idles).toBe(12);
 
   await page.route("**/api/profile", route => route.fulfill({
     json: { ...route.request().postDataJSON(), resumeRoomId: initial.roomId },
@@ -838,7 +882,7 @@ test("the resting cast blinks and fidgets without competing with table actions",
     await settings.getByRole("button", { name: "Save settings" }).tap();
     await expect(settings.getByText("Settings saved.")).toBeVisible();
     await settings.getByRole("button", { name: "Close dialog" }).tap();
-    await expect.poll(idles).toBe(reduced ? 0 : 8);
+    await expect.poll(idles).toBe(reduced ? 0 : 12);
   }
 
   await page.getByRole("button", { name: "9 dots, drawn tile" }).tap();
@@ -850,17 +894,292 @@ test("the resting cast blinks and fidgets without competing with table actions",
     roomId: resumed.roomId, windowId: resumed.game!.window!.windowId,
     anchorGameRevision: resumed.game!.window!.anchorGameRevision, optionId: "drop-private-draw",
   }]);
-  expect(await idles()).toBe(0);
+  expect(await idles()).toBe(12);
   const discard = discardFrom(resumed, 0, "d9");
   wire.publish(discard, wire.commands[0]);
   await expect(page.locator(".river--near .last-discard").getByRole("img", { name: "9 dots" })).toBeVisible();
   // The first changed snapshot after visibility returns still establishes the no-replay baseline.
   await expect(gesture(page)).toHaveCount(0);
-  expect(await idles()).toBe(0);
+  expect(await idles()).toBe(12);
   wire.publish(settled(discard));
   await expect(page.getByRole("dialog", { name: "Hand results" })).toBeVisible();
   await finishCast(page);
   expect(await idles()).toBe(0);
+});
+
+test("the four drawn eyelids visibly blink within the first seconds at phone size", async ({ page, baseURL }, info) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  type Sample = { character: string; milliseconds: number; width: number; height: number; path: string };
+  type BlinkWindow = Window & { firstBlinks?: Sample[] };
+  await page.addInitScript(() => {
+    const firstBlinks: Sample[] = [];
+    (window as BlinkWindow).firstBlinks = firstBlinks;
+    function observe() {
+      for (const actor of document.querySelectorAll(".seat-actor")) {
+        const character = actor.getAttribute("data-character")!;
+        if (firstBlinks.some(blink => blink.character === character)) continue;
+        const open = actor.querySelector('[data-eyes="open"]')!;
+        const closed = actor.querySelector<SVGPathElement>('[data-eyes="closed"]')!;
+        if (!closed || Number(getComputedStyle(open).opacity) > .05 || Number(getComputedStyle(closed).opacity) < .95) continue;
+        const animation = closed.getAnimations()[0];
+        const { width, height } = closed.getBoundingClientRect();
+        firstBlinks.push({ character, width, height, milliseconds: Number(animation.currentTime), path: closed.getAttribute("d")! });
+      }
+      if (firstBlinks.length < 4) requestAnimationFrame(observe);
+    }
+    requestAnimationFrame(observe);
+  });
+  const mount = baseURL && new URL(baseURL);
+  const entry = mount && /^\/(?:game-)?portal\/$/.test(mount.pathname) ? new URL("mahjong/", mount).href : origin;
+  await open(page, frame(17), false, false, entry);
+  await expect.poll(() => page.evaluate(() => (window as BlinkWindow).firstBlinks?.length)).toBe(4);
+  const blinks = (await page.evaluate(() => (window as BlinkWindow).firstBlinks))!;
+  expect(blinks.map(sample => sample.character)).toEqual(["Maple", "Pip", "Tallow", "Nori"]);
+  expect(blinks[0].milliseconds).toBeGreaterThan(650);
+  expect(blinks[0].milliseconds).toBeLessThan(1150);
+  expect(blinks.at(-1)!.milliseconds).toBeLessThan(2600);
+  expect(new Set(blinks.map(blink => blink.path)).size).toBe(4);
+  expect(blinks.every(blink => blink.width > 23 && blink.height > 1.4)).toBe(true);
+  await info.attach("Natural blink measurements (CSS pixels and milliseconds)", {
+    body: JSON.stringify(blinks, null, 2), contentType: "application/json",
+  });
+  const holdEyes = (closed: boolean) => page.locator(".seat-cast").evaluate((root, shut) => {
+    for (const pose of root.querySelectorAll('[data-eyes="open"], [data-eyes="closed"]')) {
+      const animation = pose.getAnimations()[0];
+      const { delay, duration } = animation.effect!.getTiming();
+      animation.pause();
+      animation.currentTime = shut ? delay! + Number(duration) * .026 : 0;
+    }
+  }, closed);
+  await holdEyes(false);
+  await page.screenshot({ path: info.outputPath("phone-open-eyes.png") });
+  await holdEyes(true);
+  await page.screenshot({ path: info.outputPath("phone-authored-eyelids.png") });
+});
+
+test("the cast glances at the committed public river, not private Kong tiles or a rob offer", async ({ page }) => {
+  const rolled = kongCandidate(211, "sum");
+  const wire = await open(page, rolled, false, true);
+  const gazes = page.locator(".seat-actor[data-looking]");
+  await expect(page.getByRole("group", { name: "Kong replacements" })).toBeVisible();
+  await expect(page.locator(".seat-actor")).toHaveCount(4);
+  await expect(gazes).toHaveCount(0);
+
+  const aim = async (target: Locator) => {
+    const point = await midpoint(target);
+    return page.locator(".seat-actor [data-pupils]").evaluateAll((pupils, point) => pupils.map(element => {
+      const pupil = element as SVGGElement;
+      const eye = pupil.closest('[data-eyes="open"]')!.getBoundingClientRect();
+      const world = (pupil.parentNode as SVGGElement).getScreenCTM()!;
+      const pose = new DOMMatrix(getComputedStyle(pupil).transform);
+      const x = world.a * pose.m41 + world.c * pose.m42;
+      const y = world.b * pose.m41 + world.d * pose.m42;
+      const dx = point.x - eye.x - eye.width / 2, dy = point.y - eye.y - eye.height / 2;
+      return (x * dx + y * dy) / Math.hypot(dx, dy);
+    }), point);
+  };
+  const batch = kongBatch(rolled, ["c3", "c6"], false);
+  wire.publish(batch);
+  const secondTile = page.locator(".river--near").getByRole("img", { name: "6 characters" });
+  await expect(page.locator(".river--near .last-discard")).toHaveCount(2);
+  await expect(secondTile).toBeVisible();
+  await expect.poll(async () => Math.min(...await aim(secondTile))).toBeGreaterThan(1.25);
+
+  const drawTurn = publicTurn(batch, 1);
+  wire.publish(drawTurn);
+  await expect(page.locator(".turn-title")).toHaveText("Willow’s turn");
+  await expect.poll(async () => Math.min(...await aim(secondTile))).toBeGreaterThan(1.25);
+  const discarded = discardFrom(drawTurn, 1, "b5");
+  wire.publish(discarded);
+  const tile = page.locator(".river--right .last-discard").getByRole("img", { name: "5 bamboo" });
+  await expect(tile).toBeVisible();
+  await expect(actor(page, 1)).toHaveAttribute("data-gesture", "discard");
+  await expect(actor(page, 1).locator("[data-pupils]")).toHaveCSS("transform", "matrix(1, 0, 0, 1, 3, 1)");
+  await finishCast(page);
+  await expect.poll(async () => Math.min(...await aim(tile))).toBeGreaterThan(1.25);
+
+  const called = publicTurn(discarded, 2);
+  called.game!.seats[1].discards.pop();
+  called.game!.seats[2].melds = [{ kind: "peng", fromSeat: 1, tiles: ["b5", "b5", "b5"] }];
+  wire.publish(called);
+  await expect(page.locator(".effect-stamp--peng")).toHaveCount(1);
+  await expect(gazes).toHaveCount(0);
+  const rob = advance(called);
+  rob.game!.phase = "claim";
+  rob.game!.turnSeat = null;
+  rob.game!.window = { ...rob.game!.window!, windowId: `rob-${rob.gameRevision}`, anchorGameRevision: rob.gameRevision,
+    reason: "kong", trigger: { seat: 2, faces: ["b5"] } };
+  wire.publish(rob);
+  await expect(page.locator(".center-trigger").getByRole("img", { name: "5 bamboo" })).toBeVisible();
+  await expect(gazes).toHaveCount(0);
+
+  const next = publicTurn(rob, 3);
+  wire.publish(next);
+  const fresh = discardFrom(next, 3, "d7");
+  wire.publish(fresh);
+  await expect(gazes).toHaveCount(4);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(gazes).toHaveCount(0);
+  const quiet = discardFrom(fresh, 0, "b1");
+  wire.publish(quiet);
+  await expect(page.locator(".river--near .last-discard").getByRole("img", { name: "1 bamboo" })).toBeVisible();
+  await expect(gazes).toHaveCount(0);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(page.locator(".seat-cast")).toHaveAttribute("data-idling", "");
+  await expect(gazes).toHaveCount(0);
+});
+
+test("Last turns is a bounded public recap at phone size even in quiet mode", async ({ page }, info) => {
+  await page.setViewportSize({ width: 320, height: 730 });
+  const initial = kongCandidate(231, "sum");
+  initial.game!.seats[3].discards.push("d8");
+  initial.self.inspectionGraceAvailable = true;
+  const wire = await open(page, initial, true);
+  const control = page.getByRole("button", { name: "Last turns" });
+  const recap = page.getByRole("dialog", { name: "Last turns" });
+  const rows = recap.getByRole("listitem");
+  const entries = rows.locator("strong");
+  const details = rows.locator("span");
+  const empty = recap.getByText("No public turns seen in this hand yet.");
+  const bounds = () => page.locator(".rack, .hand-grid, .kong-release .choose").evaluateAll(nodes =>
+    nodes.map(node => node.getBoundingClientRect().toJSON()));
+  await expect(page.getByRole("button", { name: "Discard both" })).toBeEnabled();
+  const before = await bounds();
+  await expect(control).toBeInViewport({ ratio: 1 });
+  const box = (await control.boundingBox())!;
+  expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  await control.press("Enter");
+  await expect(recap.getByRole("heading", { name: "Last turns" })).toBeFocused();
+  await expect(empty).toBeVisible();
+  await expect(rows).toHaveCount(0);
+  await expect(recap).not.toContainText(/8 dots|3 characters|6 characters|private-rear|private-front/);
+  await page.keyboard.press("Escape");
+  await expect(control).toBeFocused();
+  expect(await bounds()).toEqual(before);
+  expect(wire.commands).toHaveLength(0);
+
+  const batch = kongBatch(initial, ["c3", "c6"], false);
+  wire.publish(batch);
+  await control.tap();
+  await expect(entries).toHaveText(["You discarded"]);
+  await expect(details).toHaveText(["3 characters, 6 characters"]);
+  await expect(recap.locator('[aria-live="polite"], [role="log"]')).toHaveCount(0);
+  const passed = publicTurn(batch, 1);
+  wire.publish(passed);
+  const drop = discardFrom(passed, 1, "b5");
+  wire.publish(drop);
+  await expect(entries).toHaveText(["Willow discarded", "You discarded"]);
+  wire.publish(drop);
+  const claimResponse = advance(drop);
+  wire.publish(claimResponse);
+  await expect(rows).toHaveCount(2);
+  const called = publicTurn(claimResponse, 2);
+  called.game!.seats[1].discards.pop();
+  called.game!.seats[2].melds = [{ kind: "peng", fromSeat: 1, tiles: ["b5", "b5", "b5"] }];
+  wire.publish(called);
+  await expect(entries).toHaveText(["Ink called Peng (triplet)", "Willow discarded", "You discarded"]);
+  await expect(details.first()).toHaveText("5 bamboo × 3 · from Willow");
+
+  const upgrade = publicTurn(called, 2);
+  upgrade.game!.seats[2].melds[0] = { kind: "gang", method: "added", fromSeat: 1, tiles: ["b5", "b5", "b5", "b5"] };
+  wire.publish(upgrade);
+  const concealed = publicTurn(upgrade, 3);
+  concealed.game!.seats[3].melds.push({ kind: "gang", method: "concealed", fromSeat: null, tiles: [null, null, null, null] });
+  wire.publish(concealed);
+  await expect(entries).toHaveText(["Jade called Concealed Kong", "Ink called Added Kong",
+    "Ink called Peng (triplet)", "Willow discarded", "You discarded"]);
+  await expect(details.first()).toHaveText("Tiles concealed");
+  await expect(details.nth(1)).toHaveText("5 bamboo × 4");
+
+  // The sync baseline and a later skipped sample update the actual board, not the recap.
+  const sync = publicTurn(advance(concealed), 1);
+  sync.game!.seats[3].discards.push("c7");
+  wire.reconnect(sync);
+  await expect(page.locator(".river--left").getByRole("img", { name: "7 characters" })).toBeAttached();
+  await expect(page.locator('.connection[data-status="online"]')).toBeAttached();
+  const skipped = publicTurn(advance(sync), 1);
+  skipped.game!.seats[0].discards.push("d4");
+  wire.publish(skipped);
+  await expect(page.locator(".river--near").getByRole("img", { name: "4 dots" })).toBeAttached();
+  await expect(rows).toHaveCount(5);
+  const fresh = discardFrom(skipped, 1, "d2");
+  wire.publish(fresh);
+  await expect(entries.first()).toHaveText("Willow discarded");
+  await expect(details.first()).toHaveText("2 dots");
+  const result = settled(fresh, [0]);
+  result.game!.settlement!.sourceSeat = 1;
+  result.game!.settlement!.winners[0].winningTiles = ["d2"];
+  result.game!.settlement!.winners[0].winningHand = { concealedTiles: ["c9"], melds: [] };
+  result.game!.seats[1].discards.pop();
+  wire.publish(result);
+  await expect(entries).toHaveText(["You won with Hu", "Willow discarded", "Jade called Concealed Kong",
+    "Ink called Added Kong", "Ink called Peng (triplet)", "Willow discarded"]);
+  await expect(details.first()).toHaveText("2 dots · Off a discard");
+  await expect(recap).not.toContainText(/9 characters|7 characters|4 dots|6 characters|private-/);
+  await expect(recap.getByRole("button", { name: "Close dialog" })).toBeInViewport({ ratio: 1 });
+  await expect(page.locator(".seat-cast[data-idling], .seat-actor[data-looking]")).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("phone-last-turns.png") });
+  expect(wire.commands).toHaveLength(0);
+
+  wire.publish(frame(result.gameRevision + 1, 2));
+  await expect(empty).toBeVisible();
+  await expect(rows).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(control).toBeFocused();
+});
+
+test("Last turns and the blink clock reset only on the committed restart of hand 1", async ({ page }) => {
+  await page.setViewportSize({ width: 740, height: 320 });
+  const initial = frame(251, 1, false);
+  const wire = await open(page, initial, false, true);
+  await expect(page.locator(".seat-actor")).toHaveCount(4);
+  const drop = discardFrom(initial, 3, "b5");
+  wire.publish(drop);
+  await expect(page.locator(".river--left .last-discard")).toHaveCount(1);
+  const control = page.getByRole("button", { name: "Last turns" });
+  const recap = page.getByRole("dialog", { name: "Last turns" });
+  const empty = recap.getByText("No public turns seen in this hand yet.");
+  await expect(control).toBeInViewport({ ratio: 1 });
+  await control.tap();
+  await expect(recap.getByText("Jade discarded")).toBeVisible();
+  await page.keyboard.press("Escape");
+  const blink = eyes(actor(page, 0), "closed");
+  await blink.evaluate(element => { element.getAnimations()[0].currentTime = 3380; });
+  await page.getByRole("button", { name: "Table options" }).tap();
+  await page.getByRole("button", { name: "New game" }).tap();
+  await page.getByRole("button", { name: "Start new game" }).tap();
+  await expect.poll(() => wire.commands[0]?.op).toBe("restartMatch");
+  const restarted = frame(drop.gameRevision + 1);
+  restarted.roomRevision = drop.roomRevision + 1;
+  wire.acknowledge(restarted, wire.commands[0]);
+  await expect(page.locator(".river--left .last-discard")).toHaveCount(1);
+  expect(await blink.evaluate(element => Number(element.getAnimations()[0].currentTime))).toBeGreaterThan(3300);
+  wire.publish(restarted);
+  await expect(page.locator(".river--left .river-tile")).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await blink.evaluate(element => Number(element.getAnimations()[0].currentTime))).toBeLessThan(750);
+  await expect(page.locator(".table-caption")).toHaveText("Hand 1 / 4");
+  await expect(page.locator(".seat-actor[data-looking]")).toHaveCount(0);
+  await control.tap();
+  await expect(empty).toBeVisible();
+
+  const played = discardFrom(restarted, 0, "d9");
+  wire.publish(played);
+  await expect(recap.getByText("You discarded")).toBeVisible();
+  const recovered = frame(played.gameRevision + 2, 1, false);
+  recovered.roomRevision = played.roomRevision + 1;
+  wire.reconnect(recovered);
+  await expect(empty).toBeVisible();
+  await expect(page.locator(".seat-actor[data-looking]")).toHaveCount(0);
+
+  const seen = discardFrom(recovered, 3, "c2");
+  wire.publish(seen);
+  await expect(recap.getByText("Jade discarded")).toBeVisible();
+  const unseenRestart = frame(seen.gameRevision + 2);
+  unseenRestart.roomRevision = seen.roomRevision + 1;
+  wire.reconnect(settled(unseenRestart));
+  await expect(empty).toBeVisible();
+  await expect(recap.getByRole("listitem")).toHaveCount(0);
 });
 
 test("short landscape actors wind up, articulate toward their rivers and settle without moving a tap target", async ({ page }, testInfo) => {

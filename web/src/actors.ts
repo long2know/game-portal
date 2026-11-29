@@ -13,6 +13,7 @@ const cast = [
   {
     name: "Maple", fur: "#ef9663", shade: "#a74845", light: "#ffdeb1", ink: "#422932",
     coat: "#a43f53", trim: "#efb37f", eye: "#764034", eyeY: 47, eyeW: 6.7,
+    lids: "M38 45l3 2q6 8 15 0m14 0q7 7 15-1l3-3",
     silhouette: '<path d="M37 89C24 96 10 92 8 80c-3 14 2 24 20 24l16-3Z"/><path fill="var(--light)" d="M8 80q-6 16 8 21l5-8Q10 90 8 80Z"/>',
     ears: '<path d="M23 45 18 13q1-5 5-2l28 22m22 0 22-24q4-3 5 3l-5 35"/><path fill="var(--shade)" stroke="none" d="m25 36-2-19 18 15zm56-4 14-16-3 23z"/>',
     head: "M20 46c1-15 17-24 38-25 23-1 35 9 40 24l4 4-5 3 2 4-7 1c-6 11-24 17-39 16-14-1-26-6-31-15l-6-2 4-5-4-3Z",
@@ -22,6 +23,7 @@ const cast = [
   {
     name: "Pip", fur: "#cdb9e4", shade: "#8575a8", light: "#f7e6f4", ink: "#382f50",
     coat: "#496596", trim: "#ffbc8f", eye: "#594980", eyeY: 48, eyeW: 6,
+    lids: "M39 47q5 9 14 2m17-1q6 8 14-1m-45 0-2-2m47 2 2-3",
     silhouette: '<path d="M34 89q-6-10-14-7-10 5-2 15 6 6 18 1Z" fill="var(--light)"/>',
     ears: '<path d="M36 35C25 21 24 3 29 3q10 0 19 29m14-4C63 12 70 0 77 4q6 4-3 30"/><path fill="var(--shade)" stroke="none" d="M37 28Q29 15 32 9q6 3 11 20Zm31-2q3-15 8-16 0 7-5 18Z"/>',
     head: "M24 49c-2-15 10-25 29-27 21-2 38 7 41 22 4 14-6 27-25 29-21 4-43-5-45-24Z",
@@ -31,6 +33,7 @@ const cast = [
   {
     name: "Tallow", fur: "#dcb881", shade: "#96734e", light: "#fff1c8", ink: "#47362e",
     coat: "#47765b", trim: "#d8d27d", eye: "#79502a", eyeY: 46, eyeW: 7.5,
+    lids: "M38 44q6 4 17 2m13-1q9 6 18 2",
     silhouette: '<path d="M39 79Q20 78 21 93l-2 6q15 1 24-11Z" fill="var(--shade)"/>',
     ears: '<path d="M23 40 21 16q9 1 20 10m35-1q10-8 22-7l-6 25"/><path fill="var(--light)" stroke="none" d="m24 22 10 5-8 8zm63 6 8-5-3 12z"/>',
     head: "M21 41q5-17 28-19l7-6 4 5 8-4 2 6c15 2 26 11 28 24 3 14-12 26-32 26-29 1-49-12-45-32Z",
@@ -40,6 +43,7 @@ const cast = [
   {
     name: "Nori", fur: "#81c8b7", shade: "#448789", light: "#d9edb7", ink: "#293e52",
     coat: "#695582", trim: "#f4ad8e", eye: "#356477", eyeY: 47, eyeW: 7,
+    lids: "M38 46q7 7 16 1m16 0q7 5 15-3m-44 8 2 1m40-4-2 2",
     silhouette: '<path d="M38 91c-10 6-22 8-23 0l4-6q-15 2-12 11 2 10 30 4Z"/><path fill="var(--light)" d="M10 98q-7-6-1-11 2-3 10-2l-4 6q0 4 5 6Z"/>',
     ears: '<path d="M33 40C17 32 11 25 14 22q3-2 15 7-8-10-5-13 3-1 14 12m39-1 12-15 2 10 11-1-6 8 10 4q-5 6-16 7" fill="var(--trim)"/><path fill="var(--light)" d="M47 25q-5-12 2-16l7 14m6 0q1-14 8-13l1 15"/>',
     head: "M24 43c2-13 16-22 33-22 21 0 31 7 37 19l7 6-5 5q0 18-24 21C50 76 24 64 24 43Z",
@@ -76,10 +80,11 @@ function arm(x: number, main = false): string {
 }
 
 function build(seat: Seat): SVGSVGElement {
-  const { name, fur, shade, light, ink, coat, trim, eye, eyeY, eyeW, silhouette, ears, head, mask, vest } = cast[seat];
-  const glance = name === "Tallow";
+  const { name, fur, shade, light, ink, coat, trim, eye, eyeY, eyeW, lids, silhouette, ears, head, mask, vest } = cast[seat];
+  const tallow = name === "Tallow";
   const furId = `actor-fur-${seat}`;
   const coatId = `actor-coat-${seat}`;
+  const scleraId = `actor-sclera-${seat}`;
   const template = document.createElement("template");
   template.innerHTML = `<svg class="seat-actor" viewBox="0 0 120 116" data-character="${name}" data-actor-seat="${seat}"
     style="--fur:${fur};--shade:${shade};--light:${light};--ink:${ink};--coat:${coat};--trim:${trim};
@@ -91,6 +96,9 @@ function build(seat: Seat): SVGSVGElement {
       <linearGradient id="${coatId}" x2=".2" y2="1">
         <stop stop-color="${coat}"/><stop offset=".55" stop-color="${coat}"/><stop offset="1" stop-color="${ink}"/>
       </linearGradient>
+      <clipPath id="${scleraId}">
+        <ellipse cx="47" cy="${eyeY}" rx="${eyeW}" ry="6.8"/><ellipse cx="78" cy="${eyeY}" rx="${eyeW - .7}" ry="6.3"/>
+      </clipPath>
       <pattern id="${furId}-matte" width="71" height="52" patternUnits="userSpaceOnUse">
         <path d="M0 0h71v52H0z" fill="var(--fur-pigment)"/>
         <path d="m0 21 11 1 10-2 4 2-7 6-9 2H0Zm47 14 9-6-4 6 11-5-4 5 9-3-8 9-13 3Z" fill="${shade}" opacity=".24"/>
@@ -120,24 +128,25 @@ function build(seat: Seat): SVGSVGElement {
               <g transform="translate(58 68)">
                 <g data-joint="head">
                   <g transform="translate(-58 -68)">
-                    <g ${glance ? "" : "data-idle-mark"} fill="${fur}">${ears}</g>
+                    <g ${tallow ? "" : "data-idle-mark"} fill="${fur}">${ears}</g>
                     <path d="${head}" fill="var(--actor-head, url(#${furId}))"/>
                     <g fill="${light}" stroke="none">${mask}</g>
                     <path data-fur-ink display="none" d="M25 48l4 2m-3 3 6 3m60-10-4 2m5 3-5 3M49 28l6-2m4 1 6-1"
                       fill="none" stroke="${shade}" stroke-width="1.25" opacity=".63"/>
                     <path d="M37 53q3 2 8 2m35 0 5-2" stroke="${shade}" stroke-opacity=".65" stroke-width="2.4" fill="none"/>
                     <g data-brows fill="none" stroke-width="1.8">
-                      <path d="M40 ${eyeY - 10}q5-4 11-2m23 0q5-2 10 2"/>
+                      <path ${tallow ? "data-idle-mark" : ""} d="M40 ${eyeY - 10}q5-4 11-2m23 0q5-2 10 2"/>
                     </g>
                     <g data-eyes="open" fill="#fff7de" stroke-width="1.2">
-                      <ellipse cx="47" cy="${eyeY}" rx="${eyeW}" ry="7.5"/><ellipse cx="78" cy="${eyeY}" rx="${eyeW - .8}" ry="7"/>
-                      <g data-pupils fill="${eye}" stroke="none">
-                        <g ${glance ? "data-idle-mark" : ""}>
+                      <ellipse cx="47" cy="${eyeY}" rx="${eyeW + .8}" ry="7.5"/><ellipse cx="78" cy="${eyeY}" rx="${eyeW}" ry="7"/>
+                      <g clip-path="url(#${scleraId})">
+                        <g data-pupils fill="${eye}" stroke="none">
                           <ellipse cx="47" cy="${eyeY + .5}" rx="3.7" ry="4.9"/><ellipse cx="78" cy="${eyeY + .5}" rx="3.5" ry="4.5"/>
                           <path d="M47 ${eyeY - 1}h.1m31 0h.1" stroke="#fff9de" stroke-width="2.1"/>
                         </g>
                       </g>
                     </g>
+                    <path data-eyes="closed" d="${lids}" fill="none" stroke-width="3.3"/>
                     <path data-eyes="win" d="M41 49q6-10 13-1m17 0q6-10 12 0" fill="none" stroke-width="3"/>
                     <path data-eyes="loss" d="M41 48q8 3 13-3m18 0q6 6 12 2" fill="none" stroke-width="2.8"/>
                     <path data-mouth="rest" d="M59 62q5 3 10-1" fill="none" stroke-width="1.65"/>
@@ -174,12 +183,13 @@ function transforms([x, y, lean, ...angles]: Pose): string[] {
 
 const toDegrees = 180 / Math.PI;
 const limit = (n: number, low: number, high: number) => Math.min(high, Math.max(low, n));
+const mirrored = (place?: string) => place === "right" || place === "far";
 
 function reach(node: SVGSVGElement, target: Element | undefined): Pose {
   const frame = node.getBoundingClientRect(), tile = target?.getBoundingClientRect();
   const scale = frame.width / 120 || 1;
   const place = node.dataset.place;
-  const mirror = place === "right" || place === "far" ? -1 : 1;
+  const mirror = mirrored(place) ? -1 : 1;
   const lean = 11;
   // Peak shoulder position in the leaning torso. Aim the open palm just short of the public tile.
   const x = tile ? 60 + (tile.x + tile.width / 2 - frame.x - frame.width / 2) * mirror / scale : 137;
@@ -243,12 +253,29 @@ class SeatActor {
   present(place: typeof places[number], mood: Mood): void {
     if (this.root.dataset.place !== place) {
       this.root.dataset.place = place;
-      this.facing.setAttribute("transform", place === "far" || place === "right" ? "translate(120 0) scale(-1 1)" : "");
+      this.facing.setAttribute("transform", mirrored(place) ? "translate(120 0) scale(-1 1)" : "");
     }
     if (this.mood === mood) return;
     this.mood = mood;
     this.root.dataset.mood = mood;
     transforms(tableau[mood]).forEach((transform, i) => { this.parts[i].style.transform = transform; });
+  }
+
+  lookAt(tile?: DOMRect, frame?: DOMRect): void {
+    if (!tile || !frame?.width) {
+      delete this.root.dataset.looking;
+      this.root.style.removeProperty("--look-x");
+      this.root.style.removeProperty("--look-y");
+      return;
+    }
+    // Measure against the resting eye line, not the current (possibly animated) head.
+    const side = mirrored(this.root.dataset.place) ? -1 : 1;
+    const dx = tile.x + tile.width / 2 - (frame.x + frame.width * (.5 + side * .021));
+    const dy = tile.y + tile.height / 2 - (frame.y + frame.height * .405);
+    const length = Math.max(12, Math.hypot(dx, dy));
+    this.root.dataset.looking = "";
+    this.root.style.setProperty("--look-x", `${(5 * side * dx / length).toFixed(1)}px`);
+    this.root.style.setProperty("--look-y", `${(4.5 * dy / length).toFixed(1)}px`);
   }
 
   clear(): void {
@@ -295,8 +322,19 @@ export class SeatCast {
     root.replaceChildren(...this.actors.map(actor => actor.root));
   }
 
-  setIdle(allowed: boolean): void {
+  setIdle(allowed: boolean, restart = false): void {
     this.root.toggleAttribute("data-idling", allowed);
+    if (allowed && restart) {
+      for (const animation of this.root.getAnimations({ subtree: true })) {
+        if (animation.effect?.getComputedTiming().iterations === Infinity) animation.currentTime = 0;
+      }
+    }
+  }
+
+  lookAt(target?: Element): void {
+    const tile = target?.getBoundingClientRect();
+    const frames = tile ? this.actors.map(actor => actor.root.getBoundingClientRect()) : [];
+    this.actors.forEach((actor, i) => actor.lookAt(tile, frames[i]));
   }
 
   present(state: Snapshot, liveMotion = false): void {
