@@ -13,11 +13,11 @@ public sealed class PortalMountTests
     private const string Edge = "https://" + Authority;
 
     [Theory]
-    [InlineData(Mount)]
-    [InlineData("/game-portal")]
-    public async Task ServesBothBuiltShellsOnlyAtTheirCanonicalMountedRoutes(string mount)
+    [InlineData(Mount, "Portal__Enabled")]
+    [InlineData("/game-portal", "GamePortal__Enabled")]
+    public async Task ServesBothBuiltShellsOnlyAtTheirCanonicalMountedRoutes(string mount, string modeKey)
     {
-        await using var server = BoardTableTests.PortalServer().WithSetting("BASE_URL", mount);
+        await using var server = new Kestrel().WithSetting("BASE_URL", mount).WithSetting(modeKey, "true");
         server.WithSetting("GamePortal__DataDirectory", Path.Combine(server.DataDirectory, "portal"));
         await server.StartAsync();
         using var http = Http(server);
@@ -87,9 +87,10 @@ public sealed class PortalMountTests
     }
 
     [Fact]
-    public async Task StandaloneMahjongDoesNotExposeHarbors()
+    public async Task CanonicalFalseOverridesLegacyTrueAndServesOnlyStandaloneMahjong()
     {
-        await using var server = new Kestrel().WithSetting("BASE_URL", "/mahjong").WithSetting("Portal__Enabled", "false");
+        await using var server = new Kestrel().WithSetting("BASE_URL", "/mahjong")
+            .WithSetting("Portal__Enabled", "true").WithSetting("GamePortal__Enabled", "false");
         await server.StartAsync();
         using var http = Http(server);
         var standalone = await http.GetStringAsync("/mahjong/");
@@ -97,6 +98,19 @@ public sealed class PortalMountTests
         Assert.Equal(standalone, await http.GetStringAsync("/mahjong/jade-harbors/"));
         await BoardTableTests.Error(await http.GetAsync("/mahjong/api/jade-harbors/resume"),
             HttpStatusCode.NotFound, "invalid_request");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("invalid-fixture-mode")]
+    public async Task InvalidCanonicalModeDoesNotFallBackOrOpenData(string value)
+    {
+        await using var server = new Kestrel().WithSetting("BASE_URL", "/game-portal")
+            .WithSetting("GamePortal__Enabled", value).WithSetting("Portal__Enabled", "true");
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(server.StartAsync);
+        Assert.Contains("GamePortal__Enabled must be true or false.", error.Message);
+        if (value.Length != 0) Assert.DoesNotContain(value, error.Message);
+        Assert.False(Directory.Exists(server.DataDirectory));
     }
 
     [Fact]

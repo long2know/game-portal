@@ -11,7 +11,7 @@ services:
         SOURCE_COMMIT: ${SOURCE_COMMIT:-unknown}
     environment:
       BASE_URL: /portal
-      Portal__Enabled: "true"
+      GamePortal__Enabled: "true"
       GamePortal__Smtp__Enabled: "${GamePortal__Smtp__Enabled-${GAME_PORTAL_SMTP_ENABLED:-false}}"
       GamePortal__Smtp__Host: "${GamePortal__Smtp__Host-${GAME_PORTAL_SMTP_HOST:-mail.gmx.com}}"
       GamePortal__Smtp__Port: "${GamePortal__Smtp__Port-${GAME_PORTAL_SMTP_PORT:-587}}"

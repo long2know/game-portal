@@ -19,7 +19,9 @@ public sealed class PortalSmtpTests
     private const string Token = "fixture-only $token";
     private const string Prefix = "GamePortal__Smtp__";
     private const string LegacyPrefix = "Portal__Smtp__";
-    private const string Disabled = "SMTP is disabled. Enable Portal__Enabled and GamePortal__Smtp__Enabled.";
+    private const string PortalMode = "GamePortal__Enabled";
+    private const string LegacyPortalMode = "Portal__Enabled";
+    private const string Disabled = "SMTP is disabled. Enable GamePortal__Enabled and GamePortal__Smtp__Enabled.";
     private const string Accepted = "SMTP server accepted the Jade Court test message.";
 
     [Theory]
@@ -68,7 +70,9 @@ public sealed class PortalSmtpTests
     {
         using var relay = Listen();
         await using var server = new Kestrel()
-            .WithSetting("Portal__Enabled", portal ? "true" : "false").WithSetting("BASE_URL", mount);
+            .WithSetting(prefix == LegacyPrefix ? LegacyPortalMode : PortalMode, portal ? "true" : "false")
+            .WithSetting("BASE_URL", mount);
+        if (!portal) server.WithSetting(LegacyPortalMode, "true");
         foreach (var (key, value) in Settings(Port(relay), prefix)) server.WithSetting(key, value);
         server.WithSetting(prefix + "Enabled", enabled);
         if (!portal || enabled == "false") server.WithSetting(prefix + "Security", "invalid but ignored");
@@ -88,7 +92,7 @@ public sealed class PortalSmtpTests
     public async Task InvalidEnabledStartupReportsSelectedNamespaceBeforeCreatingData(string prefix)
     {
         using var relay = Listen();
-        await using var server = new Kestrel().WithSetting("Portal__Enabled", "true");
+        await using var server = new Kestrel().WithSetting(PortalMode, "true");
         if (prefix == Prefix)
             foreach (var (key, value) in Settings(Port(relay), LegacyPrefix)) server.WithSetting(key, value);
         foreach (var (key, value) in Settings(Port(relay), prefix))
@@ -121,13 +125,16 @@ public sealed class PortalSmtpTests
     [InlineData(Prefix + "Enabled", null, Disabled)]
     [InlineData(Prefix + "Enabled", "false", Disabled)]
     [InlineData(Prefix + "Enabled", "", "Missing or invalid SMTP setting: " + Prefix + "Enabled.")]
-    [InlineData("Portal__Enabled", "false", Disabled)]
+    [InlineData(PortalMode, "false", Disabled)]
+    [InlineData(PortalMode, "", PortalMode + " must be true or false.")]
+    [InlineData(PortalMode, "invalid-fixture-mode", PortalMode + " must be true or false.")]
     [InlineData(Prefix + "Password", null, "Missing or invalid SMTP setting: " + Prefix + "Password.")]
     [InlineData(Prefix + "Password", "", "Missing or invalid SMTP setting: " + Prefix + "Password.")]
     public async Task DisabledOrIncompleteCanonicalCommandNeverFallsBackToLegacy(string key, string? value, string error)
     {
         using var relay = Listen();
         var overrides = Settings(Port(relay), LegacyPrefix).ToDictionary(setting => setting.Key, setting => (string?)setting.Value);
+        overrides[LegacyPortalMode] = "true";
         overrides[key] = value;
         var result = await Run(Port(relay), ["--smtp-test"], overrides: overrides);
         Assert.Equal(2, result.Code);
@@ -198,8 +205,14 @@ public sealed class PortalSmtpTests
         using var leaf = publicLeaf.CopyWithPrivateKey(serverKey);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
+        var overrides = new Dictionary<string, string?> { [prefix + "Security"] = security };
+        if (prefix == LegacyPrefix)
+        {
+            overrides[PortalMode] = null;
+            overrides[LegacyPortalMode] = "true";
+        }
         var invocation = Run(Port(relay), ["--smtp-test"], Recipient + "\nignored@example.test",
-            new() { [prefix + "Security"] = security }, response == "untrusted" ? null : ca, smtpPrefix: prefix);
+            overrides, response == "untrusted" ? null : ca, smtpPrefix: prefix);
         using var socket = await relay.AcceptTcpClientAsync(timeout.Token);
         using var tls = new SslStream(socket.GetStream(), leaveInnerStreamOpen: true);
         if (security == "starttls")
@@ -381,7 +394,7 @@ public sealed class PortalSmtpTests
                 if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
             start.Environment["HOME"] = sandbox.FullName;
             start.Environment["TMPDIR"] = sandbox.FullName;
-            start.Environment["Portal__Enabled"] = "true";
+            start.Environment[PortalMode] = "true";
             start.Environment["GamePortal__DataDirectory"] = data;
             start.Environment["ASPNETCORE_URLS"] = "http://127.0.0.1:0";
             start.Environment["BASE_URL"] = useValidWebSettings ? "/portal" : "invalid if the HTTP host starts";

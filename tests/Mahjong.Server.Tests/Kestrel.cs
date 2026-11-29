@@ -62,7 +62,7 @@ internal sealed class Kestrel : IAsyncDisposable
             else if (key.StartsWith("DOTNET_", StringComparison.Ordinal)) key = key["DOTNET_".Length..];
             var segments = key.Split(':', 3);
             if (segments.Length == 3) key = $"{segments[0]}:{segments[1]}";
-            if (key is "BASE_URL" or "GAMEPORTAL:DATADIRECTORY" or "GAMEPORTAL:BEHINDHTTPSPROXY"
+            if (key is "BASE_URL" or "GAMEPORTAL:DATADIRECTORY" or "GAMEPORTAL:BEHINDHTTPSPROXY" or "GAMEPORTAL:ENABLED"
                 or "MAHJONG:DATADIRECTORY" or "MAHJONG:BEHINDHTTPSPROXY" or "MAHJONG:PUBLICORIGIN"
                 or "MAHJONG:TRUSTEDPROXIES" or "FORWARDEDHEADERS_ENABLED" or "PORTAL:ENABLED" or "PORTAL:STOCKFISHPATH"
                 or "GAMEPORTAL:SMTP" or "PORTAL:SMTP")

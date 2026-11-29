@@ -21,7 +21,13 @@ for notice in LICENSE licenses/{THIRD-PARTY,Microsoft.NET-MIT,Apache-2.0,SQLiteP
 done
 
 mount=${SMOKE_PATH_BASE:-}
-portal=${Portal__Enabled:-false}
+if [[ -v GamePortal__Enabled ]]; then
+  portal=$GamePortal__Enabled
+  portal_key=GamePortal__Enabled
+else
+  portal=${Portal__Enabled-false}
+  portal_key=Portal__Enabled
+fi
 https=${SMOKE_HTTPS:-false}
 case "$portal" in
   true)
@@ -45,7 +51,7 @@ case "$portal" in
     ;;
   false) runtime=scripts/smoke-runtime.mjs ;;
   *)
-    echo "Portal__Enabled must be true or false" >&2
+    echo "$portal_key must be true or false" >&2
     exit 2
     ;;
 esac
@@ -122,7 +128,7 @@ start_server() {
     # Pin isolated data and the direct loopback listener at higher priority than inherited settings.
     exec env -u Mahjong__PublicOrigin -u DOTNET_ENVIRONMENT -u Portal__StockfishPath \
       ASPNETCORE_ENVIRONMENT="${ASPNETCORE_ENVIRONMENT:-Production}" \
-      Portal__Enabled="$portal" \
+      GamePortal__Enabled="$portal" \
       BASE_URL="$mount" \
       dotnet ./Mahjong.Server.dll --urls "$scheme://127.0.0.1:0" "${tls_args[@]}" \
       --GamePortal:DataDirectory "$directory" --GamePortal:BehindHttpsProxy false \

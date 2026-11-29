@@ -21,16 +21,15 @@ internal static class SmtpTestCommand
         SmtpSender? sender;
         try
         {
-            if (!bool.TryParse(config["Portal:Enabled"] ?? "false", out var portalEnabled))
-                throw new SmtpConfigurationException("Portal__Enabled");
+            var portalEnabled = ServerOptions.ReadPortalEnabled(config);
             sender = SmtpSender.Read(config, portalEnabled);
         }
-        catch (SmtpConfigurationException ex)
+        catch (InvalidOperationException ex) when (ex is PortalModeConfigurationException or SmtpConfigurationException)
         {
             return Error(ex.Message, 2);
         }
         if (sender is null)
-            return Error("SMTP is disabled. Enable Portal__Enabled and GamePortal__Smtp__Enabled.", 2);
+            return Error("SMTP is disabled. Enable GamePortal__Enabled and GamePortal__Smtp__Enabled.", 2);
 
         Console.Error.WriteLine("Enter one recipient address:");
         string? recipient;

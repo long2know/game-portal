@@ -1,6 +1,6 @@
 # Jade Court operations
 
-Run one portal process per data directory. The `long2know/game-portal` Linux/amd64 image runs `dotnet Mahjong.Server.dll` on port `8080` as non-root (UID `1654` by default), with no SDK or Node. Its defaults are `BASE_URL=/portal`, `Portal__Enabled=true`, and `Portal__StockfishPath=/usr/games/stockfish`. The HTML, HTTP API and WebSocket share the mount.
+Run one portal process per data directory. The `long2know/game-portal` Linux/amd64 image runs `dotnet Mahjong.Server.dll` on port `8080` as non-root (UID `1654` by default), with no SDK or Node. Its defaults are `BASE_URL=/portal`, the legacy `Portal__Enabled=true`, and `Portal__StockfishPath=/usr/games/stockfish`. The HTML, HTTP API and WebSocket share the mount.
 
 **Do not change an existing Mahjong container, image, proxy route or volume.** Jade Court uses a new service, host port and data directory. Although the new SQLite file is named `mahjong.db`, the portal must not open the old file or key ring. There is no migration from the other service.
 
@@ -16,10 +16,15 @@ Run one portal process per data directory. The `long2know/game-portal` Linux/amd
 | `GamePortal__DataDirectory` | Directory holding the SQLite database and key ring. The image defaults to `/data`. |
 | `GamePortal__BehindHttpsProxy` | Defaults to `false`. Set `true` only behind a TLS edge that preserves `Host` and the path and has exclusive access to the HTTP upstream. |
 | `Mahjong__AllowHttpLoopbackOrigin` | Local quickstart only; allows HTTP from a matching loopback browser origin through Docker. Omit in production. |
-| `Portal__Enabled` | Enables Jade Court portal mode. Newly scheduled Mahjong bot decisions wait 1,000 ms in portal mode instead of the standalone 700 ms. |
+| `GamePortal__Enabled` | Enables Jade Court portal mode (off by default for native runs). Newly scheduled Mahjong bot decisions wait 1,000 ms in portal mode instead of the standalone 700 ms. |
 | `Portal__StockfishPath` | Optional path to a local UCI binary for native runs. Without it, Chess uses a built-in legal bot. The image supplies its own exact pin. |
 
-Each `GamePortal__` setting takes precedence over its corresponding `Mahjong__DataDirectory` or `Mahjong__BehindHttpsProxy` alias, even when the new proxy setting is `false`. An empty or invalid new value stops startup instead of falling back. The image keeps its `/data` default on the legacy alias so a deployed `Mahjong__DataDirectory` override still works.
+`GamePortal__DataDirectory`, `GamePortal__BehindHttpsProxy`, and `GamePortal__Enabled`
+take precedence over `Mahjong__DataDirectory`, `Mahjong__BehindHttpsProxy`, and
+`Portal__Enabled`, respectively, even when the canonical flag is `false`. An empty
+or invalid canonical value stops startup instead of falling back. The image keeps
+its `/data` and portal-mode defaults on the legacy names so existing
+`Mahjong__DataDirectory` and `Portal__Enabled=false` overrides still work.
 
 `Mahjong__Testing__BotDelayMilliseconds` still overrides bot pacing only in the `Testing` environment.
 
@@ -78,7 +83,7 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       BASE_URL: /portal
-      Portal__Enabled: "true"
+      GamePortal__Enabled: "true"
       GamePortal__DataDirectory: /data
       GamePortal__BehindHttpsProxy: "true"
     volumes:
@@ -111,7 +116,7 @@ If the directory already exists, stop and inspect it before launching; reuse onl
 
 ## Optional SMTP operator test
 
-SMTP is off by default and only applies when `Portal__Enabled=true`. It does not add
+SMTP is off by default and only applies in portal mode (`GamePortal__Enabled=true`). It does not add
 login, accounts, a mail UI, or a public endpoint. Startup validates enabled settings
 but does not contact the relay. Normal portal requests do not send mail.
 
@@ -174,7 +179,7 @@ The command reads the container's existing environment, sends one plain-text
 test (not a sign-in email) with a 15-second network deadline, and does not
 open an HTTP listener or touch SQLite or the key ring. Success means the
 relay accepted the message, not that it arrived in the inbox. For a native
-publish, set `Portal__Enabled=true` and the seven canonical .NET environment
+publish, set `GamePortal__Enabled=true` and the seven canonical .NET environment
 names in the table, then run `dotnet Mahjong.Server.dll --smtp-test`.
 
 ## HTTPS for other devices
@@ -275,7 +280,7 @@ Check version and readiness, then reconnect from a browser with its original coo
 
 CI uses pinned action/tool and base-image versions, locked dependencies, and two read-only gates:
 
-- **Application:** Run all locked .NET test suites, including Poker, Solo, and Words. Chromium and WebKit test the same native publish; the original root and `/mahjong` specs keep `Portal__Enabled=false`. The full portal browser suite runs at `/portal` with the built-in Chess fallback and fresh data and rate limits per browser group. The portal spec runs in two complementary groups (board cases and the rest) on separate servers, keeping the production guest quota. CI checks `/game-portal/` only over trusted loopback TLS without a browser.
+- **Application:** Run all locked .NET test suites, including Poker, Solo, and Words. Chromium and WebKit test the same native publish; the original root and `/mahjong` specs keep `GamePortal__Enabled=false`. The full portal browser suite runs at `/portal` with the built-in Chess fallback and fresh data and rate limits per browser group. The portal spec runs in two complementary groups (board cases and the rest) on separate servers, keeping the production guest quota. CI checks `/game-portal/` only over trusted loopback TLS without a browser.
 - **Image:** Smoke the **exact Linux/amd64 image ID**, non-root runtime, pinned Stockfish and bundled notices. Keep the 32 KiB Mahjong and 24 KiB portal cold shell budgets. Play Chess with a non-default bot preset and Reversi with an invited guest, then verify resign and leave. Play Hold’em and Jade Letters with bots and distinct guests, verify private hands and racks, and resume a draw-one Solitaire move and a mark in a uniquely solvable Sudoku.
 
 Both gates run the shared portal smoke against their built artifacts and recover the games from an offline backup restored to fresh storage. It checks the canonical Xiangqi, Gomoku, Big Two and Mahjong Solitaire routes, plays Xiangqi and Gomoku with legal bot replies, and verifies a four-seat Big Two bot deal, legal actions, and private hands. It also checks the canonical Jade Harbors route, plays the setup and one server roll with two bots, and verifies private holdings, Continue, and the exact rolled position after offline restore. The saved positions and caller-scoped Continue entries must survive restore. Mahjong Solitaire is browser-local and is not listed by the server saves API. Both jobs must pass before any promotion.
@@ -291,14 +296,14 @@ dotnet publish src/Mahjong.Server/Mahjong.Server.csproj -c Release --no-restore 
   -p:UseAppHost=false -p:ContinuousIntegrationBuild=true \
   -p:Version="$version" -p:InformationalVersion="$version+$revision" \
   -p:IncludeSourceRevisionInInformationalVersion=false
-Portal__Enabled=false bash scripts/smoke-published.sh "$publish" "$version" "$revision"
-SMOKE_PATH_BASE=/mahjong Portal__Enabled=false bash scripts/smoke-published.sh "$publish" "$version" "$revision"
-SMOKE_PATH_BASE=/portal Portal__Enabled=true bash scripts/smoke-published.sh "$publish" "$version" "$revision"
-SMOKE_PATH_BASE=/game-portal Portal__Enabled=true SMOKE_HTTPS=true \
+GamePortal__Enabled=false bash scripts/smoke-published.sh "$publish" "$version" "$revision"
+SMOKE_PATH_BASE=/mahjong GamePortal__Enabled=false bash scripts/smoke-published.sh "$publish" "$version" "$revision"
+SMOKE_PATH_BASE=/portal GamePortal__Enabled=true bash scripts/smoke-published.sh "$publish" "$version" "$revision"
+SMOKE_PATH_BASE=/game-portal GamePortal__Enabled=true SMOKE_HTTPS=true \
   bash scripts/smoke-published.sh "$publish" "$version" "$revision"
 ```
 
-Add `--with-browser` to the HTTP commands after installing the pinned Playwright Chromium/WebKit browsers. To run the optional custom-mount catalog and mount-aware browser specs locally, use `SMOKE_PATH_BASE=/game-portal Portal__Enabled=true` and `--with-browser`, leaving `SMOKE_HTTPS` unset. CI does not run that HTTP browser suite. The TLS smoke uses OpenSSL to create an isolated, short-lived loopback certificate trusted only for that run; it does not change proxy or deployment settings. On a host with a working Docker daemon, run the actual image gate:
+Add `--with-browser` to the HTTP commands after installing the pinned Playwright Chromium/WebKit browsers. To run the optional custom-mount catalog and mount-aware browser specs locally, use `SMOKE_PATH_BASE=/game-portal GamePortal__Enabled=true` and `--with-browser`, leaving `SMOKE_HTTPS` unset. CI does not run that HTTP browser suite. The TLS smoke uses OpenSSL to create an isolated, short-lived loopback certificate trusted only for that run; it does not change proxy or deployment settings. On a host with a working Docker daemon, run the actual image gate:
 
 ```bash
 docker compose --env-file /dev/null config --quiet

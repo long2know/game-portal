@@ -59,7 +59,7 @@ jobs:
         run: ./node_modules/.bin/playwright install --with-deps chromium webkit
       - name: Run Chromium and WebKit against the published app and verify offline restore
         env:
-          Portal__Enabled: 'false'
+          GamePortal__Enabled: 'false'
           ASPNETCORE_ENVIRONMENT: Testing
           Mahjong__Testing__BotDelayMilliseconds: '100'
           Mahjong__Testing__TurnSeconds: '30'
@@ -67,21 +67,21 @@ jobs:
         run: bash scripts/smoke-published.sh artifacts/publish "$BUILD_VERSION" "$SOURCE_COMMIT" --with-browser
       - name: Verify runtime subpath hosting against the same published app
         env:
-          Portal__Enabled: 'false'
+          GamePortal__Enabled: 'false'
           SMOKE_PATH_BASE: /mahjong
           SMOKE_PLAYWRIGHT_OUTPUT_DIR: test-results/mounted
           PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/mounted
         run: bash scripts/smoke-published.sh artifacts/publish "$BUILD_VERSION" "$SOURCE_COMMIT" --with-browser
       - name: Verify mounted portal and fallback bot with Chromium and WebKit
         env:
-          Portal__Enabled: 'true'
+          GamePortal__Enabled: 'true'
           SMOKE_PATH_BASE: /portal
           SMOKE_PLAYWRIGHT_OUTPUT_DIR: test-results/portal
           PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/portal
         run: bash scripts/smoke-published.sh artifacts/publish "$BUILD_VERSION" "$SOURCE_COMMIT" --with-browser
       - name: Verify the custom portal mount with trusted loopback TLS
         env:
-          Portal__Enabled: 'true'
+          GamePortal__Enabled: 'true'
           SMOKE_PATH_BASE: /game-portal
           SMOKE_HTTPS: 'true'
         run: bash scripts/smoke-published.sh artifacts/publish "$BUILD_VERSION" "$SOURCE_COMMIT"

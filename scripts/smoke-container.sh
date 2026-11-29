@@ -94,7 +94,7 @@ restore_volume() {
 
 docker volume create "$volume" >/dev/null
 volumes+=("$volume")
-baseline=(--env BASE_URL=/ --env Portal__Enabled=false)
+baseline=(--env BASE_URL=/ --env GamePortal__Enabled=false)
 start_container "$volume" "${baseline[@]}"
 docker exec "$container" bash -ec '
   test "$(id -u)" -ne 0
@@ -123,7 +123,7 @@ stop_container
 mounted="$name-mounted"
 docker volume create "$mounted" >/dev/null
 volumes+=("$mounted")
-start_container "$mounted" --env BASE_URL=/mahjong --env Portal__Enabled=false
+start_container "$mounted" --env BASE_URL=/mahjong --env GamePortal__Enabled=false
 wait_healthy
 node scripts/smoke-runtime.mjs seed "$origin/mahjong/" "$version" "$revision" "$work/guest-mounted.json"
 stop_container
@@ -137,6 +137,7 @@ wait_healthy
 docker exec "$container" bash -ec '
   test "$BASE_URL" = /portal
   test "$Portal__Enabled" = true
+  test -z "${GamePortal__Enabled+x}"
   test "$Portal__StockfishPath" = /usr/games/stockfish
   test -s /app/licenses/Gera.Chess-MIT.txt
   test -s /app/licenses/Ardalis.SmartEnum-MIT.txt

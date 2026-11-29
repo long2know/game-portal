@@ -20,18 +20,19 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
     Args = args,
     WebRootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot")
 });
-var options = ServerOptions.Read(builder.Configuration, builder.Environment);
-var portalEnabled = options.PortalEnabled;
+ServerOptions options;
 try
 {
-    if (SmtpSender.Read(builder.Configuration, portalEnabled) is { } smtp)
+    options = ServerOptions.Read(builder.Configuration, builder.Environment);
+    if (SmtpSender.Read(builder.Configuration, options.PortalEnabled) is { } smtp)
         builder.Services.AddSingleton(smtp);
 }
-catch (SmtpConfigurationException ex)
+catch (InvalidOperationException ex) when (ex is PortalModeConfigurationException or SmtpConfigurationException)
 {
     Console.Error.WriteLine(ex.Message);
     return 1;
 }
+var portalEnabled = options.PortalEnabled;
 using var data = new DataDirectory(options);
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton<TimeProvider>(options.TestClockOffset == TimeSpan.Zero

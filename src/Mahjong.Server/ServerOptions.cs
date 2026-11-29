@@ -4,6 +4,9 @@ using System.Text.RegularExpressions;
 
 namespace Mahjong.Server;
 
+internal sealed class PortalModeConfigurationException(string key)
+    : InvalidOperationException($"{key} must be true or false.");
+
 internal sealed record ServerOptions(string DataDirectory, Uri? PublicOrigin, IPAddress[] TrustedProxies, PathString PathBase,
     TimeSpan TurnLimit, TimeSpan ClaimLimit, TimeSpan BotDelay, TimeSpan PauseLimit, TimeSpan LeaseLimit,
     TimeSpan TickInterval, TimeSpan PruneInterval, TimeSpan TestClockOffset,
@@ -12,6 +15,17 @@ internal sealed record ServerOptions(string DataDirectory, Uri? PublicOrigin, IP
     public const int MessageLimit = 16 * 1024;
     public static readonly TimeSpan RoomIdleLimit = TimeSpan.FromHours(24);
     public string BaseHref => PathBase.Value + "/";
+
+    public static bool ReadPortalEnabled(IConfiguration config)
+    {
+        var primary = config.GetSection("GamePortal").GetChildren()
+            .FirstOrDefault(section => section.Key.Equals("Enabled", StringComparison.OrdinalIgnoreCase));
+        if (primary is not null) return Parse(primary.Value, "GamePortal__Enabled");
+        return config["Portal:Enabled"] is { } legacy && Parse(legacy, "Portal__Enabled");
+
+        static bool Parse(string? value, string key) => bool.TryParse(value, out var enabled)
+            ? enabled : throw new PortalModeConfigurationException(key);
+    }
 
     public static ServerOptions Read(IConfiguration config, IWebHostEnvironment environment)
     {
@@ -65,7 +79,7 @@ internal sealed record ServerOptions(string DataDirectory, Uri? PublicOrigin, IP
                 : throw new InvalidOperationException("Mahjong:TrustedProxies entries must be explicit IP addresses."))
             .ToArray();
 
-        var portal = config.GetValue<bool>("Portal:Enabled");
+        var portal = ReadPortalEnabled(config);
         var defaultBotDelayMilliseconds = portal ? 1000 : 700;
         return new ServerOptions(directory, origin, proxies, pathBase,
             TimeSpan.FromSeconds(ReadInt("TurnSeconds", 30, 1, 120)),

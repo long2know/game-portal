@@ -16,7 +16,7 @@ On a Linux/amd64 Docker host, use GHCR **only after** [CI verifies anonymous acc
 docker run -d --name jade-court --restart unless-stopped --pull=always --platform linux/amd64 \
   --publish 127.0.0.1:8912:8080 --mount type=volume,source=jade-court-data,target=/data \
   --cap-drop ALL --security-opt no-new-privileges:true \
-  --env Mahjong__AllowHttpLoopbackOrigin=true \
+  --env GamePortal__Enabled=true --env Mahjong__AllowHttpLoopbackOrigin=true \
   ghcr.io/long2know/game-portal:latest
 ```
 
@@ -38,7 +38,7 @@ Install the exact [.NET 10 SDK](global.json) and Node.js **26.13.1**. Use a new 
 
 ```bash
 npm --prefix web ci && npm --prefix web run build
-BASE_URL=/portal Portal__Enabled=true GamePortal__DataDirectory="$PWD/artifacts/jade-court-native-data" \
+BASE_URL=/portal GamePortal__Enabled=true GamePortal__DataDirectory="$PWD/artifacts/jade-court-native-data" \
   dotnet run --project src/Mahjong.Server --no-launch-profile -- --urls http://127.0.0.1:8912
 ```
 

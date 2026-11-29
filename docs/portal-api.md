@@ -1,6 +1,7 @@
 # Jade Court game APIs
 
-Set `Portal__Enabled=true` to enable the game APIs and portal shell (the default is off). With
+Set `GamePortal__Enabled=true` to enable the game APIs and portal shell (the native default is off).
+`Portal__Enabled` is a legacy alias used only when `GamePortal__Enabled` is unset. With
 `BASE_URL=/portal`, the base for assets, HTTP and WebSocket URLs is `/portal/`, including on
 `/portal/chess/`, `/portal/go/`, `/portal/reversi/`, `/portal/checkers/`,
 `/portal/chinese-checkers/`, `/portal/holdem/`, `/portal/solitaire/`, `/portal/sudoku/`,
