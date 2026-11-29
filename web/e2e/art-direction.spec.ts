@@ -5,6 +5,162 @@ test.beforeEach(async ({ baseURL }) => {
   test.skip(!baseURL || !/^\/(?:game-)?portal\/$/.test(new URL(baseURL).pathname), "Requires the mounted portal.");
 });
 
+test.describe("desktop showcase", () => {
+  test.use({ isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } });
+
+  test("the lobby showcase waits for its first dwell and suspends rotation without moving the hero", async ({ page, baseURL }) => {
+    const mount = new URL(baseURL!);
+    const requests: URL[] = [];
+    page.on("request", route => { if (!route.isNavigationRequest()) requests.push(new URL(route.url())); });
+    const loadedShowcase = () => requests.filter(url => /\/hero-showcase-[\w-]+\.js$/.test(url.pathname));
+    const saves = page.waitForResponse(response => response.url() === new URL("api/saves", mount).href);
+    await page.clock.install();
+    await page.goto("./");
+    await saves;
+    const plate = page.locator(".hero-plate");
+    const caption = plate.locator("figcaption");
+    const study = plate.locator(".hero-study");
+    const pos = () => page.locator(".hero-copy, .hero-actions, .hero-study, .daily-shelf, .catalog-grid").evaluateAll(nodes =>
+      nodes.map(node => node.getBoundingClientRect().toJSON()));
+    const go = "Go · slate and shell on kaya", mahjong = "Changsha Mahjong · ivory on jade", chess = "Chess · ink and ivory";
+    await expect(plate).toBeInViewport({ ratio: .5 });
+    await expect(caption).toHaveText(go);
+    await expect(study).toHaveCSS("background-image", /\/assets\/court-study-[\w-]+\.svg/);
+    const baseline = await pos();
+    await page.clock.fastForward(7000);
+    await expect(caption).toHaveText(go);
+    expect(loadedShowcase()).toHaveLength(0);
+    await page.clock.fastForward(2300);
+    await expect(caption).toHaveText(mahjong);
+    const sameSheet = await page.locator('.game-card .tableau[data-game="mahjong"] use').getAttribute("href");
+    await expect(study.locator("use")).toHaveAttribute("href", sameSheet!);
+    await expect(plate.getByRole("status")).toBeEmpty();
+    expect(await pos()).toEqual(baseline);
+
+    await study.hover();
+    await page.clock.fastForward(30_000);
+    await expect(caption).toHaveText(mahjong);
+    await page.mouse.move(0, 0);
+    const next = plate.getByRole("button", { name: "Next showcase scene" });
+    await next.focus();
+    await page.clock.fastForward(30_000);
+    await expect(caption).toHaveText(mahjong);
+    const choose = page.getByRole("link", { name: "Choose a game ↓" });
+    await choose.focus();
+    await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+    await expect(plate).not.toBeInViewport();
+    await page.clock.fastForward(30_000);
+    await expect(caption).toHaveText(mahjong);
+    await page.evaluate(() => scrollTo(0, 0));
+    await expect(plate).toBeInViewport({ ratio: .5 });
+    const hide = (hidden: boolean) => page.evaluate(hidden => {
+      if (hidden) Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      else Reflect.deleteProperty(document, "hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+    await hide(true);
+    await page.clock.fastForward(30_000);
+    await expect(caption).toHaveText(mahjong);
+    await hide(false);
+    await page.clock.fastForward(8000);
+    await expect(caption).toHaveText(mahjong);
+    await page.clock.fastForward(2500);
+    await expect(caption).toHaveText(chess);
+    await expect(study.locator("use")).toHaveAttribute("href", /#chess$/);
+    await expect(plate.getByRole("status")).toBeEmpty();
+
+    await plate.getByRole("button", { name: "Pause showcase" }).click();
+    await page.mouse.move(0, 0);
+    await choose.focus();
+    await page.clock.fastForward(30_000);
+    await expect(caption).toHaveText(chess);
+    await next.press("Enter");
+    await expect(caption).toHaveText("Minesweeper · ceramic garden");
+    await expect(plate.getByRole("status")).toHaveText("Minesweeper · ceramic garden");
+    await expect(study.locator("use")).toHaveAttribute("href", /#minesweeper$/);
+    await plate.getByRole("button", { name: "Resume showcase" }).press("Enter");
+    await choose.focus();
+    await page.clock.fastForward(10_500);
+    await expect(caption).toHaveText("Big Two · cards on baize");
+    await expect(plate.getByRole("status")).toHaveText("Minesweeper · ceramic garden");
+    await expect(study.locator("use")).toHaveAttribute("href", /#big-two$/);
+    expect(await pos()).toEqual(baseline);
+
+    expect(loadedShowcase().map(url => url.pathname)).toEqual([
+      expect.stringMatching(new RegExp(`^${mount.pathname}assets/hero-showcase-[\\w-]+\\.js$`)),
+    ]);
+    expect(requests.every(url => url.origin === mount.origin && url.pathname.startsWith(mount.pathname))).toBe(true);
+    expect(requests.filter(url => url.pathname.includes("/api/")).map(url => url.pathname)).toEqual([`${mount.pathname}api/saves`]);
+    const assets = new Set(requests.filter(url => url.pathname.includes("/assets/")).map(url => url.pathname.split("/").pop()));
+    assets.add((await page.locator('link[rel="icon"]').getAttribute("href"))!.split("/").pop());
+    expect(assets.size).toBe(6);
+    expect([...assets]).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^catalog-marks-[\w-]+\.svg$/), expect.stringMatching(/^court-study-[\w-]+\.svg$/),
+      expect.stringMatching(/^jade-court-[\w-]+\.svg$/), expect.stringMatching(/^portal-[\w-]+\.css$/),
+      expect.stringMatching(/^portal-[\w-]+\.js$/), expect.stringMatching(/^hero-showcase-[\w-]+\.js$/),
+    ]));
+  });
+});
+
+for (const preference of ["system", "saved"] as const) {
+  test(`the showcase still accepts touch and keyboard scene changes with ${preference} reduced motion`, async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    if (preference === "system") await page.emulateMedia({ reducedMotion: "reduce" });
+    else {
+      const mount = new URL(baseURL!);
+      const headers = { Origin: mount.origin };
+      await expect(await page.request.post(new URL("api/guest", mount).href, { headers, data: {} })).toBeOK();
+      await expect(await page.request.patch(new URL("api/profile", mount).href, {
+        headers, data: { preferences: { music: true, sound: false, reducedMotion: true, volume: 0 } },
+      })).toBeOK();
+      // Remembered music already reads the profile on landing. The showcase doesn't fetch it.
+      await page.addInitScript(path => localStorage.setItem(`${path}court-music`, "on"), mount.pathname);
+    }
+    await page.clock.install();
+    const saves = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/api/saves"));
+    await page.goto("./");
+    await saves;
+    const plate = page.locator(".hero-plate");
+    const caption = plate.locator("figcaption");
+    const go = "Go · slate and shell on kaya";
+    await expect(caption).toHaveText(go);
+    if (preference === "saved") await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "true");
+    const previous = plate.getByRole("button", { name: "Previous showcase scene" });
+    const next = plate.getByRole("button", { name: "Next showcase scene" });
+    const firstUse = page.waitForResponse(response => /\/hero-showcase-[\w-]+\.js$/.test(new URL(response.url()).pathname));
+    await plate.getByRole("button", { name: "Browse scenes" }).press("Enter");
+    expect((await firstUse).ok()).toBe(true);
+    await expect(caption).toHaveText("Changsha Mahjong · ivory on jade");
+    await expect(next).toBeFocused();
+    await previous.tap();
+    await expect(caption).toHaveText(go);
+    await previous.tap();
+    await expect(caption).toHaveText("Big Two · cards on baize");
+    const toggle = plate.getByRole("button", { name: "Showcase rotation off with reduced motion" });
+    await expect(toggle).toBeDisabled();
+    for (const control of [previous, toggle, next]) {
+      const { width, height } = (await control.boundingBox())!;
+      expect(Math.min(width, height)).toBeGreaterThanOrEqual(44);
+    }
+    const card = plate.locator(".hero-study svg");
+    const art = await card.evaluate(svg => {
+      const { height, width } = svg.getBoundingClientRect();
+      const mark = (svg.querySelector("use") as SVGGraphicsElement).getBBox();
+      return { ratio: width / height, area: mark.width * mark.height, height };
+    });
+    expect(art.ratio).toBeCloseTo(72 / 60, 2);
+    expect(art.height).toBeGreaterThan(110);
+    expect(art.area).toBeGreaterThan(0);
+    await next.press("Enter");
+    await expect(caption).toHaveText(go);
+    await expect(card).toHaveCount(0);
+    await page.getByRole("link", { name: "Choose a game ↓" }).focus();
+    await page.clock.fastForward(30_000);
+    await expect(caption).toHaveText(go);
+    await fitsPhone(page);
+  });
+}
+
 test("Go marks the latest stone without covering the unplayed intersections", async ({ page, baseURL }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await page.emulateMedia({ reducedMotion: "reduce" });

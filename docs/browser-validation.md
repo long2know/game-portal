@@ -46,6 +46,11 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080). This is a loopback launch, 
 
 The integrated root passed **58 Rules tests** and **8 Server tests**; see `Mahjong.Rules.Tests.log` and `Mahjong.Server.Tests.log` under `artifacts/lantern-hall-core/`. The exact published build passed **86 Chromium/WebKit tests** and offline SQLite restore. A separate Production smoke also passed. The smoke logs and live desktop/landscape measurements are under `artifacts/lantern-hall-final/`.
 
+## Lobby showcase
+
+- The first painting is the Go table study. After about eight seconds in view, or when you choose **Browse scenes**, the lobby loads the showcase and reuses the already-requested catalog art for Changsha Mahjong, Chess, Minesweeper and Big Two.
+- Previous and Next work with touch and keyboard. Rotation waits while paused, hovered, focused, out of view, in a hidden tab or using system or already-loaded guest reduced motion. Returning to the view starts a new dwell, not skipped scenes. Only a manual scene change is announced. The [mounted art-direction tests](../web/e2e/art-direction.spec.ts) check rotation, suspension, aspect ratio, touch targets, and that the controls leave the painting and lobby links in place.
+
 ## Touch and geometry
 
 The browser gate runs Playwright 1.65.1 with **Chromium 159.0.8154.6** and **WebKit 27.2**. The touch cases use mobile viewport and touch emulation at device scale factor 1. Actual notches, mobile Safari and Chrome with browser chrome or soft keyboards, hardware audio, and screen-reader output still need device checks. The coordinates and sizes below are measurements from the earlier landscape run on Ubuntu 26.04.1 LTS, not from the later visual passes.
@@ -73,6 +78,7 @@ The [controlled-snapshot browser spec](../web/e2e/effects.spec.ts) checks ordere
 
 - The [depth fixture](../web/e2e/depth.spec.ts) sweeps **1440×900** and inset **740×320** with motion disabled. It compares raised river tops and the stacked wall to the same scene with tile height set to zero, checks that the river footprints and rack do not move, and isolates wall and river facets in screenshots to verify they paint.
 - The [actor fixtures](../web/e2e/effects.spec.ts) sample all four compact discard reaches, the desktop call, and distinct winner and loser poses. They check that the cast does not move or block controls, that a briefly delayed actor chunk can still play a fresh commit, and that resync and reduced motion leave still poses. A WebKit capture from the separate native Production actor build is retained at `artifacts/depth-actors-final/review/webkit-live-reach.png`; it is not a combined browser result.
+- On a rested, connected turn, the four characters blink on different schedules. Maple and Pip twitch their ears, Tallow glances aside, and Nori flexes the frill. Only the decorative SVG marks move; the seat taps, rack, and committed poses use the same anchors. Claim windows, committed gestures, settlement, pause, disconnect, hidden tabs, and reduced motion stop the idles. The effects test samples the actual marks while checking the controls and projected discard.
 
 ## Lantern Hall behavior
 

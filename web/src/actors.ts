@@ -77,6 +77,7 @@ function arm(x: number, main = false): string {
 
 function build(seat: Seat): SVGSVGElement {
   const { name, fur, shade, light, ink, coat, trim, eye, eyeY, eyeW, silhouette, ears, head, mask, vest } = cast[seat];
+  const glance = name === "Tallow";
   const furId = `actor-fur-${seat}`;
   const coatId = `actor-coat-${seat}`;
   const template = document.createElement("template");
@@ -119,7 +120,7 @@ function build(seat: Seat): SVGSVGElement {
               <g transform="translate(58 68)">
                 <g data-joint="head">
                   <g transform="translate(-58 -68)">
-                    <g fill="${fur}">${ears}</g>
+                    <g ${glance ? "" : "data-idle-mark"} fill="${fur}">${ears}</g>
                     <path d="${head}" fill="var(--actor-head, url(#${furId}))"/>
                     <g fill="${light}" stroke="none">${mask}</g>
                     <path data-fur-ink display="none" d="M25 48l4 2m-3 3 6 3m60-10-4 2m5 3-5 3M49 28l6-2m4 1 6-1"
@@ -131,8 +132,10 @@ function build(seat: Seat): SVGSVGElement {
                     <g data-eyes="open" fill="#fff7de" stroke-width="1.2">
                       <ellipse cx="47" cy="${eyeY}" rx="${eyeW}" ry="7.5"/><ellipse cx="78" cy="${eyeY}" rx="${eyeW - .8}" ry="7"/>
                       <g data-pupils fill="${eye}" stroke="none">
-                        <ellipse cx="47" cy="${eyeY + .5}" rx="3.7" ry="4.9"/><ellipse cx="78" cy="${eyeY + .5}" rx="3.5" ry="4.5"/>
-                        <path d="M47 ${eyeY - 1}h.1m31 0h.1" stroke="#fff9de" stroke-width="2.1"/>
+                        <g ${glance ? "data-idle-mark" : ""}>
+                          <ellipse cx="47" cy="${eyeY + .5}" rx="3.7" ry="4.9"/><ellipse cx="78" cy="${eyeY + .5}" rx="3.5" ry="4.5"/>
+                          <path d="M47 ${eyeY - 1}h.1m31 0h.1" stroke="#fff9de" stroke-width="2.1"/>
+                        </g>
                       </g>
                     </g>
                     <path data-eyes="win" d="M41 49q6-10 13-1m17 0q6-10 12 0" fill="none" stroke-width="3"/>
@@ -286,10 +289,14 @@ export class SeatCast {
   private readonly dial?: HallDial;
   private revealWin = false;
 
-  constructor(root: HTMLElement, center?: HTMLElement) {
+  constructor(private readonly root: HTMLElement, center?: HTMLElement) {
     this.finale = new HallFinale(root, center);
     if (center) this.dial = new HallDial(center);
     root.replaceChildren(...this.actors.map(actor => actor.root));
+  }
+
+  setIdle(allowed: boolean): void {
+    this.root.toggleAttribute("data-idling", allowed);
   }
 
   present(state: Snapshot, liveMotion = false): void {

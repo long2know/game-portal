@@ -168,6 +168,7 @@ export class TableView {
   #castLoad?: Promise<void>;
   #pendingCast?: (cast: SeatCast) => void;
   #needsVisibleBaseline = false;
+  #idleEligible = false;
   private state: Snapshot | null = null;
   private canChoose = false;
   private selection: string | null = null;
@@ -225,15 +226,20 @@ export class TableView {
       this.#clearCast();
       this.hooks.motionStopped?.();
     };
-    this.reduceMotion.addEventListener("change", event => { if (event.matches) stopMotion(); });
-    const stopIfStill = () => { if (!this.motionEnabled) stopMotion(); };
-    new MutationObserver(stopIfStill).observe(document.documentElement, {
+    const syncMotion = () => {
+      if (!this.motionEnabled) stopMotion();
+      this.#syncIdles();
+    };
+    this.reduceMotion.addEventListener("change", syncMotion);
+    new MutationObserver(syncMotion).observe(document.documentElement, {
       attributes: true, attributeFilter: ["data-reduced-motion"],
     });
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) this.#needsVisibleBaseline = true;
-      stopIfStill();
+      syncMotion();
     });
+    window.addEventListener("online", () => this.#syncIdles());
+    window.addEventListener("offline", () => this.#syncIdles());
     const viewport = window.visualViewport;
     const size = () => [innerWidth, innerHeight, viewport?.width, viewport?.height, viewport?.scale].join();
     let dimensions = size();
@@ -308,6 +314,7 @@ export class TableView {
       if (state?.game && this.stage.isConnected) {
         cast.present(state);
         this.#pendingCast?.(cast);
+        this.#syncIdles();
       }
       this.#pendingCast = undefined;
     } catch (error) {
@@ -320,6 +327,10 @@ export class TableView {
   #clearCast(): void {
     this.#pendingCast = undefined;
     this.#cast?.clear();
+  }
+
+  #syncIdles(): void {
+    this.#cast?.setIdle(this.#idleEligible && this.root.isConnected && navigator.onLine && this.motionEnabled);
   }
 
   update(state: Snapshot, canAct: boolean, now: number, effect = false, canChoose = canAct): TableCue | undefined {
@@ -340,6 +351,8 @@ export class TableView {
     if ((!live && changed) || still || !sameHand || settling) this.#clearCast();
     else if (changed) this.#pendingCast = undefined;
     this.#castLoad ??= this.#loadCast();
+    this.#idleEligible = canAct && room.status === "playing" && !room.paused && game?.phase === "turn" && !game.settlement;
+    this.#syncIdles();
     this.exposed.update(state, sameTable && sameHand ? previous : null);
     if (!game) return;
     const motion = live && !still;
@@ -603,6 +616,8 @@ export class TableView {
       this.exposed.close(false);
     }
     this.effects.clear();
+    this.#idleEligible = false;
+    this.#syncIdles();
     this.#clearCast();
     for (const { feedback } of this.lanes) {
       if (feedback.dataset.kind === "call") feedback.hidden = true;

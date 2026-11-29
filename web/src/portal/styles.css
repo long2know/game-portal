@@ -115,13 +115,16 @@ h1 { letter-spacing: -.036em; }
 .hero-actions, .setup-actions, .choice-actions, .board-tools { display: flex; flex-wrap: wrap; gap: 9px; }
 .invite-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .hero-actions { margin-block-start: clamp(12px, 3vw, 16px); }
-.hero-plate { min-inline-size: 0; margin: 0; }
+.hero-plate {
+  min-inline-size: 0; margin: 0; display: grid; align-items: center;
+  grid-template-columns: 140px minmax(0, 1fr); gap: 5px 8px;
+}
 .hero-study {
   --rail-width: clamp(8px, 1.15vw, 14px);
   --registration-width: clamp(42px, 8vw, 76px);
   --registration-height: 5px;
   --registration-top: calc((var(--rail-width) - 5px) / 2);
-  position: relative; isolation: isolate;
+  grid-column: 1 / -1; position: relative; isolation: isolate;
   aspect-ratio: 5 / 3; background: var(--table-maple) url("./court-study.svg?no-inline") center / cover no-repeat;
 }
 .lobby .tableau { --rail-width: 3px; }
@@ -151,7 +154,7 @@ h1 { letter-spacing: -.036em; }
     100% 60%, calc(50% + 3px) 60%, 50% 100%, calc(50% - 3px) 60%, 0 60%);
 }
 .plate-caption {
-  margin-block-start: 5px; text-align: end;
+  text-align: end;
   color: var(--muted); font-size: .76rem;
 }
 .daily-shelf {
@@ -419,7 +422,6 @@ h1 { letter-spacing: -.036em; }
   }
   .hero-copy .intro { max-inline-size: 35ch; min-block-size: 4.5em; }
   .hero-actions { margin-block-start: clamp(16px, 2vw, 25px); }
-  .plate-caption { margin-block-start: 8px; }
   .catalog { margin-block: clamp(21px, 3.5vw, 45px); }
   .section-title { gap: 5px 14px; margin-block-end: 15px; }
   .section-caption { font-size: .88rem; }

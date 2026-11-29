@@ -2,7 +2,7 @@ import { apiCode, mountedJson } from "./api";
 import { catalogPreview, dailySeal } from "./catalog-art";
 import { catalog } from "./catalog";
 import type { GameId } from "./catalog";
-import { el, link } from "./dom";
+import { button, el, link } from "./dom";
 import { mahjongSolitaireProgressKey } from "./games/mahjong-solitaire-save";
 
 function discoverSaves(mount: string, before: HTMLElement): void {
@@ -20,6 +20,39 @@ function discoverSaves(mount: string, before: HTMLElement): void {
   };
   void refresh();
   window.addEventListener("pageshow", event => { if (event.persisted) void refresh(); });
+}
+
+function heroPlate(): HTMLElement {
+  const open = button("Browse scenes", "button secondary small", () => load(false));
+  const plate = el("figure", "hero-plate", el("div", "hero-study"), el("div", "showcase-controls", open),
+    el("figcaption", "plate-caption", "Go · slate and shell on kaya"));
+  let visible = false;
+  let timer = 0;
+  let started = false;
+  let manual = false;
+  const load = (dwelled: boolean) => {
+    manual ||= !dwelled;
+    if (started) return;
+    started = true;
+    clearTimeout(timer);
+    observer.disconnect();
+    document.removeEventListener("visibilitychange", watch);
+    void import("./hero-showcase").then(({ mountShowcase }) => mountShowcase(plate, !manual))
+      .catch(() => { open.disabled = true; });
+  };
+  const watch = () => {
+    clearTimeout(timer);
+    if (visible && !document.hidden) timer = window.setTimeout(() => {
+      if (!document.hidden && plate.isConnected) void load(true);
+    }, 8500);
+  };
+  const observer = new IntersectionObserver(([entry]) => {
+    visible = entry.intersectionRatio >= .5;
+    watch();
+  }, { threshold: .5 });
+  observer.observe(plate);
+  document.addEventListener("visibilitychange", watch);
+  return plate;
 }
 
 function dailyShelf(mount: string): HTMLElement {
@@ -40,8 +73,7 @@ export function lobby(mount: string): HTMLElement {
     el("p", "intro", "Play board games, cards, and puzzles solo, against bots, or with friends."),
     el("div", "hero-actions", link("Choose a game ↓", "#games", "button primary"),
       link("Play Mahjong", `${mount}mahjong/`, "button secondary")),
-  ), el("figure", "hero-plate", el("div", "hero-study"),
-    el("figcaption", "plate-caption", "Go · slate and shell on kaya")));
+  ), heroPlate());
   hero.setAttribute("aria-label", "Welcome to Jade Court");
   const section = el("section", "catalog");
   section.id = "games";

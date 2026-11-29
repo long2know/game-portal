@@ -86,7 +86,7 @@ function revealed(prior: Snapshot): Snapshot {
 }
 
 // Only the transport is stubbed. These frames run through the production session, router, renderer and controls.
-async function open(page: Page, initial: Snapshot, savedMotion = false, freezeActors = false) {
+async function open(page: Page, initial: Snapshot, savedMotion = false, freezeActors = false, entry = origin) {
   let state = initial;
   const links: WebSocketRoute[] = [];
   const commands: Command[] = [];
@@ -124,8 +124,9 @@ async function open(page: Page, initial: Snapshot, savedMotion = false, freezeAc
     socket.send(JSON.stringify({ v: 1, type: "lease", lease: "effect-test", serverTimeUtc: new Date().toISOString(),
       expiresAtUtc: new Date(Date.now() + 180000).toISOString() }));
   });
-  await page.goto(origin);
+  await page.goto(entry);
   await expect(page.locator('.connection[data-status="online"]')).toBeVisible();
+  if (entry !== origin) await page.getByRole("button", { name: "Resume your table" }).tap();
   return {
     commands,
     acknowledge(snapshot: Snapshot, command: Command) {
@@ -735,6 +736,131 @@ test("claim choices stay docked on desktop, narrow mouse windows and full-screen
       await expect(choices.locator(".claim-context")).toBeHidden();
     } finally { await context.close(); }
   }
+});
+
+test("the resting cast blinks and fidgets without competing with table actions", async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 740, height: 320 });
+  const initial = frame(17);
+  const mount = baseURL && new URL(baseURL);
+  const entry = mount && /^\/(?:game-)?portal\/$/.test(mount.pathname) ? new URL("mahjong/", mount).href : origin;
+  const wire = await open(page, initial, false, true, entry);
+  const cast = page.locator(".seat-cast");
+  await expect(cast.locator(".seat-actor")).toHaveCount(4);
+  const idles = () => cast.evaluate(root => root.getAnimations({ subtree: true }).filter(animation =>
+    (animation.effect as KeyframeEffect).getComputedTiming().iterations === Infinity).length);
+  await expect.poll(idles).toBe(8);
+  const sampled = await cast.evaluate(root => {
+    const props = () => ({
+      boxes: [...document.querySelectorAll(".seat-actor, .seat-label, .rack, .hand-tile, .discard-confirm")].map(node =>
+        node.getBoundingClientRect().toJSON()),
+      joints: [...root.querySelectorAll("[data-joint]")].map(node => getComputedStyle(node).transform),
+    });
+    const motion = root.getAnimations({ subtree: true }).map(animation => {
+      const effect = animation.effect as KeyframeEffect;
+      const mark = effect.target!;
+      const { delay = 0, duration } = effect.getComputedTiming();
+      const blink = mark.matches('[data-eyes="open"]');
+      animation.pause();
+      animation.currentTime = delay;
+      return { animation, mark, blink, delay, duration: Number(duration), seat: mark.closest(".seat-actor")!.getAttribute("data-character") };
+    });
+    const before = props();
+    const moves = motion.map(({ animation, mark, blink, delay, duration, seat }) => {
+      const rest = getComputedStyle(mark).transform;
+      animation.currentTime = delay + duration * (blink ? .012 : .095);
+      const peak = getComputedStyle(mark).transform;
+      return { seat, blink, delay, changed: rest !== peak, height: peak === "none" ? 1 : new DOMMatrix(peak).m22 };
+    });
+    return { before, peak: props(), moves };
+  });
+  expect(sampled.peak).toEqual(sampled.before);
+  expect(sampled.moves.every(move => move.changed)).toBe(true);
+  const blinks = sampled.moves.filter(move => move.blink);
+  expect(new Set(blinks.map(move => move.delay)).size).toBe(4);
+  expect(blinks.every(move => move.height < .25)).toBe(true);
+  expect(sampled.moves.filter(move => !move.blink).map(move => move.seat)).toEqual(["Maple", "Pip", "Tallow", "Nori"]);
+
+  const eye = await midpoint(eyes(actor(page, 1), "open").locator("ellipse").first());
+  await page.touchscreen.tap(eye.x, eye.y);
+  const viewer = page.getByRole("region", { name: "Exposed tiles" });
+  await expect(viewer.getByRole("heading", { name: "Willow (South)" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  expect(wire.commands).toHaveLength(0);
+
+  const called = advance(initial);
+  called.game!.seats[1].melds.push({ kind: "peng", fromSeat: 0, tiles: ["b8", "b8", "b8"] });
+  wire.publish(called);
+  await expect(actor(page, 1)).toHaveAttribute("data-gesture", "call");
+  expect(await idles()).toBe(0);
+  await finishCast(page);
+  await expect.poll(idles).toBe(8);
+
+  const paused = structuredClone(called);
+  paused.roomRevision++;
+  paused.room.paused = true;
+  paused.room.autoResumeAtUtc = new Date(Date.now() + 60_000).toISOString();
+  paused.game!.window!.deadlineUtc = null;
+  wire.publish(paused);
+  await expect(page.locator(".turn-title")).toHaveText("Table paused");
+  expect(await idles()).toBe(0);
+  const resumed = { ...called, roomRevision: paused.roomRevision + 1 };
+  wire.publish(resumed);
+  await expect.poll(idles).toBe(8);
+
+  const suspend = (kind: "hidden" | "offline", value: boolean) => page.evaluate(({ kind, value }) => {
+    const object = kind === "hidden" ? document : navigator;
+    const key = kind === "hidden" ? "hidden" : "onLine";
+    if (value) Object.defineProperty(object, key, { configurable: true, value: kind === "hidden" });
+    else Reflect.deleteProperty(object, key);
+    if (kind === "hidden") document.dispatchEvent(new Event("visibilitychange"));
+    else window.dispatchEvent(new Event(value ? "offline" : "online"));
+  }, { kind, value });
+  for (const kind of ["hidden", "offline"] as const) {
+    await suspend(kind, true);
+    await expect.poll(idles).toBe(0);
+    await suspend(kind, false);
+    await expect.poll(idles).toBe(8);
+    expect(await cast.evaluate(root => root.getAnimations({ subtree: true }).every(animation =>
+      animation.effect?.getComputedTiming().progress == null))).toBe(true);
+  }
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(idles).toBe(0);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect.poll(idles).toBe(8);
+
+  await page.route("**/api/profile", route => route.fulfill({
+    json: { ...route.request().postDataJSON(), resumeRoomId: initial.roomId },
+  }));
+  for (const reduced of [true, false]) {
+    await page.getByRole("button", { name: "Settings" }).tap();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await settings.getByRole("checkbox", { name: "Reduce visual motion" }).setChecked(reduced);
+    await settings.getByRole("button", { name: "Save settings" }).tap();
+    await expect(settings.getByText("Settings saved.")).toBeVisible();
+    await settings.getByRole("button", { name: "Close dialog" }).tap();
+    await expect.poll(idles).toBe(reduced ? 0 : 8);
+  }
+
+  await page.getByRole("button", { name: "9 dots, drawn tile" }).tap();
+  const confirm = page.getByRole("button", { name: "Discard 9 dots" });
+  await expect(confirm).toBeEnabled();
+  expect(wire.commands).toHaveLength(0);
+  await confirm.tap();
+  await expect.poll(() => wire.commands.map(command => command.payload)).toEqual([{
+    roomId: resumed.roomId, windowId: resumed.game!.window!.windowId,
+    anchorGameRevision: resumed.game!.window!.anchorGameRevision, optionId: "drop-private-draw",
+  }]);
+  expect(await idles()).toBe(0);
+  const discard = discardFrom(resumed, 0, "d9");
+  wire.publish(discard, wire.commands[0]);
+  await expect(page.locator(".river--near .last-discard").getByRole("img", { name: "9 dots" })).toBeVisible();
+  // The first changed snapshot after visibility returns still establishes the no-replay baseline.
+  await expect(gesture(page)).toHaveCount(0);
+  expect(await idles()).toBe(0);
+  wire.publish(settled(discard));
+  await expect(page.getByRole("dialog", { name: "Hand results" })).toBeVisible();
+  await finishCast(page);
+  expect(await idles()).toBe(0);
 });
 
 test("short landscape actors wind up, articulate toward their rivers and settle without moving a tap target", async ({ page }, testInfo) => {

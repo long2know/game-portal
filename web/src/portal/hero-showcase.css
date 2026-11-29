@@ -1,0 +1,26 @@
+.showcase-controls { display: flex; gap: 4px; }
+.showcase-controls .button { inline-size: 44px; padding: 0; }
+.hero-study > .showcase-art {
+  position: absolute;
+  inset: 0;
+  min-block-size: 0;
+  background: #2a4035;
+}
+.hero-study > .showcase-art[data-game="chess"] { background: #444737; }
+.hero-study > .showcase-art[data-game="minesweeper"] { background: #2e4440; }
+.hero-study > .showcase-art[data-game="big-two"] { background: #3e352c; }
+.hero-study > .showcase-art::after { content: none; }
+.showcase-art > .catalog-mark {
+  margin: auto;
+  block-size: calc(100% - 2 * clamp(14px, 2vw, 25px));
+  inline-size: auto;
+  aspect-ratio: 6 / 5;
+  box-shadow: 0 0 0 1px #b69a724f, 0 3px 8px #17251e9e;
+}
+.showcase-status {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}

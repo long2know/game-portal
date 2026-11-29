@@ -72,6 +72,33 @@
 .seat-actor[data-gesture="gather"] [data-hand="open"],
 .seat-actor[data-gesture="call"] [data-main-paw] [data-hand="point"],
 .seat-actor[data-gesture="win"] [data-hand="fist"] { display: inline; }
+
+.seat-actor[data-character="Maple"] { --idle-period: 8.6s; --idle-delay: 2.5s; --idle-mark: rotate(4deg); }
+.seat-actor[data-character="Pip"] { --idle-period: 9.7s; --idle-delay: 4.2s; --idle-mark: rotate(-6deg); }
+.seat-actor[data-character="Tallow"] { --idle-period: 10.1s; --idle-delay: 5.9s; --idle-mark: translate(2px, -.5px); }
+.seat-actor[data-character="Nori"] { --idle-period: 11.6s; --idle-delay: 7.65s; --idle-mark: scaleX(1.075); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .seat-cast[data-idling]:not(:has([data-gesture])) [data-eyes="open"] {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: court-blink var(--idle-period) ease-in-out var(--idle-delay) infinite;
+  }
+  .seat-cast[data-idling]:not(:has([data-gesture])) [data-idle-mark] {
+    transform-box: view-box;
+    transform-origin: 60px 34px;
+    animation: court-fidget calc(2 * var(--idle-period)) ease-in-out var(--idle-delay) infinite;
+  }
+}
+@keyframes court-blink {
+  0%, 2.5%, 100% { transform: none; }
+  1.2% { transform: scaleY(.12); }
+}
+@keyframes court-fidget {
+  0%, 7.5%, 12%, 100% { transform: none; }
+  9%, 10% { transform: var(--idle-mark); }
+}
+
 [data-portal-mahjong] .seat-actor {
   --actor-head: var(--matte-fur);
   --actor-coat: var(--matte-coat);
