@@ -1,9 +1,31 @@
 import { expect, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { fitsPhone, tap } from "./portal-support";
 
 test.beforeEach(async ({ baseURL }) => {
   test.skip(!baseURL || !/^\/(?:game-)?portal\/$/.test(new URL(baseURL).pathname), "Requires the mounted portal.");
 });
+
+async function freezeShowcaseClock(page: Page) {
+  const time = Date.now();
+  await page.clock.install({ time });
+  await page.clock.pauseAt(time + 60_000);
+}
+
+function textLines(locator: Locator): Promise<number> {
+  return locator.evaluate(node => {
+    const text = document.createRange();
+    text.selectNodeContents(node);
+    return new Set([...text.getClientRects()].map(rect => rect.top)).size;
+  });
+}
+
+async function wrapShowcaseLabel(page: Page) {
+  await page.addStyleTag({ content: ".hero-plate button:only-child { font-family: monospace; letter-spacing: 3px; }" });
+  const browse = page.getByRole("button", { name: "Browse scenes", exact: true });
+  expect(await textLines(browse)).toBe(2);
+  return browse;
+}
 
 test.describe("desktop showcase", () => {
   test.use({ isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } });
@@ -14,18 +36,19 @@ test.describe("desktop showcase", () => {
     page.on("request", route => { if (!route.isNavigationRequest()) requests.push(new URL(route.url())); });
     const loadedShowcase = () => requests.filter(url => /\/hero-showcase-[\w-]+\.js$/.test(url.pathname));
     const saves = page.waitForResponse(response => response.url() === new URL("api/saves", mount).href);
-    await page.clock.install();
+    await freezeShowcaseClock(page);
     await page.goto("./");
     await saves;
     const plate = page.locator(".hero-plate");
     const caption = plate.locator("figcaption");
     const study = plate.locator(".hero-study");
-    const pos = () => page.locator(".hero-copy, .hero-actions, .hero-study, .daily-shelf, .catalog-grid").evaluateAll(nodes =>
+    const pos = () => page.locator(".hero-copy, .hero-actions, .hero-plate, .hero-study, .daily-shelf, .catalog-grid").evaluateAll(nodes =>
       nodes.map(node => node.getBoundingClientRect().toJSON()));
     const go = "Go · slate and shell on kaya", mahjong = "Changsha Mahjong · ivory on jade", chess = "Chess · ink and ivory";
     await expect(plate).toBeInViewport({ ratio: .5 });
     await expect(caption).toHaveText(go);
     await expect(study).toHaveCSS("background-image", /\/assets\/court-study-[\w-]+\.svg/);
+    await wrapShowcaseLabel(page);
     const baseline = await pos();
     await page.clock.fastForward(7000);
     await expect(caption).toHaveText(go);
@@ -111,6 +134,7 @@ test("the showcase reports an unavailable download and leaves Go and the catalog
     return route.abort("failed");
   });
   await page.setViewportSize({ width: 320, height: 740 });
+  await freezeShowcaseClock(page);
   const goArt = page.waitForResponse(response => /\/assets\/court-study-[\w-]+\.svg$/.test(new URL(response.url()).pathname));
   await page.goto(mount.href);
   expect((await goArt).ok()).toBe(true);
@@ -118,19 +142,21 @@ test("the showcase reports an unavailable download and leaves Go and the catalog
   const study = plate.locator(".hero-study");
   const paint = await study.evaluate(node => getComputedStyle(node).backgroundImage);
   expect(paint).toMatch(/\/assets\/court-study-[\w-]+\.svg/);
-  const bounds = await plate.boundingBox();
-  await plate.getByRole("button", { name: "Browse scenes" }).tap();
-  const unavailable = plate.getByRole("button", { name: "Unavailable scenes" });
+  const browse = await wrapShowcaseLabel(page);
+  const bounds = await Promise.all([plate.boundingBox(), study.boundingBox()]);
+  await browse.tap();
+  const unavailable = plate.getByRole("button", { name: "Scenes unavailable", exact: true });
   await expect(unavailable).toBeVisible();
-  await expect(unavailable).toHaveText("Unavailable");
+  await expect(unavailable).toHaveText("Scenes unavailable");
   await expect(unavailable).toBeDisabled();
   expect(blocked).toHaveLength(1);
   await expect(plate.locator("figcaption")).toHaveText("Go · slate and shell on kaya");
   await expect(study).toHaveCSS("background-image", paint);
   await expect(study.locator("svg")).toHaveCount(0);
-  expect(await plate.boundingBox()).toEqual(bounds);
+  expect(await Promise.all([plate.boundingBox(), study.boundingBox()])).toEqual(bounds);
   await fitsPhone(page);
 
+  await page.clock.resume();
   await expect(page.getByRole("link", { name: "Play Mahjong", exact: true })).toHaveAttribute("href", `${mount.pathname}mahjong/`);
   await page.getByRole("link", { name: "Choose a game ↓" }).tap();
   await expect(page).toHaveURL(new URL("#games", mount).href);
@@ -155,7 +181,7 @@ for (const preference of ["system", "saved"] as const) {
       // Remembered music already reads the profile on landing. The showcase doesn't fetch it.
       await page.addInitScript(path => localStorage.setItem(`${path}court-music`, "on"), mount.pathname);
     }
-    await page.clock.install();
+    await freezeShowcaseClock(page);
     const saves = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/api/saves"));
     await page.goto("./");
     await saves;
@@ -163,6 +189,8 @@ for (const preference of ["system", "saved"] as const) {
     const caption = plate.locator("figcaption");
     const go = "Go · slate and shell on kaya";
     await expect(caption).toHaveText(go);
+    await page.addStyleTag({ content: ".hero-plate figcaption { font-family: monospace; letter-spacing: 2.5px; }" });
+    const bounds = await plate.boundingBox();
     if (preference === "saved") await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "true");
     const previous = plate.getByRole("button", { name: "Previous showcase scene" });
     const next = plate.getByRole("button", { name: "Next showcase scene" });
@@ -170,6 +198,8 @@ for (const preference of ["system", "saved"] as const) {
     await plate.getByRole("button", { name: "Browse scenes" }).press("Enter");
     expect((await firstUse).ok()).toBe(true);
     await expect(caption).toHaveText("Changsha Mahjong · ivory on jade");
+    expect(await textLines(caption)).toBe(3);
+    expect(await plate.boundingBox()).toEqual(bounds);
     await expect(next).toBeFocused();
     await previous.tap();
     await expect(caption).toHaveText(go);

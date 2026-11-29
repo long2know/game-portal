@@ -25,23 +25,22 @@ function discoverSaves(mount: string, before: HTMLElement): void {
 function heroPlate(): HTMLElement {
   const open = button("Browse scenes", "button secondary small", () => load(false));
   const plate = el("figure", "hero-plate", el("div", "hero-study"), el("div", "", open),
-    el("figcaption", "plate-caption", "Go · slate and shell on kaya"));
+    el("figcaption", "", "Go · slate and shell on kaya"));
   let visible = false;
   let timer = 0;
-  let started = false;
+  let loading: Promise<typeof import("./hero-showcase")> | undefined;
   let manual = false;
   const load = (dwelled: boolean) => {
     manual ||= !dwelled;
-    if (started) return;
-    started = true;
+    if (loading) return;
     clearTimeout(timer);
     observer.disconnect();
     document.removeEventListener("visibilitychange", watch);
-    void import("./hero-showcase").then(
+    loading = import("./hero-showcase");
+    void loading.then(
       ({ mountShowcase }) => mountShowcase(plate, open, !manual),
       () => {
-        open.textContent = "Unavailable";
-        open.setAttribute("aria-label", "Unavailable scenes");
+        open.textContent = "Scenes unavailable";
         open.disabled = true;
       },
     );

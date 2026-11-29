@@ -115,10 +115,12 @@ h1 { letter-spacing: -.036em; }
 .hero-actions, .setup-actions, .choice-actions, .board-tools { display: flex; flex-wrap: wrap; gap: 9px; }
 .invite-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .hero-actions { margin-block-start: clamp(12px, 3vw, 16px); }
+/* Fit a two-line button or three-line caption in the same 44px row. */
 .hero-plate {
   min-inline-size: 0; margin: 0; display: grid; align-items: center;
-  grid-template-columns: 140px minmax(0, 1fr); gap: 5px 8px;
+  grid-template-columns: 140px minmax(0, 1fr); gap: 5px 8px; line-height: 1.2;
 }
+.hero-plate button { padding: 0 .5em; }
 .hero-study {
   --rail-width: clamp(8px, 1.15vw, 14px);
   --registration-width: clamp(42px, 8vw, 76px);
@@ -153,7 +155,7 @@ h1 { letter-spacing: -.036em; }
   clip-path: polygon(0 40%, calc(50% - 3px) 40%, 50% 0, calc(50% + 3px) 40%, 100% 40%,
     100% 60%, calc(50% + 3px) 60%, 50% 100%, calc(50% - 3px) 60%, 0 60%);
 }
-.plate-caption {
+.hero-plate figcaption {
   text-align: end;
   color: var(--muted); font-size: .76rem;
 }
