@@ -17,7 +17,9 @@ public sealed class PortalSmtpTests
     private const string Sender = "sender@example.test";
     private const string Recipient = "recipient@example.test";
     private const string Token = "fixture-only $token";
-    private const string Prefix = "Portal__Smtp__";
+    private const string Prefix = "GamePortal__Smtp__";
+    private const string LegacyPrefix = "Portal__Smtp__";
+    private const string Disabled = "SMTP is disabled. Enable Portal__Enabled and GamePortal__Smtp__Enabled.";
     private const string Accepted = "SMTP server accepted the Jade Court test message.";
 
     [Theory]
@@ -43,24 +45,33 @@ public sealed class PortalSmtpTests
     public void InvalidConfigurationReportsOnlyTheSettingKey(string key, string? value)
     {
         using var config = Configuration();
-        config[$"Portal:Smtp:{key}"] = value;
+        config[$"GamePortal:Smtp:{key}"] = value;
         var exception = Assert.Throws<SmtpConfigurationException>(() => SmtpSender.Read(config, portalEnabled: true));
-        Assert.Equal($"Missing or invalid SMTP setting: Portal:Smtp:{key}.", exception.Message);
+        Assert.Equal($"Missing or invalid SMTP setting: {Prefix}{key}.", exception.Message);
         Assert.Null(exception.InnerException);
     }
 
+    [Fact]
+    public void EmptyCanonicalSectionSuppressesLegacyConfiguration()
+    {
+        using var config = Configuration(prefix: LegacyPrefix);
+        config["GamePortal:Smtp"] = null;
+        Assert.Null(SmtpSender.Read(config, portalEnabled: true));
+    }
+
     [Theory]
-    [InlineData(true, "true", "/game-portal")]
-    [InlineData(true, "false", "/portal")]
-    [InlineData(false, "true", "/mahjong")]
-    public async Task NormalHostAndGuestRequestsNeverOpenSmtp(bool portal, string enabled, string mount)
+    [InlineData(Prefix, true, "true", "/game-portal")]
+    [InlineData(LegacyPrefix, true, "true", "/portal")]
+    [InlineData(Prefix, true, "false", "/portal")]
+    [InlineData(Prefix, false, "true", "/mahjong")]
+    public async Task NormalHostAndGuestRequestsNeverOpenSmtp(string prefix, bool portal, string enabled, string mount)
     {
         using var relay = Listen();
         await using var server = new Kestrel()
             .WithSetting("Portal__Enabled", portal ? "true" : "false").WithSetting("BASE_URL", mount);
-        foreach (var (key, value) in Settings(Port(relay))) server.WithSetting(key, value);
-        server.WithSetting(Prefix + "Enabled", enabled);
-        if (!portal || enabled == "false") server.WithSetting(Prefix + "Security", "invalid but ignored");
+        foreach (var (key, value) in Settings(Port(relay), prefix)) server.WithSetting(key, value);
+        server.WithSetting(prefix + "Enabled", enabled);
+        if (!portal || enabled == "false") server.WithSetting(prefix + "Security", "invalid but ignored");
         await server.StartAsync();
         var guest = new User(server, mount);
         using var health = await guest.Request(HttpMethod.Get, "/health/ready");
@@ -71,16 +82,21 @@ public sealed class PortalSmtpTests
         Assert.False(relay.Pending());
     }
 
-    [Fact]
-    public async Task InvalidEnabledStartupFailsBeforeCreatingData()
+    [Theory]
+    [InlineData(Prefix)]
+    [InlineData(LegacyPrefix)]
+    public async Task InvalidEnabledStartupReportsSelectedNamespaceBeforeCreatingData(string prefix)
     {
         using var relay = Listen();
         await using var server = new Kestrel().WithSetting("Portal__Enabled", "true");
-        foreach (var (key, value) in Settings(Port(relay))) server.WithSetting(key, value);
-        server.WithSetting(Prefix + "Password", "");
+        if (prefix == Prefix)
+            foreach (var (key, value) in Settings(Port(relay), LegacyPrefix)) server.WithSetting(key, value);
+        foreach (var (key, value) in Settings(Port(relay), prefix))
+            if (key != prefix + "Password") server.WithSetting(key, value);
         var error = await Assert.ThrowsAsync<InvalidOperationException>(server.StartAsync);
-        Assert.Contains("Missing or invalid SMTP setting: Portal:Smtp:Password.", error.Message);
+        Assert.Contains($"Missing or invalid SMTP setting: {prefix}Password.", error.Message);
         Assert.DoesNotContain(Sender, error.Message);
+        Assert.DoesNotContain(Token, error.Message);
         Assert.False(Directory.Exists(server.DataDirectory));
         Assert.False(relay.Pending());
     }
@@ -102,17 +118,20 @@ public sealed class PortalSmtpTests
     }
 
     [Theory]
-    [InlineData("Portal__Smtp__Enabled", null, "SMTP is disabled.")]
-    [InlineData("Portal__Smtp__Enabled", "false", "SMTP is disabled.")]
-    [InlineData("Portal__Enabled", "false", "SMTP is disabled.")]
-    [InlineData("Portal__Smtp__Password", null, "Portal:Smtp:Password.")]
-    public async Task DisabledOrMisconfiguredCommandDoesNotPromptOrConnect(string key, string? value, string error)
+    [InlineData(Prefix + "Enabled", null, Disabled)]
+    [InlineData(Prefix + "Enabled", "false", Disabled)]
+    [InlineData(Prefix + "Enabled", "", "Missing or invalid SMTP setting: " + Prefix + "Enabled.")]
+    [InlineData("Portal__Enabled", "false", Disabled)]
+    [InlineData(Prefix + "Password", null, "Missing or invalid SMTP setting: " + Prefix + "Password.")]
+    [InlineData(Prefix + "Password", "", "Missing or invalid SMTP setting: " + Prefix + "Password.")]
+    public async Task DisabledOrIncompleteCanonicalCommandNeverFallsBackToLegacy(string key, string? value, string error)
     {
         using var relay = Listen();
-        var result = await Run(Port(relay), ["--smtp-test"], overrides: new() { [key] = value });
+        var overrides = Settings(Port(relay), LegacyPrefix).ToDictionary(setting => setting.Key, setting => (string?)setting.Value);
+        overrides[key] = value;
+        var result = await Run(Port(relay), ["--smtp-test"], overrides: overrides);
         Assert.Equal(2, result.Code);
-        Assert.Contains(error, result.Error);
-        Assert.DoesNotContain("Enter one recipient", result.Error);
+        Assert.Equal(error, result.Error.TrimEnd());
         Assert.False(relay.Pending());
     }
 
@@ -148,13 +167,14 @@ public sealed class PortalSmtpTests
     }
 
     [LinuxTheory]
-    [InlineData("starttls", "accepted")]
-    [InlineData("tls", "accepted")]
-    [InlineData("starttls", "untrusted")]
-    [InlineData("starttls", "wrong-host")]
-    [InlineData("starttls", "auth-refused")]
-    [InlineData("starttls", "sender-refused")]
-    public async Task OperatorCommandUsesAuthenticatedTlsAndReportsOnlySanitizedResults(string security, string response)
+    [InlineData(Prefix, "starttls", "accepted")]
+    [InlineData(LegacyPrefix, "starttls", "accepted")]
+    [InlineData(Prefix, "tls", "accepted")]
+    [InlineData(Prefix, "starttls", "untrusted")]
+    [InlineData(Prefix, "starttls", "wrong-host")]
+    [InlineData(Prefix, "starttls", "auth-refused")]
+    [InlineData(Prefix, "starttls", "sender-refused")]
+    public async Task OperatorCommandUsesAuthenticatedTlsAndReportsOnlySanitizedResults(string prefix, string security, string response)
     {
         using var relay = Listen();
         await using var revocations = new LoopbackCrl();
@@ -179,7 +199,7 @@ public sealed class PortalSmtpTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
         var invocation = Run(Port(relay), ["--smtp-test"], Recipient + "\nignored@example.test",
-            new() { [Prefix + "Security"] = security }, response == "untrusted" ? null : ca);
+            new() { [prefix + "Security"] = security }, response == "untrusted" ? null : ca, smtpPrefix: prefix);
         using var socket = await relay.AcceptTcpClientAsync(timeout.Token);
         using var tls = new SslStream(socket.GetStream(), leaveInnerStreamOpen: true);
         if (security == "starttls")
@@ -303,7 +323,7 @@ public sealed class PortalSmtpTests
     {
         using var relay = Listen();
         using var config = Configuration(Port(relay));
-        config["Portal:Smtp:Security"] = "tls";
+        config["GamePortal:Smtp:Security"] = "tls";
         var sender = SmtpSender.Read(config, portalEnabled: true)!;
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var send = sender.SendAsync(Recipient, "Fixture subject", "Fixture body", cancel.Token);
@@ -322,27 +342,28 @@ public sealed class PortalSmtpTests
 
     private static int Port(TcpListener listener) => ((IPEndPoint)listener.LocalEndpoint).Port;
 
-    private static Dictionary<string, string> Settings(int port) => new()
+    private static Dictionary<string, string> Settings(int port, string prefix = Prefix) => new()
     {
-        [Prefix + "Enabled"] = "true",
-        [Prefix + "Host"] = "127.0.0.1",
-        [Prefix + "Port"] = port.ToString(System.Globalization.CultureInfo.InvariantCulture),
-        [Prefix + "Security"] = "starttls",
-        [Prefix + "Username"] = Sender,
-        [Prefix + "Password"] = Token,
-        [Prefix + "From"] = Sender
+        [prefix + "Enabled"] = "true",
+        [prefix + "Host"] = "127.0.0.1",
+        [prefix + "Port"] = port.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        [prefix + "Security"] = "starttls",
+        [prefix + "Username"] = Sender,
+        [prefix + "Password"] = Token,
+        [prefix + "From"] = Sender
     };
 
-    private static ConfigurationManager Configuration(int port = 587)
+    private static ConfigurationManager Configuration(int port = 587, string prefix = Prefix)
     {
         var config = new ConfigurationManager();
-        config.AddInMemoryCollection(Settings(port).Select(pair =>
+        config.AddInMemoryCollection(Settings(port, prefix).Select(pair =>
             new KeyValuePair<string, string?>(pair.Key.Replace("__", ":"), pair.Value)));
         return config;
     }
 
     private static async Task<(int Code, string Output, string Error)> Run(int port, string[] args, string? input = null,
-        Dictionary<string, string?>? overrides = null, X509Certificate2? trust = null, bool useValidWebSettings = false)
+        Dictionary<string, string?>? overrides = null, X509Certificate2? trust = null, bool useValidWebSettings = false,
+        string smtpPrefix = Prefix)
     {
         var sandbox = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "server-test-data", Guid.NewGuid().ToString("N")));
         var data = Path.Combine(sandbox.FullName, "data");
@@ -368,7 +389,7 @@ public sealed class PortalSmtpTests
             var caFile = Path.Combine(sandbox.FullName, "root.pem");
             start.Environment["SSL_CERT_FILE"] = caFile;
             if (trust is not null) await File.WriteAllTextAsync(caFile, trust.ExportCertificatePem());
-            foreach (var (key, value) in Settings(port)) start.Environment[key] = value;
+            foreach (var (key, value) in Settings(port, smtpPrefix)) start.Environment[key] = value;
             foreach (var (key, value) in overrides ?? [])
                 if (value is null) start.Environment.Remove(key);
                 else start.Environment[key] = value;

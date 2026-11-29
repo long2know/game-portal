@@ -40,7 +40,10 @@ internal sealed class SmtpSender
     public static SmtpSender? Read(IConfiguration config, bool portalEnabled)
     {
         if (!portalEnabled) return null;
-        var smtp = config.GetSection("Portal:Smtp");
+        // Even an empty canonical section takes precedence over the complete legacy section.
+        var root = config.GetSection("GamePortal").GetChildren()
+            .Any(section => section.Key.Equals("Smtp", StringComparison.OrdinalIgnoreCase)) ? "GamePortal" : "Portal";
+        var smtp = config.GetSection($"{root}:Smtp");
         if (smtp["Enabled"] is not { } enabledSetting) return null;
         if (HasControls(enabledSetting) || !bool.TryParse(enabledSetting, out var enabled))
             throw Invalid("Enabled");
@@ -64,7 +67,7 @@ internal sealed class SmtpSender
         if (!IsMailbox(from)) throw Invalid("From");
         return new SmtpSender(host, port, security, username, password, from);
 
-        SmtpConfigurationException Invalid(string name) => new($"{smtp.Path}:{name}");
+        SmtpConfigurationException Invalid(string name) => new($"{root}__Smtp__{name}");
         string Credential(string name) => smtp[name] is { } value && !string.IsNullOrWhiteSpace(value) && !HasControls(value)
             ? value : throw Invalid(name);
     }

@@ -115,15 +115,27 @@ SMTP is off by default and only applies when `Portal__Enabled=true`. It does not
 login, accounts, a mail UI, or a public endpoint. Startup validates enabled settings
 but does not contact the relay. Normal portal requests do not send mail.
 
-| Compose setting | .NET environment setting | Compose default / purpose |
+| Setting (`.env` and .NET environment) | Legacy Compose alias | Compose default / purpose |
 |---|---|---|
-| `GAME_PORTAL_SMTP_ENABLED` | `Portal__Smtp__Enabled` | `false`; set `true` after configuring the mailbox. |
-| `GAME_PORTAL_SMTP_HOST` | `Portal__Smtp__Host` | `mail.gmx.com`; hostname or bare IP, not a URL or `host:port`. |
-| `GAME_PORTAL_SMTP_PORT` | `Portal__Smtp__Port` | `587`; a port from 1 to 65535. |
-| `GAME_PORTAL_SMTP_SECURITY` | `Portal__Smtp__Security` | `starttls`; use `tls` for TLS on connect. Both modes require a valid server certificate for the configured host. |
-| `GAME_PORTAL_SMTP_USERNAME` | `Portal__Smtp__Username` | No default; enter the provider's SMTP username. |
-| `GAME_PORTAL_SMTP_PASSWORD` | `Portal__Smtp__Password` | No default; enter the app password. |
-| `GAME_PORTAL_SMTP_FROM` | `Portal__Smtp__From` | No default; enter one bare sender address, without a display name. |
+| `GamePortal__Smtp__Enabled` | `GAME_PORTAL_SMTP_ENABLED` | `false`; set `true` after configuring the mailbox. |
+| `GamePortal__Smtp__Host` | `GAME_PORTAL_SMTP_HOST` | `mail.gmx.com`; hostname or bare IP, not a URL or `host:port`. |
+| `GamePortal__Smtp__Port` | `GAME_PORTAL_SMTP_PORT` | `587`; a port from 1 to 65535. |
+| `GamePortal__Smtp__Security` | `GAME_PORTAL_SMTP_SECURITY` | `starttls`; use `tls` for TLS on connect. Both modes require a valid server certificate for the configured host. |
+| `GamePortal__Smtp__Username` | `GAME_PORTAL_SMTP_USERNAME` | No default; enter the provider's SMTP username. |
+| `GamePortal__Smtp__Password` | `GAME_PORTAL_SMTP_PASSWORD` | No default; enter the app password. |
+| `GamePortal__Smtp__From` | `GAME_PORTAL_SMTP_FROM` | No default; enter one bare sender address, without a display name. |
+
+Use both an updated Compose file and an image that supports `GamePortal__Smtp__*`
+before switching to these names. Existing `GAME_PORTAL_SMTP_*` entries still work
+with updated Compose: for each field the alias is used only if the canonical
+variable is unset. An explicitly empty canonical value never falls back to the
+alias. Compose passes only canonical SMTP names into the container.
+
+The application still accepts the legacy `Portal:Smtp` section
+(`Portal__Smtp__*` in the environment), but only if `GamePortal:Smtp` is absent.
+If the canonical section is present, the application uses it as a whole; a
+missing `Enabled` leaves SMTP off, and missing settings in an enabled section
+are errors, not requests to use legacy values.
 
 TLS uses platform trust and requires certificate and revocation validation.
 Copy only the SMTP entries from [`.env.example`](../.env.example) into your private
@@ -150,7 +162,7 @@ docker compose --env-file .env -f compose.yaml exec game-portal dotnet /app/Mahj
 ```
 
 For production Compose, first set `GAME_PORTAL_PRODUCTION_IMAGE` to a verified
-SMTP-capable image (see [Update and roll back](#update-and-roll-back)):
+image supporting the canonical SMTP names (see [Update and roll back](#update-and-roll-back)):
 
 ```bash
 docker compose --env-file .env -f compose.production.yaml up -d --force-recreate --no-deps --wait game-portal
@@ -162,8 +174,8 @@ The command reads the container's existing environment, sends one plain-text
 test (not a sign-in email) with a 15-second network deadline, and does not
 open an HTTP listener or touch SQLite or the key ring. Success means the
 relay accepted the message, not that it arrived in the inbox. For a native
-publish, use the .NET environment names in the table (all seven settings when
-enabled) and run `dotnet Mahjong.Server.dll --smtp-test`.
+publish, set `Portal__Enabled=true` and the seven canonical .NET environment
+names in the table, then run `dotnet Mahjong.Server.dll --smtp-test`.
 
 ## HTTPS for other devices
 
