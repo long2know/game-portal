@@ -401,3 +401,135 @@ test("the enlarged Expert field pans inside the rim and keeps one keyboard tab s
   await expect(tile(page, 448)).toHaveAccessibleName(/empty, no adjacent mines$/);
   await page.screenshot({ path: info.outputPath("minesweeper-expert-landscape.png") });
 });
+
+async function openExpert(page: Page) {
+  await page.goto("minesweeper/");
+  await page.getByRole("combobox", { name: "Difficulty" }).selectOption("expert");
+  await expect(page.getByRole("grid")).toHaveAttribute("aria-colcount", "30");
+  await expect(page.getByRole("grid")).toHaveAttribute("aria-rowcount", "16");
+  await expect(page.locator(".sweep-tile")).toHaveCount(480);
+}
+
+function expertGeometry(page: Page) {
+  return page.locator(".shell .sweep-scroll").evaluate(scroll => {
+    const rim = scroll.getBoundingClientRect();
+    const left = rim.left + scroll.clientLeft, top = rim.top + scroll.clientTop;
+    const right = left + scroll.clientWidth, bottom = top + scroll.clientHeight;
+    const cell = (index: number) => scroll.querySelector(`.sweep-tile[data-cell="${index}"]`)!.getBoundingClientRect();
+    const start = cell(0), end = cell(479);
+    const contains = (rect: DOMRect) => rect.left >= left - 1 && rect.right <= right + 1
+      && rect.top >= top - 1 && rect.bottom <= bottom + 1;
+    const { overflowX, overflowY } = getComputedStyle(scroll);
+    const root = document.documentElement;
+    return {
+      viewport: [scroll.clientWidth, scroll.clientHeight],
+      content: [scroll.scrollWidth, scroll.scrollHeight],
+      pan: [scroll.scrollLeft, scroll.scrollTop],
+      overflow: [overflowX, overflowY],
+      pageOverflow: root.scrollWidth - root.clientWidth,
+      firstInside: contains(start),
+      lastInside: contains(end),
+      lastBelowFold: end.bottom > root.clientHeight,
+      tileSize: Math.min(start.width, start.height, end.width, end.height),
+    };
+  });
+}
+
+async function expectExpertFit(page: Page) {
+  const view = await expertGeometry(page);
+  expect(view.content, "Expert Fit content must not exceed the inner scrollport on either axis").toEqual(view.viewport);
+  expect(view).toMatchObject({
+    pan: [0, 0], overflow: [expect.stringMatching(/^(auto|visible)$/), expect.stringMatching(/^(auto|visible)$/)],
+    pageOverflow: 0, firstInside: true, lastInside: true,
+  });
+  expect(view.tileSize).toBeGreaterThanOrEqual(28);
+  await expect(page.locator(".sweep-pan")).toBeHidden();
+  return view;
+}
+
+test.describe("desktop Minesweeper", () => {
+  test.use({ isMobile: false, hasTouch: false });
+
+  for (const viewport of [{ width: 1523, height: 843 }, { width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+    test(`Expert Fit shows the full field at ${viewport.width}×${viewport.height}`, async ({ page, baseURL }) => {
+      const mount = new URL(baseURL!).pathname;
+      await page.setViewportSize(viewport);
+      await deterministic(page, classicSeed);
+      await openExpert(page);
+      const fit = await expectExpertFit(page);
+      if (viewport.width === 1024) {
+        const ledger = page.getByRole("table", { name: "Best times" });
+        await expect(ledger).toBeVisible();
+        const [board, records] = await Promise.all([page.locator(".sweep-board").boundingBox(), ledger.boundingBox()]);
+        expect(records!.y).toBeGreaterThanOrEqual(board!.y + board!.height);
+      }
+      if (viewport.width !== 1280) return;
+
+      const firstCell = tile(page, 0), lastCell = tile(page, 479);
+      const enlarge = page.getByRole("button", { name: "Enlarge grid" });
+      await firstCell.click();
+      await expect(firstCell).toHaveAttribute("data-state", "open");
+      const originalState = (await saved(page, mount)).state;
+      await enlarge.click();
+      await expect(page.locator(".sweep-pan")).toBeVisible();
+      const enlarged = await expertGeometry(page);
+      expect(enlarged.tileSize).toBe(52);
+      expect(enlarged.content[0]).toBeGreaterThan(enlarged.viewport[0]);
+      expect(enlarged.content[1]).toBeGreaterThan(enlarged.viewport[1]);
+      await firstCell.focus();
+      await page.keyboard.press("Control+End");
+      await expect(lastCell).toBeFocused();
+      const panned = await expertGeometry(page);
+      expect(panned.lastInside).toBe(true);
+      expect(panned.pan[0]).toBeGreaterThan(0);
+      expect(panned.pan[1]).toBeGreaterThan(0);
+      await page.getByRole("button", { name: "Fit grid" }).click();
+      expect((await expectExpertFit(page)).tileSize).toBe(fit.tileSize);
+      expect((await saved(page, mount)).state).toEqual(originalState);
+      await expect(firstCell).toHaveAttribute("data-state", "open");
+
+      await page.setViewportSize({ width: viewport.width, height: 560 });
+      await page.evaluate(() => window.scrollTo(0, 0));
+      expect((await expectExpertFit(page)).lastBelowFold).toBe(true);
+      await firstCell.focus();
+      await page.keyboard.press("Control+End");
+      await expect(lastCell).toBeFocused();
+      await expect(lastCell).toBeInViewport({ ratio: 0.99 });
+      expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+      await expectExpertFit(page);
+    });
+  }
+});
+
+test("Expert Fit on touch pans to the last tile without losing the field on resize", async ({ page, baseURL }) => {
+  const mount = new URL(baseURL!).pathname;
+  const portrait = { width: 320, height: 730 }, landscape = { width: 740, height: 340 };
+  await page.setViewportSize(portrait);
+  await deterministic(page, classicSeed);
+  await openExpert(page);
+  const firstCell = tile(page, 0), lastCell = tile(page, 479);
+  await firstCell.tap();
+  await expect(firstCell).toHaveAttribute("data-state", "open");
+  const originalState = (await saved(page, mount)).state;
+
+  for (const viewport of [portrait, landscape]) {
+    await page.setViewportSize(viewport);
+    await expect(page.locator(".sweep-pan")).toBeVisible();
+    const view = await expertGeometry(page);
+    expect(view.tileSize).toBeGreaterThanOrEqual(28);
+    expect(view.content[0]).toBeGreaterThan(view.viewport[0]);
+    expect(view.overflow[0]).toMatch(/^(auto|scroll)$/);
+    await fitsPhone(page);
+
+    await firstCell.focus();
+    await page.keyboard.press("Control+End");
+    await expect(lastCell).toBeFocused();
+    await expect(lastCell).toBeInViewport({ ratio: 0.99 });
+    const panned = await expertGeometry(page);
+    expect(panned.lastInside).toBe(true);
+    expect(panned.pan[0]).toBeGreaterThan(0);
+    expect(panned.pageOverflow).toBe(0);
+    expect((await saved(page, mount)).state).toEqual(originalState);
+    await expect(firstCell).toHaveAttribute("data-state", "open");
+  }
+});
