@@ -4,7 +4,7 @@ import { button, el, text } from "../dom";
 import type { PortalHost } from "../host";
 import { expired, field, gameFrame, messageFor } from "./shared";
 
-type Game = "sudoku" | "solitaire" | "windward-ledger";
+type Game = "sudoku" | "solitaire";
 type Position = { finished: boolean; moves: number };
 export interface SoloView<P> {
   root: HTMLElement;

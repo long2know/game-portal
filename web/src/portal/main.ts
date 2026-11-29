@@ -57,7 +57,7 @@ function changeProfile(change: ProfileChange, refresh = false): Promise<Guest> {
   return write;
 }
 
-const music = localPuzzle || route === "windward-ledger" ? null : new MusicControl(mount, enabled => changeProfile(({ preferences }) => ({
+const music = localPuzzle ? null : new MusicControl(mount, enabled => changeProfile(({ preferences }) => ({
   preferences: { ...preferences, music: enabled },
 }), true));
 const brand = link("", mount, "brand");
@@ -109,7 +109,6 @@ const expansions = {
   "big-two": () => import("./games/big-two"),
   "koi-koi": () => import("./games/koi-koi"),
   "jade-harbors": () => import("./games/jade-harbors"),
-  "windward-ledger": () => import("./games/windward-ledger"),
 };
 if (route === "daily-court") {
   void openGame("Daily Court", async () => (await import("./daily-court")).mountDailyCourt(main, mount));

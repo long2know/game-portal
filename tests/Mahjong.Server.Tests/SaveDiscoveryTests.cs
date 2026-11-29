@@ -84,6 +84,44 @@ public sealed class SaveDiscoveryTests
         Assert.True(JsonElement.DeepEquals(sudoku, (await Get(owner, "/api/solo/sudoku")).GetProperty("table")));
     }
 
+    [Theory]
+    [InlineData("/portal")]
+    [InlineData("/game-portal")]
+    public async Task RetiredSoloSaveRemainsInStorageButCannotBeListedOpenedOrChanged(string mount)
+    {
+        const string name = "Archived voyage";
+        const string retired = "/api/solo/windward-ledger";
+        const string checkpoint = """windward-ledger-v1:{"Trail":"W"}""";
+        const string solitaire = "/api/solo/solitaire";
+        const string sudoku = "/api/solo/sudoku";
+        await using var server = Mounted(mount);
+        await server.StartAsync();
+        var owner = await Enter(server, mount, name);
+        var cards = await Post(owner, solitaire, new { variant = "draw-one" });
+        var puzzle = await Post(owner, sudoku, new { variant = "hard" });
+        var ownerId = Assert.IsType<string>(await Sql(server, """
+            INSERT INTO SoloSaves (GuestId, Game, Variant, Revision, Checkpoint)
+            SELECT Id, 'windward-ledger', 'soundings', 1, $checkpoint FROM Guests WHERE DisplayName = $name
+            RETURNING GuestId
+            """, ("$checkpoint", checkpoint), ("$name", name)));
+
+        await server.StopAsync();
+        await server.StartAsync();
+        await Error(await owner.Request(HttpMethod.Get, retired), HttpStatusCode.NotFound, "invalid_request");
+        await Error(await owner.Request(HttpMethod.Post, retired, new { variant = "soundings" }),
+            HttpStatusCode.NotFound, "invalid_request");
+        await Error(await owner.Request(HttpMethod.Post, retired + "/moves", new { revision = 1, action = new { kind = "end-season" } }),
+            HttpStatusCode.NotFound, "invalid_request");
+        await AssertSaves(owner, new("solitaire", Variant: "draw-one", CanStartFresh: true),
+            new("sudoku", Variant: "hard", CanStartFresh: true));
+        Assert.True(JsonElement.DeepEquals(cards, (await Get(owner, solitaire)).GetProperty("table")));
+        Assert.True(JsonElement.DeepEquals(puzzle, (await Get(owner, sudoku)).GetProperty("table")));
+        Assert.Equal($"soundings|1|{checkpoint}", await Sql(server, """
+            SELECT Variant || '|' || Revision || '|' || Checkpoint
+            FROM SoloSaves WHERE GuestId = $owner AND Game = 'windward-ledger'
+            """, ("$owner", ownerId)));
+    }
+
     [Fact]
     public async Task DiscoveryAgreesWithResumeOrderingAndSkipsClosedAndExpiredTables()
     {

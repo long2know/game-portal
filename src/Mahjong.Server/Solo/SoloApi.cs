@@ -10,7 +10,8 @@ internal static class SoloApi
 
     public static void Map(WebApplication app)
     {
-        var routes = app.MapGroup("/api/solo/{game}");
+        // Retired URLs use the API's 404 fallback; other unsupported games keep their existing errors.
+        var routes = app.MapGroup("/api/solo/{game:regex(^(?!windward-ledger$).+$)}");
         routes.MapGet("", (string game, HttpContext context, SoloTables tables) => ForGuestAsync(context, false,
             async (guest, stop) => Json(new { table = await tables.GetAsync(guest.Id, game, stop) }))).RequireRateLimiting(Read);
         routes.MapPost("", (string game, HttpContext context, SoloTables tables) => ForGuestAsync(context, true,
@@ -40,14 +41,6 @@ internal static class SoloApi
             && body.Get("index").Int(out var index) && index is >= 0 and < 81
             && body.Get("value").Int(out var value) && value is >= 0 and <= 9 => new("set", Index: index, Value: value),
         ("sudoku", "hint") when Wire.Fields(body, "kind", "index") => ReadHint(body.Get("index")),
-        (WindwardGame.Id, "sail") when Wire.Fields(body, "kind", "index")
-            && body.Get("index").Int(out var cell) && cell is >= 0 and < WindwardGame.CellCount =>
-            new("sail", Index: cell),
-        (WindwardGame.Id, "assign" or "load") when Wire.Fields(body, "kind", "value")
-            && body.Get("value").Int(out var good) && good is >= 0 and < WindwardGame.GoodCount =>
-            new(body.Get("kind").AsString()!, Value: good),
-        (WindwardGame.Id, "found" or "deliver" or "end-season") when Wire.Fields(body, "kind") =>
-            new(body.Get("kind").AsString()!),
         _ => null
     };
 

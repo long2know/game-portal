@@ -1,4 +1,3 @@
-using JadeCourt.Solo;
 using Mahjong.Server.Board;
 using Mahjong.Server.Seated;
 using Microsoft.EntityFrameworkCore;
@@ -49,7 +48,7 @@ internal static class SavesApi
             .Select(m => new { m.Table.Game, m.TableId, m.Table.Players, CanStartFresh = m.Seat == 0 && m.Table.Bots })
             .ToArrayAsync(stop);
         var solo = await db.SoloSaves.AsNoTracking()
-            .Where(s => s.GuestId == guest && (s.Game == "solitaire" || s.Game == "sudoku" || s.Game == WindwardGame.Id))
+            .Where(s => s.GuestId == guest && (s.Game == "solitaire" || s.Game == "sudoku"))
             .Select(s => new { s.Game, s.Variant }).ToArrayAsync(stop);
 
         var saves = boards.DistinctBy(table => table.Game)

@@ -100,9 +100,17 @@ export async function savedSolo(page: Page, base: string) {
   const played = await post<{ revision: number; position: { moves: number } }>(page, `${sudoku}/moves`,
     { revision: initial.revision, action: { kind: "set", index, value: 1 } });
   expect(played.position.moves).toBe(1);
+  await page.route(url("api/saves"), async route => {
+    const response = await route.fetch();
+    const payload = await response.json();
+    const retired = { game: "windward-ledger", variant: "soundings", tableId: null, players: null, botDifficulty: null, canStartFresh: true };
+    await route.fulfill({ response, json: { ...payload, saves: [...payload.saves, retired] } });
+  });
   await page.goto(base);
   const local = row(page, "Mahjong Solitaire");
   await expect(local).toContainText("On this device");
+  await expect(row(page, "Sudoku").getByRole("link", { name: "Continue Sudoku" })).toHaveAttribute("href", `${new URL(base).pathname}sudoku/`);
+  await expect(page.locator('#continue-playing a[href$="/windward-ledger/"]')).toHaveCount(0);
   const localFresh = local.getByRole("link", { name: "Start fresh: Mahjong Solitaire" });
   await expect(localFresh).toHaveAttribute("href", `${new URL(base).pathname}mahjong-solitaire/?fresh=1`);
   await localFresh.tap();
