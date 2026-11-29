@@ -210,7 +210,7 @@ class LanternTable {
   }
 
   private command(action: Action): boolean {
-    if (!this.session.available) return false;
+    if (!(action.op === "choose" ? this.session.canChoose : this.session.available)) return false;
     this.showNotice("");
     return this.session.send(action);
   }
@@ -287,7 +287,7 @@ class LanternTable {
     const interrupted = this.connectionBefore === "online" && this.session.status !== "online" ||
       this.scene === "play" && scene !== "play";
     if (interrupted || restarted) {
-      this.table?.clearEffects();
+      this.table?.clearEffects(restarted || scene !== "play");
       this.audio.clearEffects();
     }
     this.connectionBefore = this.session.status;
@@ -320,7 +320,8 @@ class LanternTable {
       this.chat?.update(state.room.chat ?? [], state.self.seat, available);
       if (scene === "waiting") this.waiting.update(state, available);
       // Remember the same-room waiting projection before the first live hand.
-      if (state.game || waiting) cue = this.table?.update(state, available, this.session.now, effect && !restarted);
+      if (state.game || waiting) cue = this.table?.update(state, available, this.session.now, effect && !restarted,
+        this.session.canChoose && !this.profileBusy && !this.handoffFailed);
     }
     if (restarted && this.modal.kind === "match") this.modal.close();
     this.audio.setTableActive(scene === "play" && this.session.status === "online" && !state?.room.paused);
@@ -381,6 +382,9 @@ class LanternTable {
             op: "choose", payload: { roomId: state.roomId, windowId: window.windowId,
               anchorGameRevision: window.anchorGameRevision, optionId: option.optionId },
           });
+        },
+        inspectExposed: () => {
+          if (!this.profileBusy && !this.handoffFailed) this.session.inspectExposed();
         },
         selected: () => this.audio.play("select"),
         results: () => this.openTableDialog(true, true),

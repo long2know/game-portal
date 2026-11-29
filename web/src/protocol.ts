@@ -81,6 +81,7 @@ export interface Self {
   hand: Tile[];
   drawnTileId: string | null;
   kongReplacements?: Tile[] | null;
+  inspectionGraceAvailable?: true;
   legalOptions: Option[];
 }
 
@@ -162,6 +163,12 @@ interface RoomRevision {
   expectedRoomRevision: number;
 }
 
+interface WindowBinding {
+  roomId: string;
+  windowId: string;
+  anchorGameRevision: number;
+}
+
 export interface Payloads {
   createRoom: { visibility: Visibility; matchHands: MatchHands; fillBots?: boolean; rulesVersion?: RulesVersion };
   joinRoom: { roomId: string; inviteCode?: never; takeBot?: true } | { inviteCode: string; roomId?: never; takeBot?: never };
@@ -169,7 +176,8 @@ export interface Payloads {
   setBot: RoomRevision & { seat: Seat; enabled: boolean };
   start: RoomRevision;
   setPaused: RoomRevision & { paused: boolean };
-  choose: { roomId: string; windowId: string; anchorGameRevision: number; optionId: string };
+  choose: WindowBinding & { optionId: string };
+  inspectExposed: WindowBinding;
   nextHand: RoomRevision;
   leaveRoom: RoomRevision & ({ abandon?: boolean; replaceWithBot?: never } | { abandon?: never; replaceWithBot: true });
   rematch: RoomRevision;

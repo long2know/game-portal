@@ -319,8 +319,8 @@ a.brand::before { content: "‹"; color: var(--gold); }
 }
 
 .seat-label {
-  position: absolute; z-index: 1; display: flex; align-items: center; gap: 4px;
-  padding: 2px 5px 2px 3px; border: 1px solid #648271; border-radius: 8px; color: #fdf2d9;
+  position: absolute; z-index: 1;
+  border: 1px solid #648271; border-radius: 8px; color: #fdf2d9;
   background: linear-gradient(#223e35, #132920); box-shadow: 0 2px 5px #0b1711ad;
   min-width: 0; max-width: 145px; line-height: 1.16;
   transition: background-color 140ms, border-color 140ms, box-shadow 140ms;
@@ -543,7 +543,7 @@ a.brand::before { content: "‹"; color: var(--gold); }
   .river--right { left: 76%; }
   .river .river-tile { width: 100%; }
   .center-trigger .tile-target { width: clamp(15px, 4cqh, 25px); height: clamp(20px, 5.25cqh, 33px); }
-  .seat-label { padding: 4px 7px 4px 5px; max-width: min(155px, 11%); }
+  .seat-label { max-width: min(155px, 11%); }
   .seat-wind { width: 29px; height: 29px; }
   .edge-melds, .edge-reveals { max-width: min(150px, 11vw); }
   .edge-melds .tile-target { width: clamp(22px, 1.7vw, 26px); height: clamp(28px, 2.25vw, 34px); }

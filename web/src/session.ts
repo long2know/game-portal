@@ -1,6 +1,6 @@
 import { appPath } from "./paths";
 import { api, atLeast, parseServerMessage } from "./protocol";
-import type { Ack, Action, ClientMessage, Command, Guest, Lease, Revisions, Snapshot } from "./protocol";
+import type { Ack, Action, ClientMessage, Command, Guest, Lease, Payloads, Revisions, Snapshot } from "./protocol";
 
 export type Connection = "connecting" | "syncing" | "online" | "offline" | "taken-over" | "unsupported";
 
@@ -43,7 +43,7 @@ interface Intent {
   deliveries: number;
 }
 
-type SnapshotExpectation = { roomId: string; revisions: Revisions | null };
+type SnapshotExpectation = { roomId: string; revisions: Revisions | null; inspection?: boolean };
 
 export function requestId(): string {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -60,6 +60,11 @@ function expectation(ack: Ack): SnapshotExpectation | null {
     : null;
 }
 
+function bindsWindow(state: Snapshot, { roomId, windowId, anchorGameRevision }: Payloads["inspectExposed"]): boolean {
+  const window = state.game?.window;
+  return state.roomId === roomId && window?.windowId === windowId && window.anchorGameRevision === anchorGameRevision;
+}
+
 export class TableSession {
   status: Connection = "connecting";
   snapshot: Snapshot | null = null;
@@ -68,6 +73,7 @@ export class TableSession {
   private roomId: string | null = null;
   private lease: Lease | null = null;
   private intent: Intent | null = null;
+  private inspected?: Payloads["inspectExposed"];
   private sync: { id: string; roomId: string; ack: SnapshotExpectation | null } | null = null;
   private expected: SnapshotExpectation | null = null;
   private retryCount = 0;
@@ -88,9 +94,16 @@ export class TableSession {
     return this.intent?.message.op === "leaveRoom" && !!this.intent.message.payload.replaceWithBot;
   }
 
-  get available(): boolean {
-    return this.status === "online" && !this.intent && !this.expected &&
+  private get connected(): boolean {
+    return this.status === "online" && this.socket?.readyState === WebSocket.OPEN &&
       !!this.lease && Date.parse(this.lease.expiresAtUtc) > this.now;
+  }
+
+  get available(): boolean { return this.connected && !this.intent && !this.expected; }
+
+  get canChoose(): boolean {
+    return this.connected && (!this.intent || this.intent.message.op === "inspectExposed") &&
+      (!this.expected || this.expected.inspection === true);
   }
 
   start(guest: Guest, restore = true): void {
@@ -111,16 +124,33 @@ export class TableSession {
     this.requestSync(this.savedRoomId);
   }
 
+  inspectExposed(): void {
+    const state = this.snapshot;
+    const window = state?.game?.window;
+    if (state && window) this.send({
+      op: "inspectExposed",
+      payload: { roomId: state.roomId, windowId: window.windowId, anchorGameRevision: window.anchorGameRevision },
+    });
+  }
+
   send(action: Action): boolean {
-    if (!this.available || !this.lease) return false;
-    if (action.op === "choose") {
+    if (!(action.op === "choose" ? this.canChoose : this.available) || !this.lease) return false;
+    if (action.op === "choose" || action.op === "inspectExposed") {
       const state = this.snapshot;
       const window = state?.game?.window;
       if (!state || state.room.paused || !window?.deadlineUtc ||
-        this.now >= Date.parse(window.deadlineUtc) ||
-        action.payload.roomId !== state.roomId || action.payload.windowId !== window.windowId ||
-        action.payload.anchorGameRevision !== window.anchorGameRevision ||
-        !state.self.legalOptions.some(option => option.optionId === action.payload.optionId)) return false;
+        !(this.now < Date.parse(window.deadlineUtc)) || !bindsWindow(state, action.payload)) return false;
+      if (action.op === "choose") {
+        if (!state.self.legalOptions.some(option => option.optionId === action.payload.optionId)) return false;
+        // A choice takes priority over an optional clock request. Retire that request
+        // without replaying it; a committed extension can still arrive as a snapshot.
+        this.expected = null;
+      } else {
+        if (state.self.inspectionGraceAvailable !== true || state.room.status !== "playing" ||
+          state.game?.phase !== "turn" || state.game.turnSeat !== state.self.seat ||
+          this.inspected && bindsWindow(state, this.inspected)) return false;
+        this.inspected = action.payload;
+      }
     }
     this.intent = {
       message: { ...action, v: 1, type: "command", requestId: requestId(), lease: this.lease.lease },
@@ -219,9 +249,10 @@ export class TableSession {
     if (this.intent) {
       if (this.intent.expiresAt > this.now) this.sendIntent();
       else {
+        const inspection = this.intent.message.op === "inspectExposed";
         this.intent = null;
         if (!this.roomId) this.clearRoom();
-        this.hooks.notice(errorMessage("request_expired"));
+        if (!inspection) this.hooks.notice(errorMessage("request_expired"));
       }
     }
     this.hooks.change();
@@ -250,6 +281,11 @@ export class TableSession {
     this.setClock(state.serverTimeUtc);
     this.snapshot = state;
     this.savedRoomId = state.roomId;
+    const pending = this.intent?.message;
+    if (pending?.op === "inspectExposed" && !bindsWindow(state, pending.payload)) {
+      this.intent = null;
+      clearTimeout(this.ackTimer);
+    }
     if (this.expected?.roomId === state.roomId && (!this.expected.revisions || atLeast(state, this.expected.revisions))) {
       this.expected = null;
       clearTimeout(this.ackTimer);
@@ -286,6 +322,7 @@ export class TableSession {
 
     const intent = this.intent;
     if (!intent || intent.message.requestId !== ack.requestId) return;
+    const inspection = intent.message.op === "inspectExposed";
     this.intent = null;
     clearTimeout(this.ackTimer);
     if (ack.status === "error") {
@@ -293,7 +330,7 @@ export class TableSession {
       if (!this.roomId && intent.message.op === "leaveRoom") this.clearRoom();
       const botGone = intent.message.op === "joinRoom" && intent.message.payload.takeBot &&
         (code === "room_full" || code === "room_not_found" || code === "invalid_state");
-      this.hooks.notice(botGone ? "That bot seat is no longer available. Try a current listing." : errorMessage(code), intent.message);
+      if (!inspection) this.hooks.notice(botGone ? "That bot seat is no longer available. Try a current listing." : errorMessage(code), intent.message);
       const next = expectation(ack);
       if (next && this.roomId === next.roomId && (!this.snapshot || !atLeast(this.snapshot, next.revisions!))) {
         this.waitForSnapshot(next, 340);
@@ -318,7 +355,7 @@ export class TableSession {
     if (next) {
       this.roomId = next.roomId;
       if (this.snapshot?.roomId !== next.roomId || !atLeast(this.snapshot, next.revisions!)) {
-        this.waitForSnapshot(next);
+        this.waitForSnapshot({ ...next, inspection });
       }
     }
     this.hooks.committed(intent.message);

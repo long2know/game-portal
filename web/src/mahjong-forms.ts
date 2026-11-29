@@ -72,7 +72,7 @@ export function rulesContent(profile?: RulesVersion, portal = false): HTMLElemen
     el("h3", "", "Your turn"),
     el("p", "", "Choose from the actions shown. To discard, select one tile in your hand, then confirm with the separate discard button. The table clock continues while a dialog is open."),
     el("h3", "", "Claims and wins"),
-    el("p", "", "Cha makes a sequence, Peng makes three matching tiles, and a Kong uses four. The table offers only the choices your seat can make; use Pass to decline an optional claim. Open Exposed tiles to read opponents’ committed open melds."),
+    el("p", "", "Cha makes a sequence, Peng makes three matching tiles, and a Kong uses four. The table offers only the choices your seat can make; use Pass to decline an optional claim. Tap a seat name to inspect its melds and reveals, or open Exposed tiles to see all four seats. Concealed melds show only tile backs."),
     ...(showTwoTile ? [
       el("h3", "", "Rolling for Kong"),
       el("p", "", "Peng leaves a fourth matching tile concealed. On a Two-tile Kong table, you can add that held tile on a later turn after you draw. Supplement draws one tile without a Kong Bloom bonus; Roll for Kong is available when the upgrade leaves you ready to win."),

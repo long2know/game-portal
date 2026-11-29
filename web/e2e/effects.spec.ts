@@ -128,6 +128,10 @@ async function open(page: Page, initial: Snapshot, savedMotion = false, freezeAc
   await expect(page.locator('.connection[data-status="online"]')).toBeVisible();
   return {
     commands,
+    acknowledge(snapshot: Snapshot, command: Command) {
+      state = snapshot;
+      ack(links.at(-1)!, command.requestId);
+    },
     publish(snapshot: Snapshot, command?: Command) {
       state = snapshot;
       const socket = links.at(-1)!;
@@ -543,6 +547,18 @@ for (const [width, height, picked] of [[320, 700, 3], [740, 320, 4], [667, 320, 
     }
 
     const pass = controls.last();
+    if (width === 320 || width === 740) {
+      const inspect = page.getByRole("button", { name: "Exposed tiles", exact: true });
+      const viewer = page.getByRole("region", { name: "Exposed tiles" });
+      await inspect.tap();
+      await expect(viewer.getByRole("heading", { level: 2 })).toBeInViewport();
+      await expect(controls.first()).toBeInViewport({ ratio: 1 });
+      await expect(pass).toBeInViewport({ ratio: 1 });
+      await viewer.getByRole("button", { name: "Back to table" }).tap();
+      await expect(inspect).toBeFocused();
+      expect(await rack.boundingBox()).toEqual(before);
+      expect(wire.commands).toHaveLength(0);
+    }
     const passBeforeScroll = await pass.boundingBox();
     const option = controls.nth(picked);
     await option.scrollIntoViewIfNeeded();
@@ -1260,6 +1276,7 @@ for (const [width, height] of [[1440, 900], [740, 320]] as const) {
       .toHaveCount(4);
     await expect(page.locator(".exposed-panel .meld-concealed .tile-back")).toHaveCount(4);
     await expect(page.locator(".exposed-panel .meld-concealed use")).toHaveCount(0);
+    await expect(page.locator('.exposed-panel use[href$="#lt-b8"], .exposed-panel use[href$="#lt-c9"]')).toHaveCount(0);
     await expect(firstWinner.getByRole("group", { name: "Cha · from East" }).getByRole("img")).toHaveCount(3);
     await expect(firstWinner.getByRole("img", { name: "8 bamboo" })).toHaveCount(3);
     await expect(secondWinner.getByRole("group", { name: "Concealed tiles" }).getByRole("img")).toHaveCount(13);
@@ -1490,17 +1507,31 @@ for (const [width, height] of [[320, 730], [740, 320]]) {
       ? ":root { --safe-t: 10px; --safe-r: 22px; --safe-b: 13px; --safe-l: 25px }"
       : ":root { --safe-t: 8px; --safe-r: 7px; --safe-b: 9px; --safe-l: 6px }" });
     await expect(page.locator(".seat-actor")).toHaveCount(4);
+    if (width === 320) await page.addStyleTag({ content: ".seat-cast { visibility: hidden }" });
     const trigger = page.getByRole("button", { name: /^Exposed tiles/ });
     const viewer = page.getByRole("region", { name: "Exposed tiles" });
-    await expect(trigger).toHaveCount(0);
+    const willow = page.getByRole("button", { name: "Willow (East) exposed tiles" });
+    const back = viewer.getByRole("button", { name: "Back to table" });
+    await expect(trigger).toHaveCount(1);
+    await expect(trigger).toBeInViewport({ ratio: 1 });
+    expect(await willow.evaluate(node => Math.min(node.clientWidth, node.clientHeight))).toBeGreaterThanOrEqual(44);
     const bounds = () => page.locator(".board-plane, .hand-grid, .table-actions, .discard-confirm").evaluateAll(nodes =>
       nodes.map(node => {
         const { x, y, width, height } = node.getBoundingClientRect();
         return [x + scrollX, y + scrollY, width, height].map(value => Number(value.toFixed(2)));
       }));
     const before = await bounds();
+    if (width === 320) await trigger.press("Enter");
+    else await trigger.tap();
+    await expect(viewer.getByRole("heading", { level: 3 })).toHaveText(["You (North)", "Willow (East)", "Ink (South)", "Jade (West)"]);
+    await expect(viewer.getByText("No exposed tiles yet.").filter({ visible: true })).toHaveCount(3);
+    await expect(viewer.getByRole("img", { name: "Concealed tile" })).toHaveCount(4);
+    expect(await bounds()).toEqual(before);
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
 
     const called = advance(first);
+    called.game!.seats[0].revealedTiles = ["d8"];
     called.game!.seats[1].concealedCount = 7;
     called.game!.seats[1].melds.push({ kind: "chi", method: null, fromSeat: 0, tiles: ["b2", "b3", "b4"] });
     wire.publish(called);
@@ -1513,11 +1544,16 @@ for (const [width, height] of [[320, 730], [740, 320]]) {
     expect((await edge.boundingBox())!.width).toBeGreaterThan(11);
     await expect(page.locator(`${layer} > *`)).toHaveCount(0);
     if (width === 320) {
-      await trigger.focus();
-      await page.keyboard.press("Enter");
-    } else await trigger.tap();
+      await willow.tap();
+    } else {
+      const eye = await midpoint(actor(page, 1).locator('[data-eyes="open"] ellipse').first());
+      await page.touchscreen.tap(eye.x, eye.y);
+    }
     await expect(viewer.getByRole("heading", { name: "Exposed tiles" })).toBeFocused();
+    await expect(viewer.getByRole("heading", { level: 3 })).toHaveText(["Willow (East)"]);
+    await expect(willow).toHaveAttribute("aria-expanded", "true");
     expect(await bounds()).toEqual(before);
+    expect(await page.evaluate(() => [document.documentElement.scrollWidth, scrollY])).toEqual([width, 0]);
     await expect(viewer.getByText("Latest seen: Willow (East) · Cha · from North")).toBeVisible();
     const cha = viewer.getByRole("group", { name: "Cha · from North" });
     const face = cha.getByRole("img", { name: "2 bamboo" });
@@ -1526,16 +1562,26 @@ for (const [width, height] of [[320, 730], [740, 320]]) {
     expect(drawnFace.width).toBeGreaterThanOrEqual(44);
     expect(drawnFace.height).toBeGreaterThanOrEqual(54);
     await expect(face.locator("use")).toHaveAttribute("href", /\/tile-suits\.svg#lt-b2$/);
+    await expect.poll(() => face.locator("use").evaluate(node => (node as SVGGraphicsElement).getBBox().width)).toBeGreaterThan(0);
     const backs = viewer.getByRole("group", { name: "Concealed Kong" });
     await expect(backs.getByRole("img", { name: "Concealed tile" })).toHaveCount(4);
     await expect(backs.locator("use")).toHaveCount(0);
     await expect(page.locator('.edge-melds .meld-concealed use')).toHaveCount(0);
-    await page.screenshot({ path: info.outputPath("exposed-tiles.png") });
-    const back = viewer.getByRole("button", { name: "Back to table" });
+    await viewer.getByRole("button", { name: "All seats" }).tap();
+    await expect(viewer.getByRole("heading", { level: 3 })).toHaveCount(4);
+    const reveal = viewer.getByRole("group", { name: "Revealed tiles" }).getByRole("img", { name: "8 dots" });
+    await expect(reveal.locator("use")).toHaveAttribute("href", /\/tile-suits\.svg#lt-d8$/);
+    await expect(viewer.getByRole("img", { name: "9 dots" })).toHaveCount(0);
+    const scroller = viewer.getByRole("group", { name: "Public tiles by seat" });
+    expect(await scroller.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
+    await reveal.scrollIntoViewIfNeeded();
+    await expect(reveal).toBeInViewport({ ratio: 1 });
+    await expect(back).toBeInViewport({ ratio: 1 });
+    expect(await bounds()).toEqual(before);
     expect(Math.min((await back.boundingBox())!.width, (await back.boundingBox())!.height)).toBeGreaterThanOrEqual(44);
     if (width === 320) await page.keyboard.press("Escape");
     else await back.tap();
-    await expect(trigger).toBeFocused();
+    await expect(willow).toBeFocused();
     await expect(viewer).toBeHidden();
     await expect(trigger.getByText("New")).toBeHidden();
     expect(await page.locator(".discard-confirm").evaluate(node => {
@@ -1578,6 +1624,122 @@ for (const [width, height] of [[320, 730], [740, 320]]) {
     await info.attach("exposed-layout", { body: JSON.stringify({ width, height, before, control, drawnFace }), contentType: "application/json" });
   });
 }
+
+test("an explicit inspector switch requests only the approved window and waits for its committed deadline", async ({ page }) => {
+  const first = frame(170);
+  const wire = await open(page, first, true);
+  const trigger = page.getByRole("button", { name: "Exposed tiles", exact: true });
+  const viewer = page.getByRole("region", { name: "Exposed tiles" });
+  const heading = viewer.getByRole("heading", { level: 2 });
+  const willow = page.getByRole("button", { name: "Willow (South) exposed tiles" });
+  await trigger.tap();
+  await expect(heading).toBeFocused();
+  expect(wire.commands).toHaveLength(0);
+
+  const turn = frame(171);
+  const eligible = advance(turn);
+  eligible.self.inspectionGraceAvailable = true;
+  eligible.game!.wallCount = 48;
+  eligible.game!.window!.deadlineUtc = new Date(Date.now() + 120000).toISOString();
+  const { windowId, anchorGameRevision } = eligible.game!.window!;
+  wire.publish(eligible);
+  await expect(page.locator(".wall-count")).toHaveText("48");
+  await expect(heading).toBeFocused();
+  expect(wire.commands).toHaveLength(0);
+  const selected = page.getByRole("button", { name: "9 dots, drawn tile" });
+  const discard = page.getByRole("button", { name: "Discard 9 dots" });
+  await selected.tap();
+  await willow.tap();
+  await expect.poll(() => wire.commands.map(({ op, payload }) => ({ op, payload }))).toEqual([
+    { op: "inspectExposed", payload: { roomId: eligible.roomId, windowId, anchorGameRevision } },
+  ]);
+  await expect(discard).toBeEnabled();
+  await expect(heading).toBeFocused();
+  await expect(viewer.getByRole("heading", { level: 3 })).toHaveText(["Willow (South)"]);
+  const timer = page.getByRole("timer");
+  const seconds = async () => parseInt(await timer.innerText(), 10);
+  const original = await seconds();
+
+  wire.reconnect(eligible);
+  await expect.poll(() => wire.commands).toEqual([wire.commands[0], wire.commands[0]]);
+  await expect(discard).toBeEnabled();
+  await expect(heading).toBeFocused();
+  const extended = advance(eligible);
+  delete extended.self.inspectionGraceAvailable;
+  extended.game!.window!.deadlineUtc = new Date(Date.parse(eligible.game!.window!.deadlineUtc!) + 5000).toISOString();
+  wire.acknowledge(extended, wire.commands[0]);
+  expect(await seconds()).toBeLessThanOrEqual(original);
+  wire.publish(extended);
+  await expect.poll(seconds).toBeGreaterThan(original);
+  await expect(heading).toBeFocused();
+  await expect(viewer.getByRole("heading", { level: 3 })).toHaveText(["Willow (South)"]);
+  await expect(selected).toHaveAttribute("aria-pressed", "true");
+  await viewer.getByRole("button", { name: "All seats" }).tap();
+  await expect(viewer.getByRole("heading", { level: 3 })).toHaveCount(4);
+  expect(wire.commands).toHaveLength(2);
+
+  const ending = frame(174);
+  ending.game!.wallCount = 49;
+  ending.self.inspectionGraceAvailable = true;
+  wire.publish(ending);
+  await expect(page.locator(".wall-count")).toHaveText("49");
+  await willow.tap();
+  await expect.poll(() => wire.commands[2]).toMatchObject({
+    op: "inspectExposed", payload: { windowId: ending.game!.window!.windowId },
+  });
+  const after = frame(175);
+  after.self.inspectionGraceAvailable = true;
+  wire.reconnect(after);
+  await expect(page.locator(".wall-count")).toHaveText("55");
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeEnabled();
+  await expect(heading).toBeFocused();
+  expect(wire.commands).toHaveLength(3);
+});
+
+test("optional exposed inspection never blocks a discard, hides a phone claim, or reports a refused grant", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 730 });
+  const first = frame(181);
+  first.self.inspectionGraceAvailable = true;
+  const wire = await open(page, first, true);
+  const trigger = page.getByRole("button", { name: "Exposed tiles", exact: true });
+  const viewer = page.getByRole("region", { name: "Exposed tiles" });
+  const seat = page.getByRole("button", { name: "Willow (South) exposed tiles" });
+  const selected = page.getByRole("button", { name: "9 dots, drawn tile" });
+  const discard = page.getByRole("button", { name: "Discard 9 dots" });
+  await trigger.tap();
+  await expect.poll(() => wire.commands[0]?.op).toBe("inspectExposed");
+  wire.reject(first, wire.commands[0], "invalid_request");
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeEnabled();
+  // The rejected window remains flagged in this fixture. A later manual switch must not retry it.
+  await seat.tap();
+  await expect(viewer.getByRole("heading", { level: 3 })).toHaveText(["Willow (South)"]);
+  await expect(page.locator(".notice")).toBeHidden();
+  expect(wire.commands).toHaveLength(1);
+
+  const next = frame(182);
+  next.self.inspectionGraceAvailable = true;
+  next.game!.wallCount = 49;
+  wire.publish(next);
+  await expect(page.locator(".wall-count")).toHaveText("49");
+  await selected.tap();
+  await trigger.tap();
+  await expect.poll(() => wire.commands[1]?.op).toBe("inspectExposed");
+  const point = await midpoint(discard);
+  expect(await discard.evaluate((node, at) => node.contains(document.elementFromPoint(at.x, at.y)), point)).toBe(true);
+  await page.touchscreen.tap(point.x, point.y);
+  await expect.poll(() => wire.commands[2]).toMatchObject(kongChoice(next, "drop-private-draw"));
+  wire.acknowledge(next, wire.commands[1]);
+  await expect(discard).toBeDisabled();
+
+  const claim = phoneClaim(phoneClaimTurn(183));
+  wire.publish(claim, wire.commands[2]);
+  await expect(viewer).toBeVisible();
+  const pass = page.getByRole("button", { name: "Pass", exact: true });
+  await expect(pass).toBeInViewport({ ratio: 1 });
+  await pass.tap();
+  await expect.poll(() => wire.commands[3]).toMatchObject(kongChoice(claim, claim.self.legalOptions.at(-1)!.optionId));
+  expect(wire.commands).toHaveLength(4);
+});
 
 for (const [width, height] of [[320, 730], [740, 320]] as const) {
   test(`two-bird results show both faces before scrolling at ${width}×${height}`, async ({ page }, info) => {

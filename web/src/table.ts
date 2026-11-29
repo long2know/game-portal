@@ -25,6 +25,7 @@ export type TableCue = "draw" | "discard" | "call" | "chi" | "peng" | "turn" | "
 const signed = (points: number) => points > 0 ? `+${points}` : points < 0 ? `−${-points}` : "0";
 
 interface Lane {
+  inspect: HTMLButtonElement;
   name: HTMLElement;
   wind: HTMLElement;
   details: HTMLElement;
@@ -38,7 +39,7 @@ interface Lane {
   feedback: HTMLElement;
 }
 
-function lane(stage: HTMLElement, plane: HTMLElement, place: string): Lane {
+function lane(stage: HTMLElement, plane: HTMLElement, place: string, inspect: HTMLButtonElement): Lane {
   const wall = el("div", `wall wall--${place}`);
   const backs = el("div", `backs backs--${place}`);
   const river = el("ol", `river river--${place}`);
@@ -47,19 +48,21 @@ function lane(stage: HTMLElement, plane: HTMLElement, place: string): Lane {
   wind.setAttribute("aria-hidden", "true");
   const name = el("strong", "seat-name");
   const details = el("span", "seat-details");
-  const count = el("span", "sr-only");
   const melds = el("div", "edge-melds");
   const reveals = el("div", "edge-reveals");
   const score = el("span", "seat-score");
   const feedback = el("span", "seat-feedback");
   feedback.setAttribute("aria-hidden", "true");
   feedback.hidden = true;
-  label.append(wind, el("div", "seat-label-text", name, details, count),
-    el("span", "seat-ledger", el("small", "", "Table"), score), feedback, melds, reveals);
+  const mark = el("span", "seat-inspect-mark");
+  mark.setAttribute("aria-hidden", "true");
+  inspect.append(wind, el("span", "seat-label-text", name, details),
+    el("span", "seat-ledger", el("small", "", "Table"), score), mark);
+  label.append(inspect, feedback, melds, reveals);
   stage.append(label);
   plane.append(wall, backs, river);
   for (const element of [wall, backs]) element.setAttribute("aria-hidden", "true");
-  return { name, wind, details, label, wall, backs, river, melds, reveals, score, feedback };
+  return { inspect, name, wind, details, label, wall, backs, river, melds, reveals, score, feedback };
 }
 
 function blocks(parent: HTMLElement, count: number): void {
@@ -73,23 +76,23 @@ function updateLane(
 ): void {
   const own = lobby.seat === self;
   const direction = wind(lobby.seat, dealer);
-  text(lane.name, own ? "You" : lobby.displayName ?? "Open seat");
+  const name = own ? "You" : lobby.displayName ?? "Open seat";
+  text(lane.name, name);
   text(lane.wind, direction[0]);
   lane.label.classList.toggle("current", active);
   lane.label.classList.toggle("quiet-seat", lobby.kind === "human" && !lobby.connected);
   lane.label.dataset.seat = String(lobby.seat);
+  lane.inspect.dataset.inspectSeat = String(lobby.seat);
+  lane.inspect.setAttribute("aria-label", `${name} (${direction}) exposed tiles`);
   const isDealer = lobby.seat === dealer;
   const presence = lobby.kind === "bot" ? " · Bot" : lobby.kind === "human" && !lobby.connected ? " · Away" : "";
   text(lane.details, `${isDealer ? "Dealer" : direction}${presence}`);
   text(lane.score, total);
-  lane.label.title = `${direction}${isDealer ? " · Dealer" : ""} · ${lobby.displayName ?? "Open seat"} · ${game.concealedCount} concealed · Table total: ${total} · Match total: ${game.total}`;
+  lane.inspect.title = `${isDealer ? "Dealer" : direction}${presence} · ${game.concealedCount} concealed · Table total: ${total} · Match total: ${game.total}`;
   lane.river.setAttribute("aria-label", `${direction} discards, oldest first`);
   blocks(lane.wall, wall);
   blocks(lane.backs, own ? 0 : game.concealedCount);
-  if (!own) {
-    text(lane.details.nextElementSibling!, `${isDealer ? `, ${direction} wind` : ""}, ${game.concealedCount} concealed tiles`);
-    setMelds(lane.melds, publicMelds(game.melds), dealer);
-  }
+  if (!own) setMelds(lane.melds, publicMelds(game.melds), dealer);
   reconcile(lane.river, game.discards, (face, i) => `${i}:${face}`, face =>
     el("li", "river-tile", tileLabel(face)), (node, _, i) =>
     node.classList.toggle("last-discard", i >= game.discards.length - latest));
@@ -115,6 +118,7 @@ function optionButton(option: Option, choose: (optionId: string) => void, ordina
 export interface TableHooks {
   portal?: boolean;
   choose: (option: Option) => void;
+  inspectExposed?: () => void;
   selected: () => void;
   results: () => void;
   pause: () => void;
@@ -124,10 +128,10 @@ export interface TableHooks {
 
 export class TableView {
   readonly root = el("section", "play");
-  private readonly exposed = new MeldViewer(this.root);
+  private readonly exposed = new MeldViewer(this.root, () => this.hooks.inspectExposed?.());
   private readonly stage = el("div", "board-stage");
   private readonly plane = el("div", "board-plane");
-  private readonly lanes = places.map(place => lane(this.stage, this.plane, place));
+  private readonly lanes = places.map(place => lane(this.stage, this.plane, place, this.exposed.seatTrigger()));
   private readonly hand = el("div", "hand-grid");
   private readonly melds = el("div", "local-melds");
   private readonly wallText = el("strong", "wall-count");
@@ -165,7 +169,7 @@ export class TableView {
   #pendingCast?: (cast: SeatCast) => void;
   #needsVisibleBaseline = false;
   private state: Snapshot | null = null;
-  private canAct = false;
+  private canChoose = false;
   private selection: string | null = null;
   private discardOptions = new Map<string, Option>();
   private open = false;
@@ -187,7 +191,8 @@ export class TableView {
     this.plane.prepend(well, ...corners);
     this.plane.append(center);
     this.stage.prepend(this.plane);
-    this.stage.append(this.exposed.trigger, this.exposed.announce);
+    this.stage.prepend(this.exposed.trigger);
+    this.stage.append(this.exposed.announce);
     this.resultButton = button("View results", "btn primary", hooks.results);
     this.pauseButton = button("Pause", "btn subtle pause-btn", hooks.pause);
     this.optionsButton = button("⋯", "btn icon-btn", hooks.manage);
@@ -214,7 +219,7 @@ export class TableView {
     this.melds.setAttribute("aria-label", "Your melds");
     this.actions = el("div", "table-actions", this.hint, this.replacements, this.choices, this.discard, this.resultButton);
     this.hint.setAttribute("aria-live", "polite");
-    this.root.append(status, this.stage, rack, this.actions, this.exposed.root, this.effects.root);
+    this.root.append(status, this.stage, this.exposed.root, rack, this.actions, this.effects.root);
     const stopMotion = () => {
       this.effects.clear();
       this.#clearCast();
@@ -286,6 +291,18 @@ export class TableView {
       const { SeatCast } = await import("./actors");
       layer.setAttribute("aria-hidden", "true");
       const cast = this.#cast = new SeatCast(layer, this.plane.querySelector<HTMLElement>(".board-center")!);
+      const actors = Array.from(layer.querySelectorAll<SVGSVGElement>("[data-actor-seat]"));
+      this.stage.addEventListener("click", event => {
+        // The illustration stays pointer-transparent so it cannot intercept a real control.
+        if (!(event.target instanceof Element) || event.target.closest("button, a")) return;
+        const { clientX: x, clientY: y } = event;
+        const actor = actors.find(node => {
+          const box = node.getBoundingClientRect();
+          return x >= box.left && x < box.right && y >= box.top && y < box.bottom &&
+            getComputedStyle(node).visibility === "visible";
+        });
+        if (actor) this.lanes.find(lane => lane.inspect.dataset.inspectSeat === actor.dataset.actorSeat)?.inspect.click();
+      });
       this.plane.after(layer);
       const state = this.state;
       if (state?.game && this.stage.isConnected) {
@@ -305,7 +322,7 @@ export class TableView {
     this.#cast?.clear();
   }
 
-  update(state: Snapshot, canAct: boolean, now: number, effect = false): TableCue | undefined {
+  update(state: Snapshot, canAct: boolean, now: number, effect = false, canChoose = canAct): TableCue | undefined {
     const game = state.game;
     const previous = this.state;
     this.state = state;
@@ -350,7 +367,7 @@ export class TableView {
     }
     const newWindow = !sameTable || previous.game?.window?.windowId !== game.window?.windowId;
     if (newWindow) this.selection = null;
-    this.canAct = canAct;
+    this.canChoose = canChoose;
     this.options = self.legalOptions;
     this.discardOptions = new Map(self.legalOptions.filter(option => option.kind === "discard" && option.tileIds.length === 1)
       .map(option => [option.tileIds[0], option]));
@@ -573,15 +590,18 @@ export class TableView {
     if (this.timer.getAttribute("aria-label") !== timerLabel) this.timer.setAttribute("aria-label", timerLabel);
     text(this.timer, `${seconds}s`);
     if (this.choices.classList.contains("phone-claim")) text(this.claimTime, `${seconds}s`);
-    const open = this.canAct && !room.paused && !!game?.window && left > 0;
+    const open = this.canChoose && !room.paused && !!game?.window && left > 0;
     if (force || open !== this.open) {
       this.open = open;
       this.paintActions();
     }
   }
 
-  clearEffects(): void {
-    this.selection = null;
+  clearEffects(resetInteraction = false): void {
+    if (resetInteraction) {
+      this.selection = null;
+      this.exposed.close(false);
+    }
     this.effects.clear();
     this.#clearCast();
     for (const { feedback } of this.lanes) {
@@ -614,9 +634,16 @@ export class TableView {
     if (centered !== this.choices.classList.contains("phone-claim")) {
       const focused = document.activeElement;
       this.choices.classList.toggle("phone-claim", centered);
-      if (centered) this.root.insertBefore(this.choices, this.exposed.root);
-      else this.actions.insertBefore(this.choices, this.discard);
-      if (this.open && focused instanceof HTMLElement && this.choices.contains(focused)) focused.focus({ preventScroll: true });
+      if (centered) {
+        this.root.insertBefore(this.choices, this.exposed.root);
+        this.actions.append(this.exposed.trigger);
+      } else {
+        this.actions.insertBefore(this.choices, this.discard);
+        this.stage.prepend(this.exposed.trigger);
+      }
+      if (focused instanceof HTMLElement && (focused === this.exposed.trigger || this.open && this.choices.contains(focused))) {
+        focused.focus({ preventScroll: true });
+      }
     }
     if (centered && reason) {
       text(this.claimTitle, windowNames[reason]);
