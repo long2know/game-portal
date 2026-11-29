@@ -8,6 +8,7 @@ class Player {
   sockets = 0;
   readonly errors: string[] = [];
   readonly choices: Command[] = [];
+  readonly inspections: Extract<Command, { op: "inspectExposed" }>[] = [];
   readonly acks = new Map<string, Ack>();
   readonly kinds = new Set<string>();
   readonly publicMelds = new Set<string>();
@@ -32,6 +33,7 @@ class Player {
       socket.on("framesent", ({ payload }) => {
         const message = parse(payload);
         if (message?.type === "command" && message.op === "choose") this.choices.push(message);
+        if (message?.type === "command" && message.op === "inspectExposed") this.inspections.push(message);
       });
     });
   }
@@ -514,6 +516,63 @@ test("normal pacing: public discovery, atomic bot table, takeover and a real dis
     expect(host.state?.roomId).toBe(botTable.roomId);
     expect(host.errors).toEqual([]);
   } finally { await visitorContext.close(); }
+});
+
+test("touch inspection extends a live turn and preserves the original discard", async ({ page }, testInfo) => {
+  test.setTimeout(30000);
+  const host = new Player(page);
+  await host.open();
+  await createTable(host, "invite", "One hand", true);
+  await host.click("Mark ready");
+  await host.click("Start match");
+  await play([host], () => host.state?.self.legalOptions.some(option => option.kind === "discard") === true, 12000);
+
+  const before = host.state!;
+  expect(before.self.inspectionGraceAvailable).toBe(true);
+  const { windowId, anchorGameRevision, deadlineUtc } = before.game!.window!;
+  const intent = { roomId: before.roomId, windowId, anchorGameRevision };
+  const option = before.self.legalOptions.find(legal => legal.kind === "discard")!;
+  const choices = host.choices.length;
+  const viewer = page.getByRole("heading", { name: "Exposed tiles", exact: true });
+
+  await host.click("Exposed tiles");
+  await expect.poll(() => host.inspections.length).toBe(1);
+  const inspection = host.inspections[0];
+  expect(inspection.payload).toEqual(intent);
+  await expect.poll(() => host.acks.get(inspection.requestId)?.status).toBe("ok");
+  const extended = await host.waitFor(state => state.gameRevision > before.gameRevision);
+  expect(extended.gameRevision).toBe(before.gameRevision + 1);
+  expect(extended.roomRevision).toBe(before.roomRevision);
+  expect(extended.game?.window).toMatchObject({ windowId, anchorGameRevision });
+  expect(Date.parse(extended.game!.window!.deadlineUtc!) - Date.parse(deadlineUtc!)).toBe(5000);
+  expect(extended.self.legalOptions).toEqual(before.self.legalOptions);
+  expect(Object.hasOwn(extended.self, "inspectionGraceAvailable")).toBe(false);
+  await expect(viewer).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("live-exposed-inspector.png") });
+  await host.click("Back to table");
+  await expect(viewer).toBeHidden();
+  await host.click("Exposed tiles");
+  await expect(viewer).toBeVisible();
+  await host.click("Back to table");
+  await expect(viewer).toBeHidden();
+
+  const tileId = option.tileIds[0];
+  const tile = page.locator(`[data-tile-id="${tileId}"]`);
+  await tile.tap();
+  await expect(tile).toHaveAttribute("aria-pressed", "true");
+  expect(host.choices.length).toBe(choices);
+  await host.click(/^Discard [1-9] /);
+  await expect.poll(() => host.choices.length).toBe(choices + 1);
+  const discard = host.choices.at(-1)!;
+  expect(discard.payload).toEqual({ ...intent, optionId: option.optionId });
+  await expect.poll(() => host.acks.get(discard.requestId)?.status).toBe("ok");
+  const discarded = await host.waitFor(state => state.gameRevision > extended.gameRevision &&
+    state.game?.window?.windowId !== windowId);
+  expect(discarded.self.hand.some(tile => tile.tileId === tileId)).toBe(false);
+  await expect(tile).toHaveCount(0);
+  // The committed discard is a same-socket barrier after the second opening.
+  expect(host.inspections.length).toBe(1);
+  expect(host.errors).toEqual([]);
 });
 
 test("four-hand match preserves scores and next dealer through final settlement", async ({ page }, testInfo) => {
