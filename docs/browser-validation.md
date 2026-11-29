@@ -50,6 +50,7 @@ The integrated root passed **58 Rules tests** and **8 Server tests**; see `Mahjo
 
 - The first painting is the Go table study. After about eight seconds in view, or when you choose **Browse scenes**, the lobby loads the showcase and reuses the already-requested catalog art for Changsha Mahjong, Chess, Minesweeper and Big Two.
 - Previous and Next work with touch and keyboard. Rotation waits while paused, hovered, focused, out of view, in a hidden tab or using system or already-loaded guest reduced motion. Returning to the view starts a new dwell, not skipped scenes. Only a manual scene change is announced. The [mounted art-direction tests](../web/e2e/art-direction.spec.ts) check rotation, suspension, aspect ratio, touch targets, and that the controls leave the painting and lobby links in place.
+- If the showcase download fails, its control reads **Unavailable**. The Go study and the catalog stay available.
 
 ## Touch and geometry
 

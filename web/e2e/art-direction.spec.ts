@@ -102,6 +102,45 @@ test.describe("desktop showcase", () => {
   });
 });
 
+test("the showcase reports an unavailable download and leaves Go and the catalog working", async ({ page, baseURL }) => {
+  const mount = new URL(baseURL!);
+  const bundle = new RegExp(`^${mount.pathname}assets/hero-showcase-[\\w-]+\\.js$`);
+  const blocked: string[] = [];
+  await page.route(url => url.origin === mount.origin && bundle.test(url.pathname), route => {
+    blocked.push(route.request().url());
+    return route.abort("failed");
+  });
+  await page.setViewportSize({ width: 320, height: 740 });
+  const goArt = page.waitForResponse(response => /\/assets\/court-study-[\w-]+\.svg$/.test(new URL(response.url()).pathname));
+  await page.goto(mount.href);
+  expect((await goArt).ok()).toBe(true);
+  const plate = page.locator(".hero-plate");
+  const study = plate.locator(".hero-study");
+  const paint = await study.evaluate(node => getComputedStyle(node).backgroundImage);
+  expect(paint).toMatch(/\/assets\/court-study-[\w-]+\.svg/);
+  const bounds = await plate.boundingBox();
+  await plate.getByRole("button", { name: "Browse scenes" }).tap();
+  const unavailable = plate.getByRole("button", { name: "Unavailable scenes" });
+  await expect(unavailable).toBeVisible();
+  await expect(unavailable).toHaveText("Unavailable");
+  await expect(unavailable).toBeDisabled();
+  expect(blocked).toHaveLength(1);
+  await expect(plate.locator("figcaption")).toHaveText("Go · slate and shell on kaya");
+  await expect(study).toHaveCSS("background-image", paint);
+  await expect(study.locator("svg")).toHaveCount(0);
+  expect(await plate.boundingBox()).toEqual(bounds);
+  await fitsPhone(page);
+
+  await expect(page.getByRole("link", { name: "Play Mahjong", exact: true })).toHaveAttribute("href", `${mount.pathname}mahjong/`);
+  await page.getByRole("link", { name: "Choose a game ↓" }).tap();
+  await expect(page).toHaveURL(new URL("#games", mount).href);
+  const catalog = page.getByRole("region", { name: "Choose a game" });
+  await catalog.getByRole("link", { name: "Play Minesweeper" }).tap();
+  await expect(page).toHaveURL(new URL("minesweeper/", mount).href);
+  await expect(page.getByRole("heading", { name: "Minesweeper", level: 1 })).toBeVisible();
+  await expect(page.getByRole("button", { name: "row 1, column 1: covered" })).toBeEnabled();
+});
+
 for (const preference of ["system", "saved"] as const) {
   test(`the showcase still accepts touch and keyboard scene changes with ${preference} reduced motion`, async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 320, height: 740 });

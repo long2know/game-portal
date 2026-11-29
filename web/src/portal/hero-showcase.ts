@@ -11,11 +11,11 @@ const scenes = [
 ] as const;
 const dwell = 9500;
 
-export function mountShowcase(plate: HTMLElement, dwelled: boolean): void {
+export function mountShowcase(plate: HTMLElement, next: HTMLButtonElement, dwelled: boolean): void {
   const study = plate.querySelector<HTMLElement>(".hero-study")!;
   const caption = plate.querySelector("figcaption")!;
-  const controls = plate.querySelector(".showcase-controls")!;
-  const next = controls.querySelector("button")!;
+  const controls = next.parentElement!;
+  controls.className = "showcase-controls";
   const previous = button("‹", "button secondary", () => select(-1));
   const toggle = button("Ⅱ", "button secondary", () => { if (!reduced()) paused = !paused; schedule(); });
   previous.setAttribute("aria-label", "Previous showcase scene");

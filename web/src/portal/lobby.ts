@@ -24,7 +24,7 @@ function discoverSaves(mount: string, before: HTMLElement): void {
 
 function heroPlate(): HTMLElement {
   const open = button("Browse scenes", "button secondary small", () => load(false));
-  const plate = el("figure", "hero-plate", el("div", "hero-study"), el("div", "showcase-controls", open),
+  const plate = el("figure", "hero-plate", el("div", "hero-study"), el("div", "", open),
     el("figcaption", "plate-caption", "Go · slate and shell on kaya"));
   let visible = false;
   let timer = 0;
@@ -37,8 +37,14 @@ function heroPlate(): HTMLElement {
     clearTimeout(timer);
     observer.disconnect();
     document.removeEventListener("visibilitychange", watch);
-    void import("./hero-showcase").then(({ mountShowcase }) => mountShowcase(plate, !manual))
-      .catch(() => { open.disabled = true; });
+    void import("./hero-showcase").then(
+      ({ mountShowcase }) => mountShowcase(plate, open, !manual),
+      () => {
+        open.textContent = "Unavailable";
+        open.setAttribute("aria-label", "Unavailable scenes");
+        open.disabled = true;
+      },
+    );
   };
   const watch = () => {
     clearTimeout(timer);
