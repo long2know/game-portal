@@ -196,15 +196,20 @@ test("the 320px and 390px landing header fits all controls in one row with room 
 test("320px catalog keeps previews, copy and both hero actions usable", async ({ page, baseURL }) => {
   const href = (path: string) => new URL(path, baseURL).href;
   await page.setViewportSize({ width: 320, height: 740 });
+  // Keep the showcase cold throughout the responsive sweep and tab-order check.
+  const time = Date.now();
+  await page.clock.install({ time });
+  await page.clock.pauseAt(time + 60_000);
   await page.goto(href(""));
 
   const choose = page.getByRole("link", { name: "Choose a game ↓", exact: true });
   const play = page.getByRole("link", { name: "Play Mahjong", exact: true });
+  const browse = page.getByRole("button", { name: "Browse scenes", exact: true });
   const daily = page.getByRole("link", { name: "Open Daily Court", exact: true });
   const featured = page.getByRole("link", { name: "Take a seat", exact: true });
   const chess = page.getByRole("link", { name: "Set up Chess", exact: true });
-  for (const link of [choose, play, daily, featured, chess]) {
-    const { width, height } = (await link.boundingBox())!;
+  for (const control of [choose, play, browse, daily, featured, chess]) {
+    const { width, height } = (await control.boundingBox())!;
     expect(Math.min(width, height)).toBeGreaterThanOrEqual(44);
   }
   await expect(choose).toBeInViewport({ ratio: 1 });
@@ -235,15 +240,16 @@ test("320px catalog keeps previews, copy and both hero actions usable", async ({
   }
   await page.setViewportSize({ width: 320, height: 740 });
   await choose.focus();
-  for (const link of [play, daily, featured, chess]) {
+  for (const control of [play, browse, daily, featured, chess]) {
     await page.keyboard.press("Tab");
-    await expect(link).toBeFocused();
-    await expect(link).toHaveCSS("outline-style", "solid");
-    if (link === daily) {
-      await expect(daily).toBeInViewport({ ratio: 1 });
-      await expect(daily).toHaveCSS("outline-width", "3px");
+    await expect(control).toBeFocused();
+    await expect(control).toHaveCSS("outline-style", "solid");
+    if (control === browse || control === daily) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+      await expect(control).toHaveCSS("outline-width", "3px");
     }
   }
+  await page.clock.resume();
   await choose.tap();
   await expect(page).toHaveURL(href("#games"));
   await expect(page.getByRole("heading", { name: "Choose a game", exact: true })).toBeInViewport();
