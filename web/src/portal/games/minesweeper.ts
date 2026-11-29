@@ -208,15 +208,22 @@ export function mount({ main, mount }: Pick<PortalHost, "main" | "mount">): void
   }
 
   function changeZoom(): void {
-    const rect = scroll.getBoundingClientRect();
+    const center = () => {
+      const rect = scroll.getBoundingClientRect();
+      return {
+        x: rect.left + scroll.clientLeft + scroll.clientWidth / 2,
+        y: rect.top + scroll.clientTop + scroll.clientHeight / 2,
+      };
+    };
     const current = grid.getBoundingClientRect();
-    const x = rect.left + scroll.clientWidth / 2, y = rect.top + scroll.clientHeight / 2;
+    const from = center();
     const fraction = (offset: number, extent: number) => Math.max(0, Math.min(1, offset / extent));
-    const column = fraction(x - current.left, current.width), row = fraction(y - current.top, current.height);
+    const column = fraction(from.x - current.left, current.width), row = fraction(from.y - current.top, current.height);
     save.enlarged = !save.enlarged;
     renderZoom();
     const next = grid.getBoundingClientRect();
-    scroll.scrollBy(next.left + column * next.width - x, next.top + row * next.height - y);
+    const to = center();
+    scroll.scrollBy(next.left + column * next.width - to.x, next.top + row * next.height - to.y);
     persist();
   }
 

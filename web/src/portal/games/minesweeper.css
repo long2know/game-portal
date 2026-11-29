@@ -180,9 +180,14 @@
   border: 1px solid #3c4639;
   border-radius: 4px;
   scrollbar-color: #b7c8a9 #30473d;
-  --sweep-tile: clamp(28px, calc((100cqi - 22px - var(--sweep-gaps) * 2px) / var(--sweep-width)), 44px);
+  --sweep-tile: clamp(28px, calc((100cqi - var(--sweep-insets, 22px) - var(--sweep-gaps) * 2px) / var(--sweep-width)), 44px);
 }
 .sweep-scroll[data-enlarged] { --sweep-tile: 52px; }
+.sweep[data-difficulty="expert"] { container: sweep-expert / inline-size; }
+.sweep[data-difficulty="expert"] .sweep-scroll {
+  container-type: inline-size;
+  --sweep-insets: 10px; /* Grid padding plus rounding room; the query already excludes scrollbars and the rim. */
+}
 .sweep-grid {
   display: grid;
   inline-size: max-content;
@@ -314,12 +319,24 @@
 @media (min-width: 760px) {
   .sweep-mast { grid-template-columns: auto auto minmax(0, 1fr); gap: 16px; }
   .sweep-intro { grid-column: auto; margin-block-start: 1.6em; }
-  .sweep-layout { grid-template-columns: minmax(0, 1fr) clamp(220px, 24%, 265px); }
+  .sweep:not([data-difficulty="expert"]) .sweep-layout { grid-template-columns: minmax(0, 1fr) clamp(220px, 24%, 265px); }
   .sweep[data-difficulty="beginner"] .sweep-layout {
     grid-template-columns: minmax(0, 1fr) clamp(220px, 31%, 265px);
     max-inline-size: 51rem;
   }
   .sweep-metrics { max-inline-size: 32rem; }
+}
+@media (min-width: 1193px) {
+  .shell:has(> main > .sweep[data-difficulty="expert"]) { inline-size: min(100%, 1440px); }
+}
+/* A whole field needs 30 × 28px tiles, 29 × 2px gaps, and 24px of rim, padding and rounding room. */
+@container sweep-expert (min-width: 1204px) {
+  .sweep-layout { grid-template-columns: minmax(0, 1fr) 265px; }
+}
+@media (pointer: fine) {
+  @container sweep-expert (min-width: 922px) {
+    .sweep-scroll:not([data-enlarged]) { max-block-size: none; }
+  }
 }
 @media (max-width: 359px) {
   .sweep-setup { gap: 5px; }
