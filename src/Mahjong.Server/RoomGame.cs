@@ -144,21 +144,46 @@ internal sealed class RoomGame(ServerOptions options, ILogger<RoomGame> log)
 
     public string? Choose(RoomCheckpoint room, Intent intent, int seat, DateTimeOffset utc)
     {
-        if (room.Status != "playing" || room.Game is null)
-            return "stale_window";
-        var table = ChangshaEngine.ViewPublic(room.Game);
-        if (table.Window is not { } window || room.WindowAnchor != intent.Revision || room.PublicWindowId(window) != intent.WindowId)
+        if (room.Game is not { } state || MatchWindow(room, state, intent) is not { Window: { } window } table)
             return "stale_window";
         if (room.PauseStartedUtc.HasValue) return "paused";
 
         var now = room.GameTime(utc);
-        var move = ChangshaEngine.Apply(room.Game, new Choose(seat, window.WindowId, intent.OptionId!), now);
+        var move = ChangshaEngine.Apply(state, new Choose(seat, window.WindowId, intent.OptionId!), now);
         if (move.Status == MoveStatus.Accepted)
         {
             SetGame(room, move.State, now, table);
             return null;
         }
         return move.Status == MoveStatus.IllegalChoice ? "illegal_option" : "stale_window";
+    }
+
+    public static string? InspectExposed(RoomCheckpoint room, Intent intent, int seat, DateTimeOffset utc)
+    {
+        if (room.Game is not { } state || MatchWindow(room, state, intent)?.Window is not { } window)
+            return "stale_window";
+        if (room.PauseStartedUtc.HasValue) return "paused";
+
+        var now = room.GameTime(utc);
+        if (now >= window.ClosesAtGameTime) return "stale_window";
+        if (room.Seats[seat] is not { GuestId: not null, IsBot: false } || !ChangshaEngine.CanInspectExposed(state, seat))
+            return "invalid_state";
+
+        var move = ChangshaEngine.Apply(state, new InspectExposed(seat, window.WindowId), now);
+        if (move.Status != MoveStatus.Accepted)
+            return move.Status is MoveStatus.StaleWindow or MoveStatus.WindowElapsed ? "stale_window" : "invalid_state";
+
+        // This transition changes the deadline, not the current decision or the bot schedule.
+        room.Game = move.State;
+        room.AdvanceGameRevision();
+        return null;
+    }
+
+    private static PublicView? MatchWindow(RoomCheckpoint room, GameState state, Intent intent)
+    {
+        if (room.Status != "playing" || room.WindowAnchor != intent.Revision) return null;
+        var table = ChangshaEngine.ViewPublic(state);
+        return table.Window is { } window && room.PublicWindowId(window) == intent.WindowId ? table : null;
     }
 
     public void SetPaused(RoomCheckpoint room, bool paused, DateTimeOffset utc)

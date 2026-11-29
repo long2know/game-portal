@@ -11,7 +11,8 @@ internal static class Projection
 
     private sealed record SeatSnapshot(int Seat, string? InviteCode, HandTile[] Hand, string? DrawnTileId,
         LegalOption[] LegalOptions,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ImmutableArray<HandTile>? KongReplacements);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ImmutableArray<HandTile>? KongReplacements,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool InspectionGraceAvailable);
 
     public static object Snapshot(RoomCheckpoint room, int seat, DateTimeOffset utc, bool portalEnabled, Func<Guid, bool> connected)
     {
@@ -21,6 +22,10 @@ internal static class Projection
             && table is { Phase: "turn", Window: { Reason: "turn", Trigger: null }, KongRoll.Seat: var kongSeat }
             && kongSeat == seat && table.TurnSeat == seat
             && view?.KongReplacements is { IsDefaultOrEmpty: false } candidates ? candidates : null;
+        var inspectionGraceAvailable = room.Status == "playing" && room.PauseStartedUtc is null
+            && room.Game is { } game && table?.Window is { } decision && room.GameTime(utc) < decision.ClosesAtGameTime
+            && room.Seats[seat] is { IsBot: false, GuestId: { } guest } && connected(guest)
+            && ChangshaEngine.CanInspectExposed(game, seat);
         return new
         {
             v = Wire.Version,
@@ -98,7 +103,8 @@ internal static class Projection
                 view?.Hand.ToArray() ?? [],
                 view?.DrawnTileId,
                 room.PauseStartedUtc.HasValue ? [] : view?.LegalOptions.ToArray() ?? [],
-                replacements)
+                replacements,
+                inspectionGraceAvailable)
         };
     }
 }

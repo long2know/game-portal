@@ -210,10 +210,13 @@ internal static class Wire
                 if (Fields(payload, "inviteCode") && IsLocator(inviteCode)) return new(op, InviteCode: inviteCode);
                 return null;
             case "choose":
+            case "inspectExposed":
                 var windowId = payload.Get("windowId").AsString();
                 var optionId = payload.Get("optionId").AsString();
-                return Fields(payload, "roomId", "windowId", "anchorGameRevision", "optionId")
-                    && IsLocator(roomId) && Opaque(windowId) && Opaque(optionId)
+                return (op == "choose"
+                        ? Fields(payload, "roomId", "windowId", "anchorGameRevision", "optionId") && Opaque(optionId)
+                        : Fields(payload, "roomId", "windowId", "anchorGameRevision"))
+                    && IsLocator(roomId) && Opaque(windowId)
                     && Revision(payload.Get("anchorGameRevision"), out var anchor)
                     ? new(op, roomId, Revision: anchor, WindowId: windowId, OptionId: optionId) : null;
             case "chat":

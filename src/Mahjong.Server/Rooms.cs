@@ -558,6 +558,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
             || intent.Op == "leaveRoom" && intent.Flag;
         if (hostOnly && room.HostSeat != seat) return "forbidden";
         if (intent.Op == "choose") return game.Choose(room, intent, seat, utc);
+        if (intent.Op == "inspectExposed") return RoomGame.InspectExposed(room, intent, seat, utc);
         if (intent.Op == "chat") return Chat(room, seat, intent.Text!, utc);
         if (room.RoomRevision != intent.Revision) return "stale_room";
 

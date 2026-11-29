@@ -377,6 +377,187 @@ public sealed class PublicSeatTests
     }
 
     [Theory]
+    [InlineData("/mahjong", false)]
+    [InlineData("/game-portal", true)]
+    public async Task ExposedInspectionExtendsOnlyTheOwnedTurnAndKeepsTheOriginalChoiceAfterRecovery(string mount, bool portal)
+    {
+        await using var server = Mounted(mount, portal);
+        await server.StartAsync();
+        var hostUser = await Guest(server, mount, "Claimant");
+        var turnUser = await Guest(server, mount, "Dealer");
+        var outsider = await Guest(server, mount, "Unseated");
+        using var first = await hostUser.Connect();
+        using var second = await turnUser.Connect();
+        var roomId = (await Start(first, "invite", 4, second)).Text("roomId");
+
+        await server.StopAsync();
+        var turn = DealForTurn(1, 1, seed: 218119);
+        // Keep a saved not-yet-due schedule to detect accidental rescheduling by the grant.
+        var savedBotTime = turn.Window!.ClosesAt.AddSeconds(10);
+        await Seed(server, roomId, turn, room => room.NextBotGameTime = savedBotTime);
+        await server.StartAsync();
+        using var host = await hostUser.Connect();
+        using var player = await turnUser.Connect();
+        await Sync(host, roomId);
+        var initial = await Sync(player, roomId);
+        var observer = await host.Snapshot(s => s.Connected(1));
+        Assert.Equal(1, Seat(initial));
+        Assert.Equal(0, Seat(observer));
+        Assert.True(initial.At("self", "inspectionGraceAvailable").GetBoolean());
+        Assert.DoesNotContain("\"inspectionGraceAvailable\"", observer.GetRawText());
+        Assert.Null(initial.Private().Text("inviteCode"));
+        Assert.Empty(TileIds(initial).Intersect(TileIds(observer)));
+        var intent = Inspection(initial);
+
+        using var stranger = await outsider.Connect();
+        NoMetadata(await stranger.Command("inspectExposed", intent), "room_not_found");
+        using var unattached = await turnUser.Connect();
+        NoMetadata(await unattached.Command("inspectExposed", intent, lease: player.Lease), "invalid_state");
+        NoMetadata(await player.Command("inspectExposed", new
+        {
+            intent.roomId, intent.windowId, intent.anchorGameRevision, optionId = "unexpected"
+        }), "invalid_request");
+
+        await RejectedInspection(host, observer, intent, "invalid_state");
+        await RejectedInspection(player, initial, intent with { windowId = "wrong" }, "stale_window");
+        await RejectedInspection(player, initial, intent with { anchorGameRevision = intent.anchorGameRevision + 1 },
+            "stale_window");
+        await Pause(host, initial);
+        var paused = await player.Snapshot(s => s.At("room", "paused").GetBoolean());
+        AssertNoInspection(paused);
+        await RejectedInspection(player, paused, intent, "paused");
+        var resumed = await Resume(host, paused);
+        var original = await player.Snapshot(s => s.RoomRevision() == resumed.RoomRevision());
+        Assert.True(original.At("self", "inspectionGraceAvailable").GetBoolean());
+
+        var id = Guid.NewGuid();
+        var originalLease = player.Lease;
+        await player.Send(new { v = 1, type = "command", requestId = id, lease = originalLease, op = "inspectExposed", payload = intent });
+        var grant = await player.Take();
+        Assert.Equal("ack", grant.Text("type"));
+        Assert.Equal(id, grant.GetProperty("requestId").GetGuid());
+        grant.Ok();
+        var extended = await player.Take();
+        Assert.Equal("snapshot", extended.Text("type"));
+        Assert.Equal(original.GameRevision() + 1, grant.GameRevision());
+        Assert.Equal(original.RoomRevision(), grant.RoomRevision());
+        Assert.Equal(grant.GameRevision(), extended.GameRevision());
+        Assert.Equal(grant.RoomRevision(), extended.RoomRevision());
+        Assert.Equal(intent, Inspection(extended));
+        Assert.Equal(Deadline(original).AddSeconds(5), Deadline(extended));
+        Assert.Equal(original.GetProperty("room").GetRawText(), extended.GetProperty("room").GetRawText());
+        Assert.Equal(original.At("game", "seats").GetRawText(), extended.At("game", "seats").GetRawText());
+        Assert.Equal(original.At("game", "settlement").GetRawText(), extended.At("game", "settlement").GetRawText());
+        Assert.Equal(original.At("self", "legalOptions").GetRawText(), extended.At("self", "legalOptions").GetRawText());
+        Assert.Equal(original.At("self", "hand").GetRawText(), extended.At("self", "hand").GetRawText());
+        AssertNoInspection(extended);
+        Assert.Equal(savedBotTime, (await ReadCheckpoint(server, roomId)).NextBotGameTime);
+        var shared = await host.Snapshot(s => s.GameRevision() == extended.GameRevision());
+        Assert.Equal(extended.Table().GetRawText(), shared.Table().GetRawText());
+        AssertNoInspection(shared);
+
+        await server.StopAsync();
+        await server.StartAsync();
+        using var returnedHost = await hostUser.Connect();
+        await Sync(returnedHost, roomId);
+        using var returned = await turnUser.Connect();
+        var recovered = await Sync(returned, roomId);
+        Assert.Equal(extended.Table().GetRawText(), recovered.Table().GetRawText());
+        Assert.Equal(extended.Private().GetRawText(), recovered.Private().GetRawText());
+        (await returned.Command("chat", new { roomId, text = "Reconnected" })).Ok();
+        var current = await returned.Snapshot();
+        Assert.Equal(extended.RoomRevision() + 1, current.RoomRevision());
+        var replay = await returned.Command("inspectExposed", new
+        {
+            intent.anchorGameRevision, intent.windowId, intent.roomId
+        }, id, originalLease);
+        Assert.Equal(grant.GetRawText(), replay.GetRawText());
+        var replayed = await returned.Snapshot();
+        Assert.Equal(current.RoomRevision(), replayed.RoomRevision());
+        Assert.Equal(extended.GameRevision(), replayed.GameRevision());
+        Assert.Equal(extended.Table().GetRawText(), replayed.Table().GetRawText());
+        AssertNoInspection(replayed);
+        NoMetadata(await returned.Command("inspectExposed", intent with { windowId = "different" }, id, originalLease),
+            "request_conflict");
+        await RejectedInspection(returned, replayed, intent, "invalid_state");
+
+        var discard = original.At("self", "legalOptions").EnumerateArray().First(option =>
+            option.Text("kind") == "discard" && option.GetProperty("faces")[0].GetString() == "b7");
+        (await returned.Command("choose", Choice(original, discard))).Ok();
+        var claim = await returned.Snapshot();
+        Assert.Equal(extended.GameRevision() + 1, claim.GameRevision());
+        Assert.Equal("b7", Assert.Single(claim.At("game", "seats")[1].GetProperty("discards").EnumerateArray()).GetString());
+        Assert.Equal("discard", claim.Window().Text("reason"));
+        AssertNoInspection(claim);
+        var claimant = await returnedHost.Snapshot(s => s.GameRevision() == claim.GameRevision());
+        Assert.Contains(claimant.At("self", "legalOptions").EnumerateArray(), option => option.Text("kind") == "peng");
+        AssertNoInspection(claimant);
+        await RejectedInspection(returnedHost, claimant, Inspection(claimant), "invalid_state");
+    }
+
+    [Fact]
+    public async Task ExposedInspectionTimeoutAfterRestartUsesTheExtendedCutoff()
+    {
+        const string mount = "/mahjong";
+        await using var server = Mounted(mount, portal: false);
+        await server.StartAsync();
+        var owner = await Guest(server, mount, "Dealer");
+        using var first = await owner.Connect();
+        using var second = await (await Guest(server, mount, "Second")).Connect();
+        using var third = await (await Guest(server, mount, "Third")).Connect();
+        using var fourth = await (await Guest(server, mount, "Fourth")).Connect();
+        var roomId = (await Start(first, "invite", 1, second, third, fourth)).Text("roomId");
+
+        await server.StopAsync();
+        var turn = DealForTurn(1, 0, seed: 1);
+        await Seed(server, roomId, turn, room => room.NextBotGameTime = null);
+        await server.StartAsync();
+        using var host = await owner.Connect();
+        var original = await Sync(host, roomId);
+        var intent = Inspection(original);
+        var drawn = original.At("self", "hand").EnumerateArray().Single(tile =>
+            tile.Text("tileId") == original.At("self", "drawnTileId").GetString());
+        (await host.Command("inspectExposed", intent)).Ok();
+        var extended = await host.Snapshot();
+        var extendedDeadline = Deadline(original).AddSeconds(5);
+        Assert.Equal(extendedDeadline, Deadline(extended));
+
+        await server.StopAsync();
+        server.SetClockOffset((int)Math.Ceiling((extendedDeadline - DateTimeOffset.UtcNow).TotalSeconds));
+        await server.StartAsync();
+        using var returned = await owner.Connect();
+        var expired = await Sync(returned, roomId);
+        Assert.Equal(extended.GameRevision() + 1, expired.GameRevision());
+        Assert.NotEqual(intent.windowId, expired.Window().Text("windowId"));
+        Assert.Equal(drawn.Text("face"), Assert.Single(expired.At("game", "seats")[0].GetProperty("discards").EnumerateArray()).GetString());
+        Assert.Equal(extendedDeadline, (await ReadCheckpoint(server, roomId)).Game!.AdvancedAtGameTime);
+        AssertNoInspection(expired);
+        await RejectedInspection(returned, expired, intent, "stale_window");
+    }
+
+    [Fact]
+    public void ExposedInspectionFlagRequiresAnUnexpiredHumanAttachment()
+    {
+        var turn = DealForTurn(1, 0, seed: 1);
+        var room = new RoomCheckpoint
+        {
+            Id = "inspection", Visibility = "public", HostSeat = 1, Status = "playing",
+            Game = turn, GameRevision = 1, WindowAnchor = 1,
+            Seats = [Chair.Human(Guid.NewGuid(), "Dealer"), Chair.Human(Guid.NewGuid(), "Host"), Chair.Bot(2), Chair.Bot(3)]
+        };
+        var deadline = turn.Window!.ClosesAt;
+        var before = deadline.AddTicks(-1);
+        Assert.True(Project(before, true).At("self", "inspectionGraceAvailable").GetBoolean());
+        AssertNoInspection(Project(deadline, true));
+        AssertNoInspection(Project(before, false));
+        room.ReplaceChair(0, Chair.Bot(0));
+        AssertNoInspection(Project(before, true));
+
+        JsonElement Project(DateTimeOffset utc, bool connected) =>
+            JsonSerializer.SerializeToElement(Projection.Snapshot(room, 0, utc, portalEnabled: false, _ => connected), Wire.Json);
+    }
+
+    [Theory]
     [InlineData("/portal", true)]
     [InlineData("/mahjong", false)]
     public async Task PrivateHandoffKeepsTheHandForDurableMembersAndStandaloneRejectsTheOptIns(string mount, bool portal)
@@ -679,6 +860,28 @@ public sealed class PublicSeatTests
         roomId = snapshot.Text("roomId"), windowId = snapshot.Window().Text("windowId"),
         anchorGameRevision = snapshot.Window().GetProperty("anchorGameRevision").GetInt64(), optionId = option.Text("optionId")
     };
+
+    private sealed record InspectionPayload(string roomId, string windowId, long anchorGameRevision);
+
+    private static InspectionPayload Inspection(JsonElement snapshot) =>
+        new(snapshot.Text("roomId"), snapshot.Window().Text("windowId"),
+            snapshot.Window().GetProperty("anchorGameRevision").GetInt64());
+
+    private static DateTimeOffset Deadline(JsonElement snapshot) => snapshot.Window().GetProperty("deadlineUtc").GetDateTimeOffset();
+
+    private static void AssertNoInspection(JsonElement snapshot) =>
+        Assert.False(snapshot.Private().TryGetProperty("inspectionGraceAvailable", out _));
+
+    private static async Task RejectedInspection(Client client, JsonElement before, InspectionPayload intent, string code)
+    {
+        var rejected = await client.Command("inspectExposed", intent);
+        Assert.Equal(code, rejected.Error());
+        Assert.Equal(before.GameRevision(), rejected.GameRevision());
+        Assert.Equal(before.RoomRevision(), rejected.RoomRevision());
+        var after = await client.Snapshot();
+        Assert.Equal(before.Table().GetRawText(), after.Table().GetRawText());
+        Assert.Equal(before.Private().GetRawText(), after.Private().GetRawText());
+    }
 
     private static GameState DealForTurn(int hand, int dealer, ulong seed, string profile = ChangshaEngine.Profile)
     {

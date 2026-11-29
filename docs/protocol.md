@@ -53,6 +53,7 @@ Server sends:
 | `start` | `{roomId,expectedRoomRevision}` | Waiting host; four occupied seats, every human ready. |
 | `setPaused` | `{roomId,expectedRoomRevision,paused}` | Playing host; freezes game clock. Automatically resumes after at most 60 seconds. |
 | `choose` | `{roomId,windowId,anchorGameRevision,optionId}` | Current unpaused decision; validate a legal option for the guest's seat. Never post a tile face or a seat. |
+| `inspectExposed` | Exactly `{roomId,windowId,anchorGameRevision}` | Attached human turn owner only; grant one five-second extension per eligible discard turn. Does not choose an option. |
 | `nextHand` | `{roomId,expectedRoomRevision}` | Any seated human in `betweenHands`; starts next hand with engine's `nextDealerSeat`. |
 | `chat` | `{roomId,text}` | Attached human with a persisted seat. Trim to 1–300 characters without controls. At most five accepted messages per guest per room per rolling 10 seconds; ack replays do not count. |
 | `rematch` | `{roomId,expectedRoomRevision}` | Complete-room host returns the same seats to `waiting`, clears the game and match totals, and resets human readiness. Keeps table totals and the settlement's next dealer. |
@@ -81,6 +82,10 @@ A network disconnect always reserves the seat. A successful leave returns an ack
 
 Chat is plain text, never markup: take `seat` and `displayName` from the sender at commit time, set `messageId` (opaque string) and `sentAtUtc` at the server, and render as text, not HTML. Keep only the last 30 messages in the room checkpoint, oldest first; no public listing or global history.
 
+`inspectExposed` is available in both standalone and Jade Court. It adds exactly five seconds to the existing deadline, not to the time of the request. It advances `gameRevision` once and preserves `roomRevision`, the window ID and anchor, all legal options, scores and bot timing. A subsequent `choose` still uses the original anchor and option ID.
+
+An eligible decision is a turn with `discard` or `discardKong`, including a forced discard after taking the last tile or declaring a Kong. Claim responses and last-tile draw offers are not eligible. The extension can be used once per discard turn, even if a supplement opens a new window before the discard. A mismatched ID or anchor, missing window, or elapsed decision returns `stale_window`; a matching paused window returns `paused`. A matching live window that is not eligible for this seat or whose turn already received the extension returns `invalid_state`. Retrying the same request with its original lease replays the original ack. Reconnects and restarts do not replenish the extension.
+
 Ack error codes: `invalid_request` (including unknown op), `forbidden` (member lacks required role), `room_not_found`, `room_full`, `already_seated`, `seat_released`, `invalid_state`, `not_ready`, `stale_room`, `stale_window`, `illegal_option`, `paused`, `rate_limited` (chat quota), `request_conflict`, `request_expired`, `busy` (transient; not recorded).
 
 ## Snapshots and windows
@@ -95,11 +100,12 @@ room = {visibility,status,hostSeat,matchHands,rulesVersion,tableTotals,nextDeale
   kind: "open" | "human" | "bot"; displayName: string | null; ready: boolean
   connected: boolean, true only for a human with an active attached socket
   chat: [{messageId,seat,displayName,text,sentAtUtc}]
-self = {seat,inviteCode,hand,drawnTileId,legalOptions,kongReplacements?}
+self = {seat,inviteCode,hand,drawnTileId,legalOptions,kongReplacements?,inspectionGraceAvailable?}
   inviteCode: string only for the host of an invite room, otherwise null
   hand: [{tileId,face}]; drawnTileId: string | null
   legalOptions: [{optionId,kind,tileIds,faces}]
   kongReplacements: [{tileId,face}] only for the Two-Tile Kong candidate owner
+  inspectionGraceAvailable: true only for the attached human who can extend the current turn
 game = null before first hand of each match, otherwise
   {handNumber,dealerSeat,phase,turnSeat,wallCount,kongRoll,seats,window,settlement}
   phase: "turn" | "claim" | "settled"; turnSeat: seat | null
@@ -123,6 +129,8 @@ game = null before first hand of each match, otherwise
 ```
 
 Faces are suited codes `b1`–`b9` (bamboo), `c1`–`c9` (characters), `d1`–`d9` (dots). `discards` and `revealedTiles` are public face arrays; discards are chronological unclaimed tiles. Legal option `kind` is `discard`, `draw`, `chi`, `peng`, `gang`, `bu`, `hu`, `pass`, `reveal` or `discardKong`; `tileIds` references only the recipient's hand or private Kong candidates, and `faces` previews involved faces. Both arrays may be empty. Only the server interprets `optionId`; `legalOptions` is empty when the seat has no pending decision or the room is paused. Opponents' hidden faces remain private except for opening evidence, public triggers and terminal winning hands. Nothing exposes the wall order, seed, opponents' tile IDs, unrevealed option choices, guest identifiers or another room.
+
+`self.inspectionGraceAvailable` is additive and is omitted, never `false` or `null`, when unavailable. It is not a public game field. A grant is reflected by a new snapshot, not inferred from the ack; the extended deadline is committed and used by ordinary expiry and recovery.
 
 Seat IDs are absolute (`0`–`3`). Turn order is `(seat + 1) % 4`, displayed counterclockwise: from the viewer's seat at the bottom, offsets `0`, `1`, `2`, `3` are near, right, far, left. Only the discarder’s immediate successor may call Cha (`chi`), so the meld’s `fromSeat` is the claimant’s left neighbor. Seat references on the wire remain absolute.
 
