@@ -14,6 +14,7 @@ interface Playback {
   fingerprint: number;
   simultaneous: number;
   running: boolean;
+  peakRms: number;
 }
 interface AudioProbe {
   decoded: string[];
@@ -32,7 +33,12 @@ async function observeCalls(page: Page) {
     const mp3 = new RegExp(pattern);
     const inputs = new WeakMap<ArrayBuffer, string>(), buffers = new WeakMap<AudioBuffer, string>();
     const decoded: string[] = [], playback: Playback[] = [];
-    const active = new Set<AudioBufferSourceNode>(), analysers: AnalyserNode[] = [];
+    type Output = { analyser: AnalyserNode; samples: Float32Array<ArrayBuffer> };
+    const active = new Set<AudioBufferSourceNode>();
+    const outputs = new Map<AudioNode, Output>();
+    const voiceConnections = new WeakMap<AudioBufferSourceNode, AudioNode>();
+    const measuring = new Map<AudioBufferSourceNode, () => void>();
+    const windowFrames = 2048;
     const auditions: number[] = [], deviceCalls: string[] = [];
     let duration = 0, cueStrikes = 0, pendingLocal = 0;
     let held: Promise<void> | undefined, release: (() => void) | undefined;
@@ -84,38 +90,67 @@ async function observeCalls(page: Page) {
     };
     const connect = AudioNode.prototype.connect;
     AudioNode.prototype.connect = function (this: AudioNode, destination: AudioNode | AudioParam, ...args: number[]) {
+      if (this instanceof AudioBufferSourceNode && destination instanceof AudioNode) voiceConnections.set(this, destination);
       if (destination instanceof AudioDestinationNode) {
         const analyser = this.context.createAnalyser();
-        analysers.push(analyser);
+        // Keep enough output history to recover a short call even if the test reads after it ends.
+        analyser.fftSize = 32768;
+        outputs.set(this, { analyser, samples: new Float32Array(analyser.fftSize) });
         Reflect.apply(connect, this, [analyser, ...args]);
         Reflect.apply(connect, analyser, [destination]);
         return destination;
       }
       return Reflect.apply(connect, this, [destination, ...args]);
     } as typeof AudioNode.prototype.connect;
+    function measure({ analyser, samples }: Output, event: Playback, startAt: number, endAt: number) {
+      const { currentTime, sampleRate } = analyser.context;
+      analyser.getFloatTimeDomainData(samples);
+      const from = Math.max(0, samples.length + Math.ceil((startAt - currentTime) * sampleRate));
+      const to = Math.min(samples.length, samples.length + Math.floor((endAt - currentTime) * sampleRate));
+      let sum = 0, peak = 0;
+      for (let i = from; i < to; i++) {
+        sum += samples[i] ** 2;
+        if (i - from >= windowFrames) sum -= samples[i - windowFrames] ** 2;
+        if (i - from + 1 >= windowFrames) peak = Math.max(peak, sum);
+      }
+      event.peakRms = Math.max(event.peakRms, Math.sqrt(peak / windowFrames));
+    }
+    function finish(source: AudioBufferSourceNode) {
+      measuring.get(source)?.();
+      measuring.delete(source);
+      active.delete(source);
+    }
     const { start, stop } = AudioBufferSourceNode.prototype;
     AudioBufferSourceNode.prototype.start = function (...args: Parameters<typeof start>) {
+      const startAt = Math.max(this.context.currentTime, args[0] ?? 0);
       start.apply(this, args);
-      const name = this.buffer && buffers.get(this.buffer);
-      if (name) {
+      const buffer = this.buffer;
+      const name = buffer && buffers.get(buffer);
+      if (buffer && name) {
         active.add(this);
-        this.addEventListener("ended", () => active.delete(this), { once: true });
-        duration = this.buffer!.duration;
-        const pcm = this.buffer!.getChannelData(0);
+        this.addEventListener("ended", () => finish(this), { once: true });
+        duration = buffer.duration;
+        const pcm = buffer.getChannelData(0);
         let fingerprint = pcm.length;
         for (let i = 0; i < pcm.length; i += 117) fingerprint = Math.imul(fingerprint, 31) + Math.round(pcm[i] * 16384) | 0;
-        playback.push({ name, fingerprint, simultaneous: active.size, running: this.context.state === "running" });
-      } else if (this.buffer && this.buffer.duration < .1) cueStrikes++;
+        const event = { name, fingerprint, simultaneous: active.size, running: this.context.state === "running", peakRms: 0 };
+        playback.push(event);
+        const output = outputs.get(voiceConnections.get(this) ?? this);
+        if (output) {
+          const endAt = startAt + Math.min(duration - (args[1] ?? 0), args[2] ?? duration) / this.playbackRate.value;
+          measuring.set(this, () => measure(output, event, startAt, endAt));
+        }
+      } else if (buffer && buffer.duration < .1) cueStrikes++;
     };
     AudioBufferSourceNode.prototype.stop = function (...args: Parameters<typeof stop>) {
       stop.apply(this, args);
-      active.delete(this);
+      finish(this);
     };
     Object.assign(window, { mahjongAudio: () => {
-      const rms = Math.max(0, ...analysers.map(analyser => {
-        const values = new Float32Array(analyser.fftSize);
-        analyser.getFloatTimeDomainData(values);
-        return Math.sqrt(values.reduce((sum, value) => sum + value * value, 0) / values.length);
+      for (const sample of measuring.values()) sample();
+      const rms = Math.max(0, ...Array.from(outputs.values(), ({ analyser, samples }) => {
+        analyser.getFloatTimeDomainData(samples);
+        return Math.sqrt(samples.subarray(-windowFrames).reduce((sum, value) => sum + value * value, 0) / windowFrames);
       }));
       return { decoded, pendingLocal, playback, active: active.size, rms, duration, cueStrikes, auditions, deviceCalls };
     } });
@@ -217,6 +252,9 @@ const voice = (page: Page) => dialog(page).getByRole("combobox", { name: "Spoken
 const changshaOption = (page: Page) => voice(page).locator('option[value="changsha"]');
 const savePack = (page: Page) => button(page, "Save recordings on this device");
 const played = async (read: () => Promise<AudioProbe>) => (await read()).playback.map(event => event.name);
+const expectAudibleCall = (read: () => Promise<AudioProbe>, name: string) =>
+  expect.poll(async () => (await read()).playback.find(event => event.name === name)?.peakRms ?? 0,
+    { message: `${name} output RMS during playback` }).toBeGreaterThan(.009);
 
 function wave(marker: number, seconds = .5, amplitude = .28) {
   const rate = 24000, samples = Math.floor(seconds * rate);
@@ -340,7 +378,7 @@ test("committed calls play the selected Mandarin PCM exactly once, independently
 
   await wire.commit(state => meld(state, 1, "chi"));
   await expect.poll(() => played(read)).toEqual(["chi-lower"]);
-  await expect.poll(async () => (await read()).rms).toBeGreaterThan(.009);
+  await expectAudibleCall(read, "chi-lower");
   await expect(page.locator('[data-seat="1"] .seat-feedback')).toHaveText("Cha");
   await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "true");
   await expect(page.locator(".table-effects > *")).toHaveCount(0);
@@ -394,7 +432,7 @@ test("committed calls play the selected Mandarin PCM exactly once, independently
 
   await wire.commit(state => meld(state, 1, "chi"));
   await expect.poll(() => played(read)).toEqual(["chi-higher"]);
-  await expect.poll(async () => (await read()).rms).toBeGreaterThan(.009);
+  await expectAudibleCall(read, "chi-higher");
   await wire.commit(state => meld(state, 2, "peng"));
   await expect.poll(() => played(read)).toEqual(["chi-higher", "peng-higher"]);
   await wire.commit(hu);
@@ -549,7 +587,7 @@ test("Changsha PCM follows fresh commits only and falls back to table cues while
 
   await wire.commit(state => meld(state, 2, "chi"));
   await expect.poll(() => played(read)).toEqual(["local-chi"]);
-  await expect.poll(async () => (await read()).rms).toBeGreaterThan(.009);
+  await expectAudibleCall(read, "local-chi");
   await wire.commit(state => meld(state, 3, "peng"));
   await expect.poll(() => played(read)).toEqual(["local-chi", "local-peng"]);
   await wire.commit(hu);
