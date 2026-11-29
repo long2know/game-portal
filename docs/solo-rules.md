@@ -115,22 +115,36 @@ and never changes the practice deal.
   for three-state and keyboard conventions. No outside puzzles, artwork,
   fonts or code ship with Ink Grids.
 
-## Minesweeper (browser-local engine)
+## Minesweeper (`minesweeper/`)
 
-- Beginner is 9×9 with 10 mines, Intermediate 16×16 with 40, and Expert 30×16
-  with 99. The first square and its neighbors are safe, including when that
-  opening touches an edge. Revealing a zero opens its neighbors and continues
-  through other zeros, skipping flags. A numbered square opens its covered
-  neighbors when its flag count matches its clue. Incorrect flags can lose the
-  game without opening any of those neighbors. Flags are optional; opening
-  every safe square wins.
-- Hints use only revealed clues and deductions from them, not the concealed
-  layout or an assumption that player flags are correct. A hint names the
-  supporting clues and can identify a flagged square as safe. No Guess uses the
-  same rules to prove a complete solve from the first flood; if the search
-  exhausts 128 candidates (192 on Expert), it returns no board rather than an
-  unproved deal. Generation can run in a same-origin worker.
-- The engine restores a parsed position only if the stored layout, marks, and
-  outcome are consistent, including the complete first flood. For No Guess it
-  proves the saved layout itself, never a new deal. The engine has no network
-  or storage access.
+- Play **Beginner** (9×9, 10 mines), **Intermediate** (16×16, 40 mines), or
+  **Expert** (30×16, 99 mines). The first reveal and its neighbors are safe,
+  even on an edge. Revealing a zero opens neighboring squares, continuing
+  through other zeros and skipping flags. Reveal every safe tile to win.
+  Flagging is optional; the mines-left counter subtracts placed flags.
+- Tap with **Reveal** or **Flag** selected. Tap an open number to chord if
+  its adjacent flag count matches; an incorrect flag can make the chord hit
+  a mine without opening any other neighbors. A loss shows the exploded
+  mine and marks incorrect flags with an ×. With the grid focused, arrows
+  move and Home/End reach row edges (Ctrl+Home/End for the whole field).
+  Enter/Space reveals or chords, **#** chords, and **F** or right-click
+  toggles a flag. **Enlarge grid** makes 52 px targets; pan inside the rim.
+  Starting over or changing difficulty or mode asks before replacing an
+  unfinished field.
+- **Hint** uses only revealed clues and deductions from them. It outlines
+  the supporting clues and recommends a reveal, flag, or removal of a safe
+  tile’s flag without making a move. Receiving a suggestion disqualifies
+  that field from best times. **Classic** can require guessing. **No Guess**
+  uses the same deductions to prove a complete solve from the opening flood
+  in a same-origin worker. Cancel the search or retry with a fresh seed if it
+  exhausts 128 candidates (192 on Expert); no unproved field is opened.
+- Active time starts when the first reveal opens; it pauses while the tab
+  is hidden or the restart confirmation is open. The field, exact mine
+  layout, marks, elapsed time, assistance, and settings are versioned under
+  `${mount}court-minesweeper-v1`. Restore validates the layout, opening
+  flood, marks, and outcome; No Guess rechecks that exact layout without
+  making a new deal. The fastest unassisted times for all six combinations
+  are stored separately under `${mount}court-minesweeper-records-v1`. The
+  trailing-slash mount scopes both keys. There is no account, sync, or server
+  backup. With storage blocked, play still works in memory; an unreadable
+  field does not discard valid best times.

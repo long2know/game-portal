@@ -2,7 +2,7 @@ export const boardIds = ["chess", "go", "reversi", "checkers", "chinese-checkers
 export const expansionIds = ["holdem", "solitaire", "sudoku", "word-tiles", "farkle", "backgammon", "big-two", "koi-koi", "jade-harbors", "windward-ledger"] as const;
 export type BoardId = typeof boardIds[number];
 export type ExpansionId = typeof expansionIds[number];
-export type GameId = BoardId | ExpansionId | "mahjong" | "lantern-run" | "mahjong-solitaire" | "nonograms";
+export type GameId = BoardId | ExpansionId | "mahjong" | "lantern-run" | "mahjong-solitaire" | "nonograms" | "minesweeper";
 
 const jadeLettersName = "Jade Letters";
 
@@ -111,6 +111,11 @@ export const catalog: Record<GameId, { name: string; seats: string; description:
     name: "Windward Ledger", seats: "Solo · Voyage campaign",
     description: "Chart a coast, work its ports, and bring three kinds of cargo home.",
     invitation: "Play Windward Ledger",
+  },
+  minesweeper: {
+    name: "Minesweeper", seats: "Solo · Logic",
+    description: "Clear every safe tile. Play Classic or No Guess.",
+    invitation: "Play Minesweeper",
   },
 };
 

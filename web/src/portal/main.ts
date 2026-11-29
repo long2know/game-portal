@@ -13,7 +13,14 @@ import { onlineLobby } from "./social-entry";
 const app = document.querySelector<HTMLElement>("#app")!;
 const mount = app.dataset.base ?? "/";
 const route = location.pathname.startsWith(mount) ? location.pathname.slice(mount.length).replace(/\/$/, "") : "";
-const localPuzzle = route === "mahjong-solitaire" || route === "daily-court" || route === "nonograms";
+const localGames = {
+  "mahjong-solitaire": () => import("./games/mahjong-solitaire"),
+  nonograms: () => import("./games/nonograms"),
+  minesweeper: () => import("./games/minesweeper"),
+};
+const localId = route as keyof typeof localGames;
+const localGame = Object.hasOwn(localGames, localId) ? localGames[localId] : undefined;
+const localPuzzle = !!localGame || route === "daily-court";
 const api = portalApi(mount);
 let guest: Guest | undefined;
 let opening: Promise<Guest> | undefined;
@@ -106,9 +113,8 @@ const expansions = {
 };
 if (route === "daily-court") {
   void openGame("Daily Court", async () => (await import("./daily-court")).mountDailyCourt(main, mount));
-} else if (route === "mahjong-solitaire" || route === "nonograms") {
-  const load = route === "nonograms" ? () => import("./games/nonograms") : () => import("./games/mahjong-solitaire");
-  void openGame(catalog[route].name, async () => (await load()).mount({ main, mount }));
+} else if (localGame) {
+  void openGame(catalog[localId].name, async () => (await localGame()).mount({ main, mount }));
 } else {
   const onlineGame = isInviteGame(route);
   const localOnly = !onlineGame && route !== "solitaire" && route !== "sudoku";

@@ -26,6 +26,7 @@
 | Big Two | Original [ink-and-linen table](../web/src/portal/assets/big-two-baize.svg), [timber card rail](../web/src/portal/games/big-two.css) and [painted catalog vignette](../web/src/portal/catalog-marks.svg#big-two). The route reuses the portal's native card marks and attributed Bellot court faces above; the preview does not load the game or card artwork. |
 | Koi-Koi | Original [48-face flower deck](../web/src/portal/games/koi-deck.svg), [month and category indices](../web/src/portal/games/koi-deck.ts), [woven felt](../web/src/portal/games/koi-felt.svg), and [linen stock and copper rail](../web/src/portal/games/koi-koi.css). The setup shows cards from the playable deck; only the compact [table vignette](../web/src/portal/catalog-marks.svg#koi-koi) ships in the cold catalog sheet. |
 | Ink Grids | The original [paper-and-ink clue-grid vignette](../web/src/portal/catalog-marks.svg#nonograms) uses the existing catalog sheet. The puzzle is a separate, lazy browser-local route. |
+| Minesweeper | An original [ceramic mosaic vignette](../web/src/portal/catalog-marks.svg#minesweeper) in the shared catalog sheet. The [matte clay rim](../web/src/portal/games/minesweeper-garden.svg) and playable tile styles load only at the Minesweeper route; no external art, fonts or sound. |
 | Jade Harbors | Original [ink-and-gouache canal chart, supply seals, and seat flags](../web/src/portal/games/jade-harbors.ts) and [painted paper and timber swatches](../web/src/portal/games/jade-harbors.css). The route draws the board from the server’s site and terrain geometry. Only the small [canal vignette](../web/src/portal/catalog-marks.svg#jade-harbors) is in the existing cold catalog sheet; no third-party art, fonts or game audio ship with the table. |
 | Windward Ledger | Original [cutter and chart symbols, sail and delivery synthesis](../web/src/portal/games/windward-ledger.ts) and [woven chart surfaces](../web/src/portal/games/windward-ledger.css), with one [FreeCol sea still and optional score excerpt](#windward-ledger-media). Only the original [cutter vignette](../web/src/portal/catalog-marks.svg#windward-ledger) is in the cold catalog sheet. No cue recordings or commercial inputs are used. |
 
@@ -135,6 +136,13 @@ The budgets below include the served HTML at each mount. Board-lattice,
 square and move-mark styles load with the board renderer (including Daily
 Xiangqi), not on the lobby. The catalog marks use the existing sheet;
 the game modules and playable art are not requested there.
+
+| Minesweeper catalog build, including served HTML | Gzip bytes | Limit |
+|---|---:|---:|
+| `/portal/` | 24,536 | 24,576 |
+| `/game-portal/` | 24,540 | 24,576 |
+| `/portal/mahjong/` | 27,638 | 32,768 |
+| `/game-portal/mahjong/` | 27,642 | 32,768 |
 
 | Changsha Mahjong home artwork build, including served HTML | Gzip bytes | Limit |
 |---|---:|---:|

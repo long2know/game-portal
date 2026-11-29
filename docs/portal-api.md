@@ -7,7 +7,7 @@ Set `GamePortal__Enabled=true` to enable the game APIs and portal shell (the nat
 `/portal/chinese-checkers/`, `/portal/holdem/`, `/portal/solitaire/`, `/portal/sudoku/`,
 `/portal/word-tiles/`, `/portal/farkle/`, `/portal/backgammon/`, `/portal/lantern-run/`,
 `/portal/xiangqi/`, `/portal/gomoku/`, `/portal/mahjong-solitaire/`, `/portal/big-two/`,
-`/portal/koi-koi/`, `/portal/nonograms/`, `/portal/jade-harbors/`, `/portal/windward-ledger/`,
+`/portal/koi-koi/`, `/portal/nonograms/`, `/portal/jade-harbors/`, `/portal/windward-ledger/`, `/portal/minesweeper/`,
 and the Daily Court feature at `/portal/daily-court/`. `/portal/mahjong/` and
 its nested SPA routes serve the existing Changsha Mahjong client. The bare routes return
 a 308 with the query intact. Browsers retain the original fragment because the redirect
@@ -21,6 +21,9 @@ or `/game-portal/`. If local storage is unavailable the best lasts until the pag
 or reloaded.
 
 Ink Grids (`nonograms/`) also runs in the browser, with no game API, rooms, or invites.
+Minesweeper (`minesweeper/`) loads only same-origin static assets, including a
+module worker on the first No Guess reveal. It does not initialize guest, social,
+or music controls and has no API, private URLs, server saves, or leaderboard.
 
 Use a dedicated data volume for the portal (`GamePortal__DataDirectory`, `/data` in the
 image). Its EF migrations preserve existing board, guest/profile and Mahjong data and add
@@ -68,8 +71,8 @@ game's resume endpoint. Expired and explicitly ended board tables are skipped;
 naturally finished board tables remain when resumable. Seated games only include
 unexpired waiting and playing tables. A shared seat, including a disconnected
 Mahjong reservation, can be listed without offering a fresh start. Mahjong waiting
-rooms never offer a fresh start. Browser-local Mahjong Solitaire, Lantern Run, and Ink Grids
-have no server saves.
+rooms never offer a fresh start. Browser-local Mahjong Solitaire, Lantern Run, Ink Grids,
+and Minesweeper have no server saves. Minesweeper is not listed on Continue playing.
 
 The lobby's **Continue playing** shelf opens the listed seat, not whichever table
 happens to be newest at navigation time. No table ID or invite credential is added
