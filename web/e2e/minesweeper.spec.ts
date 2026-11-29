@@ -512,8 +512,10 @@ test("Expert Fit on touch pans to the last tile without losing the field on resi
   await expect(firstCell).toHaveAttribute("data-state", "open");
   const originalState = (await saved(page, mount)).state;
 
-  for (const viewport of [portrait, landscape]) {
+  // Fractional layout offsets vary with the platform's font metrics.
+  for (const [viewport, padding] of [[portrait, 0], [portrait, 0.5], [landscape, 0]] as const) {
     await page.setViewportSize(viewport);
+    await page.locator(".sweep-mast").evaluate((mast, padding) => { mast.style.paddingBlockEnd = `${padding}px`; }, padding);
     await expect(page.locator(".sweep-pan")).toBeVisible();
     const view = await expertGeometry(page);
     expect(view.tileSize).toBeGreaterThanOrEqual(28);
@@ -525,6 +527,10 @@ test("Expert Fit on touch pans to the last tile without losing the field on resi
     await page.keyboard.press("Control+End");
     await expect(lastCell).toBeFocused();
     await expect(lastCell).toBeInViewport({ ratio: 0.99 });
+    if (padding) {
+      const inset = await lastCell.evaluate(cell => document.documentElement.clientHeight - cell.getBoundingClientRect().bottom);
+      expect(inset, "keyboard scrolling leaves room at the document edge").toBeGreaterThanOrEqual(2);
+    }
     const panned = await expertGeometry(page);
     expect(panned.lastInside).toBe(true);
     expect(panned.pan[0]).toBeGreaterThan(0);

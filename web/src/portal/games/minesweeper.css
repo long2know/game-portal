@@ -201,6 +201,7 @@
   place-items: center;
   inline-size: var(--sweep-tile);
   block-size: var(--sweep-tile);
+  scroll-margin-block: 4px;
   padding: 0;
   background: #9cb49a;
   color: var(--sweep-ink);
