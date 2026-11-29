@@ -140,6 +140,8 @@ docker exec "$container" bash -ec '
   test "$Portal__StockfishPath" = /usr/games/stockfish
   test -s /app/licenses/Gera.Chess-MIT.txt
   test -s /app/licenses/Ardalis.SmartEnum-MIT.txt
+  test -s /app/licenses/MailKit-MIT.txt
+  test -s /app/licenses/MimeKit-MIT.txt
   test -s /usr/share/doc/stockfish/copyright
   test -s /usr/share/common-licenses/GPL-3
   test -s /usr/share/common-licenses/CC0-1.0

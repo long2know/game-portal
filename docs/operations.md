@@ -109,6 +109,60 @@ curl -fsS http://127.0.0.1:8912/portal/api/version
 
 If the directory already exists, stop and inspect it before launching; reuse only data intentionally created by this same Jade Court deployment. A containerized proxy on a private Docker network can instead use upstream `http://game-portal:8080`; remove the host port mapping if the proxy is the only client. Do not publish the raw HTTP port on `0.0.0.0`.
 
+## Optional SMTP operator test
+
+SMTP is off by default and only applies when `Portal__Enabled=true`. It does not add
+login, accounts, a mail UI, or a public endpoint. Startup validates enabled settings
+but does not contact the relay. Normal portal requests do not send mail.
+
+| Compose setting | .NET environment setting | Compose default / purpose |
+|---|---|---|
+| `GAME_PORTAL_SMTP_ENABLED` | `Portal__Smtp__Enabled` | `false`; set `true` after configuring the mailbox. |
+| `GAME_PORTAL_SMTP_HOST` | `Portal__Smtp__Host` | `mail.gmx.com`; hostname or bare IP, not a URL or `host:port`. |
+| `GAME_PORTAL_SMTP_PORT` | `Portal__Smtp__Port` | `587`; a port from 1 to 65535. |
+| `GAME_PORTAL_SMTP_SECURITY` | `Portal__Smtp__Security` | `starttls`; use `tls` for TLS on connect. Both modes require a valid server certificate for the configured host. |
+| `GAME_PORTAL_SMTP_USERNAME` | `Portal__Smtp__Username` | No default; enter the provider's SMTP username. |
+| `GAME_PORTAL_SMTP_PASSWORD` | `Portal__Smtp__Password` | No default; enter the app password. |
+| `GAME_PORTAL_SMTP_FROM` | `Portal__Smtp__From` | No default; enter one bare sender address, without a display name. |
+
+TLS uses platform trust and requires certificate and revocation validation.
+Copy only the SMTP entries from [`.env.example`](../.env.example) into your private
+`.env`; keep existing settings such as `DOCKER_DATA`. For GMX, follow its
+[mail client settings](https://support.gmx.com/pop-imap/imap/server.html) and
+[app password instructions](https://support.gmx.com/security/2fa/application-specific-passwords.html)
+for external access and an app-specific password. Use the complete address GMX
+actually issued for both username and From. Use `mail.gmx.com` on port `587`
+with `starttls` or port `465` with `tls`. The test does not retrieve email.
+
+Keep the `.env` file private (mode `0600` on Linux) and single-quote the literal
+password so Compose will not expand characters such as `$`. Do not source the
+file, commit it, or print/share `docker compose config` output. Administrators
+with Docker access can see container environment variables.
+
+Recreate only your Jade Court container with an updated build and the chosen
+Compose file. For a local source build:
+
+```bash
+docker compose --env-file .env -f compose.yaml up -d --build --force-recreate --no-deps --wait game-portal
+docker compose --env-file .env -f compose.yaml exec game-portal dotnet /app/Mahjong.Server.dll --smtp-test
+```
+
+For production Compose, first set `GAME_PORTAL_PRODUCTION_IMAGE` to a verified
+SMTP-capable image (see [Update and roll back](#update-and-roll-back)):
+
+```bash
+docker compose --env-file .env -f compose.production.yaml up -d --force-recreate --no-deps --wait game-portal
+docker compose --env-file .env -f compose.production.yaml exec game-portal dotnet /app/Mahjong.Server.dll --smtp-test
+```
+
+Enter one bare recipient address at the prompt, not as a command argument.
+The command reads the container's existing environment, sends one plain-text
+test (not a sign-in email) with a 15-second network deadline, and does not
+open an HTTP listener or touch SQLite or the key ring. Success means the
+relay accepted the message, not that it arrived in the inbox. For a native
+publish, use the .NET environment names in the table (all seven settings when
+enabled) and run `dotnet Mahjong.Server.dll --smtp-test`.
+
 ## HTTPS for other devices
 
 Add these locations **inside your existing TLS virtual host**, retaining its certificates, server-name allowlist, and `/mahjong` locations. Set the upstream to the host port chosen above. Add this dedicated upgrade map in Nginx's `http` context:
@@ -212,7 +266,7 @@ CI uses pinned action/tool and base-image versions, locked dependencies, and two
 
 Both gates run the shared portal smoke against their built artifacts and recover the games from an offline backup restored to fresh storage. It checks the canonical Xiangqi, Gomoku, Big Two and Mahjong Solitaire routes, plays Xiangqi and Gomoku with legal bot replies, and verifies a four-seat Big Two bot deal, legal actions, and private hands. It also checks the canonical Jade Harbors route, plays the setup and one server roll with two bots, and verifies private holdings, Continue, and the exact rolled position after offline restore. The saved positions and caller-scoped Continue entries must survive restore. Mahjong Solitaire is browser-local and is not listed by the server saves API. Both jobs must pass before any promotion.
 
-For local use, publish from a clean checkout with the pinned SDK and Node after building the client with `npm --prefix web ci && npm --prefix web run build`:
+For local use, publish from a clean checkout with .NET SDK 10.0.404 (`net10.0`) and Node 26.13.1 after building the client with `npm --prefix web ci && npm --prefix web run build`:
 
 ```bash
 version=0.2.0
@@ -243,4 +297,4 @@ Only a push to `main` in `long2know/game-portal` can publish. Both read-only gat
 
 ### Artifact licenses and provenance
 
-Native publish and the image include the project's [GPL v3 license](../LICENSE), the [runtime notices](../scripts/licenses/THIRD-PARTY.txt), Chess notices and `licenses/SCOWL-2020.12.07.txt` for the embedded Jade Letters lexicon. The image uses the Ubuntu Noble universe amd64 `stockfish=16-1build1` package. APT verifies the signed Ubuntu release metadata for both binary and source, then the build checks their pinned SHA-256 values. The exact corresponding source (including Noble’s package patches) and copyright are in `/usr/share/doc/stockfish/`; see [engine provenance, upstream mirrors and license details](portal-engines.md). The base image retains its runtime licenses. If redistributing, provide corresponding source as required by the GPL.
+Native publish and the image include the project's [GPL v3 license](../LICENSE), the [runtime notices](../scripts/licenses/THIRD-PARTY.txt), Chess, MailKit and MimeKit notices, and `licenses/SCOWL-2020.12.07.txt` for the embedded Jade Letters lexicon. The image uses the Ubuntu Noble universe amd64 `stockfish=16-1build1` package. APT verifies the signed Ubuntu release metadata for both binary and source, then the build checks their pinned SHA-256 values. The exact corresponding source (including Noble’s package patches) and copyright are in `/usr/share/doc/stockfish/`; see [engine provenance, upstream mirrors and license details](portal-engines.md). The base image retains its runtime licenses. If redistributing, provide corresponding source as required by the GPL.

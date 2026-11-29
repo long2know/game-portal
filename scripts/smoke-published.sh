@@ -13,7 +13,7 @@ if [[ ! -s "$publish/Mahjong.Server.dll" || ! -s "$publish/index.html" ]]; then
   echo "Missing published server or index.html in $publish" >&2
   exit 1
 fi
-for notice in LICENSE licenses/{THIRD-PARTY,Microsoft.NET-MIT,Apache-2.0,SQLitePCLRaw-NOTICE,Microsoft.Extensions.DependencyModel-NOTICES,Gera.Chess-MIT,Ardalis.SmartEnum-MIT}.txt; do
+for notice in LICENSE licenses/{THIRD-PARTY,Microsoft.NET-MIT,Apache-2.0,SQLitePCLRaw-NOTICE,Microsoft.Extensions.DependencyModel-NOTICES,Gera.Chess-MIT,Ardalis.SmartEnum-MIT,MailKit-MIT,MimeKit-MIT}.txt; do
   if [[ ! -s "$publish/$notice" ]]; then
     echo "Missing published license or notice: $publish/$notice" >&2
     exit 1

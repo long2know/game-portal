@@ -14,6 +14,12 @@ See Apache-2.0.txt and SQLitePCLRaw-NOTICE.txt, including the SQLite notice.
 Gera.Chess 1.2.0 and Ardalis.SmartEnum 2.0.1: MIT.
 See Gera.Chess-MIT.txt and Ardalis.SmartEnum-MIT.txt.
 
+MailKit 5.0.0 and MimeKit.Core 5.0.0: MIT.
+Copyright 2013-2026 and 2012-2026 respectively, .NET Foundation and Contributors.
+See MailKit-MIT.txt and MimeKit-MIT.txt and the upstream tagged sources:
+https://github.com/jstedfast/MailKit/tree/5.0.0
+https://github.com/jstedfast/MimeKit/tree/5.0.0
+
 The Chess board uses Colin M. L. Burnett’s cburnett chess pieces, originally
 GPLv2+ and distributed here under GPLv3. See cburnett-NOTICE.txt for source,
 provenance and adaptation details, and the distribution’s root LICENSE.

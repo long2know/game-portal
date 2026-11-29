@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using System.Threading.RateLimiting;
 using Mahjong.Server;
 using Mahjong.Server.Board;
+using Mahjong.Server.Mail;
 using Mahjong.Server.Seated;
 using Mahjong.Server.Social;
 using Mahjong.Server.Solo;
@@ -11,13 +12,26 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
+if (SmtpTestCommand.IsRequested(args))
+    return await SmtpTestCommand.RunAsync(args);
+
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
     Args = args,
     WebRootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot")
 });
 var options = ServerOptions.Read(builder.Configuration, builder.Environment);
-var portalEnabled = builder.Configuration.GetValue<bool>("Portal:Enabled");
+var portalEnabled = options.PortalEnabled;
+try
+{
+    if (SmtpSender.Read(builder.Configuration, portalEnabled) is { } smtp)
+        builder.Services.AddSingleton(smtp);
+}
+catch (SmtpConfigurationException ex)
+{
+    Console.Error.WriteLine(ex.Message);
+    return 1;
+}
 using var data = new DataDirectory(options);
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton<TimeProvider>(options.TestClockOffset == TimeSpan.Zero
@@ -145,6 +159,7 @@ app.Map("/ws/{**path}", () => HttpApi.Error(404, "invalid_request"));
 app.Map("/assets/{**path}", () => Results.NotFound());
 shells.Map(app);
 await app.RunAsync();
+return 0;
 
 static bool IsApi(PathString path) => path.StartsWithSegments("/api")
     || path.StartsWithSegments("/health") || path.StartsWithSegments("/ws");

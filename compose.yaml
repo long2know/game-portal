@@ -12,6 +12,13 @@ services:
     environment:
       BASE_URL: /portal
       Portal__Enabled: "true"
+      Portal__Smtp__Enabled: "${GAME_PORTAL_SMTP_ENABLED:-false}"
+      Portal__Smtp__Host: "${GAME_PORTAL_SMTP_HOST:-mail.gmx.com}"
+      Portal__Smtp__Port: "${GAME_PORTAL_SMTP_PORT:-587}"
+      Portal__Smtp__Security: "${GAME_PORTAL_SMTP_SECURITY:-starttls}"
+      Portal__Smtp__Username: "${GAME_PORTAL_SMTP_USERNAME:-}"
+      Portal__Smtp__Password: "${GAME_PORTAL_SMTP_PASSWORD:-}"
+      Portal__Smtp__From: "${GAME_PORTAL_SMTP_FROM:-}"
       Mahjong__AllowHttpLoopbackOrigin: "true"
     ports:
       - "127.0.0.1:${GAME_PORTAL_HOST_PORT:-8912}:8080"

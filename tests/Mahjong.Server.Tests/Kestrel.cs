@@ -64,7 +64,8 @@ internal sealed class Kestrel : IAsyncDisposable
             if (segments.Length == 3) key = $"{segments[0]}:{segments[1]}";
             if (key is "BASE_URL" or "GAMEPORTAL:DATADIRECTORY" or "GAMEPORTAL:BEHINDHTTPSPROXY"
                 or "MAHJONG:DATADIRECTORY" or "MAHJONG:BEHINDHTTPSPROXY" or "MAHJONG:PUBLICORIGIN"
-                or "MAHJONG:TRUSTEDPROXIES" or "FORWARDEDHEADERS_ENABLED" or "PORTAL:ENABLED" or "PORTAL:STOCKFISHPATH")
+                or "MAHJONG:TRUSTEDPROXIES" or "FORWARDEDHEADERS_ENABLED" or "PORTAL:ENABLED" or "PORTAL:STOCKFISHPATH"
+                or "PORTAL:SMTP")
                 start.Environment.Remove(name);
         }
         start.Environment["Mahjong__DataDirectory"] = DataDirectory;
