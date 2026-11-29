@@ -1,7 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Net;
-using System.Net.Security;
 using System.Net.Sockets;
 using MailKit;
 using MailKit.Net.Smtp;
@@ -79,10 +78,7 @@ internal sealed class SmtpSender
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(SendTimeout);
         var token = timeout.Token;
-        using var client = new SmtpClient
-        {
-            ServerCertificateValidationCallback = static (_, _, _, errors) => errors == SslPolicyErrors.None
-        };
+        using var client = new SmtpClient();
         var message = new MimeMessage { Subject = subject, Body = new TextPart("plain") { Text = body } };
         message.From.Add(new MailboxAddress("", _from));
         message.To.Add(new MailboxAddress("", recipient));
@@ -99,21 +95,24 @@ internal sealed class SmtpSender
             failure = SmtpSendResult.Rejected;
             await client.SendAsync(message, token);
         }
-        catch (Exception) when (token.IsCancellationRequested)
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or SslHandshakeException
+            or SmtpCommandException or NotSupportedException or AuthenticationException or SaslException
+            or IOException or SocketException or SmtpProtocolException
+            or ServiceNotConnectedException or ServiceNotAuthenticatedException)
         {
-            return cancellationToken.IsCancellationRequested ? SmtpSendResult.Cancelled : SmtpSendResult.TimedOut;
-        }
-        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException) { return SmtpSendResult.TimedOut; }
-        catch (SslHandshakeException) { return SmtpSendResult.TlsFailed; }
-        catch (NotSupportedException) when (failure == SmtpSendResult.ConnectionFailed) { return SmtpSendResult.TlsFailed; }
-        catch (ServiceNotAuthenticatedException) { return SmtpSendResult.AuthenticationFailed; }
-        catch (Exception ex) when (ex is SmtpCommandException or NotSupportedException or AuthenticationException or SaslException)
-        {
-            return failure;
-        }
-        catch (Exception ex) when (ex is IOException or SocketException or SmtpProtocolException or ServiceNotConnectedException)
-        {
-            return SmtpSendResult.ConnectionFailed;
+            // MailKit may wrap handshake cancellation in SslHandshakeException.
+            if (token.IsCancellationRequested || ex is OperationCanceledException or TimeoutException
+                or SslHandshakeException { InnerException: OperationCanceledException or TimeoutException })
+                return cancellationToken.IsCancellationRequested ? SmtpSendResult.Cancelled : SmtpSendResult.TimedOut;
+
+            return ex switch
+            {
+                SslHandshakeException => SmtpSendResult.TlsFailed,
+                NotSupportedException when failure == SmtpSendResult.ConnectionFailed => SmtpSendResult.TlsFailed,
+                ServiceNotAuthenticatedException => SmtpSendResult.AuthenticationFailed,
+                SmtpCommandException or NotSupportedException or AuthenticationException or SaslException => failure,
+                _ => SmtpSendResult.ConnectionFailed
+            };
         }
 
         // MailKit's best-effort QUIT does not change the acceptance of DATA.

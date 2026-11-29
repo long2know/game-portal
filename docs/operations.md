@@ -127,11 +127,13 @@ but does not contact the relay. Normal portal requests do not send mail.
 
 TLS uses platform trust and requires certificate and revocation validation.
 Copy only the SMTP entries from [`.env.example`](../.env.example) into your private
-`.env`; keep existing settings such as `DOCKER_DATA`. For GMX, follow its
-[mail client settings](https://support.gmx.com/pop-imap/imap/server.html) and
-[app password instructions](https://support.gmx.com/security/2fa/application-specific-passwords.html)
-for external access and an app-specific password. Use the complete address GMX
-actually issued for both username and From. Use `mail.gmx.com` on port `587`
+`.env`; keep existing settings such as `DOCKER_DATA`. To
+[enable external mail access in GMX](https://support.gmx.com/pop-imap/imap/outlook.html),
+go to **Email → Settings → POP3 & IMAP**, select **Send and receive emails via external program**,
+and click **Save**. Then follow GMX's
+[app password instructions](https://support.gmx.com/security/2fa/application-specific-passwords.html).
+Use the complete address GMX issued for both username and From. Use
+[`mail.gmx.com`](https://support.gmx.com/pop-imap/imap/server.html) on port `587`
 with `starttls` or port `465` with `tls`. The test does not retrieve email.
 
 Keep the `.env` file private (mode `0600` on Linux) and single-quote the literal

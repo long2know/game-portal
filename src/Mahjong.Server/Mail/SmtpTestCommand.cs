@@ -32,20 +32,19 @@ internal static class SmtpTestCommand
         if (sender is null)
             return Error("SMTP is disabled. Enable Portal:Enabled and Portal:Smtp:Enabled.", 2);
 
-        SmtpSendResult result;
+        Console.Error.WriteLine("Enter one recipient address:");
+        string? recipient;
         try
         {
-            Console.Error.WriteLine("Enter one recipient address:");
-            var recipient = await Console.In.ReadLineAsync();
-            result = await sender.SendAsync(recipient, "Jade Court SMTP test",
-                "This is a Jade Court SMTP test, not a real sign-in email.");
+            recipient = await Console.In.ReadLineAsync();
         }
-        catch (Exception)
+        catch (IOException)
         {
-            // Do not surface exceptions from the mail client or relay.
-            return Error("SMTP test could not be completed.");
+            return Error("Could not read the recipient from standard input.");
         }
 
+        var result = await sender.SendAsync(recipient, "Jade Court SMTP test",
+            "This is a Jade Court SMTP test, not a real sign-in email.");
         switch (result)
         {
             case SmtpSendResult.Accepted:
@@ -65,8 +64,10 @@ internal static class SmtpTestCommand
                 return Error("SMTP test timed out; message acceptance was not confirmed.");
             case SmtpSendResult.Cancelled:
                 return Error("SMTP test was cancelled; message acceptance was not confirmed.");
+            case SmtpSendResult.InvalidMessage:
+                return Error("Could not prepare the SMTP test message.");
             default:
-                return Error("SMTP test could not be completed.");
+                throw new InvalidOperationException("Unexpected SMTP test result.");
         }
     }
 
