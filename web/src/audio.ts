@@ -5,9 +5,9 @@ import type { MahjongMusic } from "./mahjong-music";
 import type { Effect, TileSounds } from "./table-sounds";
 
 const defaultTrack = "inkstone";
-export type Soundtrack = typeof defaultTrack | "apricot" | "still" | "bamboo";
+export type Soundtrack = typeof defaultTrack | "apricot" | "still" | "bamboo" | "spark" | "postcard";
 export function soundtrack(track?: string): Soundtrack {
-  return track === "still" || track === "bamboo" || track === "apricot" ? track : defaultTrack;
+  return track === "still" || track === "bamboo" || track === "apricot" || track === "spark" || track === "postcard" ? track : defaultTrack;
 }
 
 export type CallVoice = "off" | "mixed" | "lower" | "higher" | "changsha";

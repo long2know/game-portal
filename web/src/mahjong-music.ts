@@ -5,6 +5,8 @@ const scores = {
   inkstone: () => import("./inkstone").then(module => module.inkstone),
   apricot: () => import("./apricot").then(module => module.apricot),
   bamboo: () => import("./bamboo").then(module => module.bamboo),
+  spark: () => import("./spark").then(module => module.spark),
+  postcard: () => import("./postcard").then(module => module.postcard),
 } satisfies Record<Exclude<Soundtrack, "still">, () => Promise<(context: BaseAudioContext) => BarPlayer>>;
 
 export class MahjongMusic {

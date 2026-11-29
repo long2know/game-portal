@@ -44,6 +44,7 @@ export function showSettings({ guest, snapshot, available, portal, audio, modal,
   const readout = el("span", "", `Volume · ${volume.value}%`);
   const track = audio.deviceChoices ? select([
     ["inkstone", "Rain on the Inkstone"], ["apricot", "Apricot Steps"], ["still", "Still Water"], ["bamboo", "Bamboo by the Xiang"],
+    ["spark", "Skyline Spark"], ["postcard", "Amber Postcard"],
   ], audio.choices.track) : undefined;
   const recordingKey = audio.callRecordingKey;
   const voice = recordingKey ? select([
