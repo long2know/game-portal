@@ -178,6 +178,7 @@ run_portal_browser_group() {
 run_portal_browsers() {
   local spec group browser
   local board_titles='(the phone catalog opens each board setup|: real phone lattice|: places a real bot move|: follows a real chain)'
+  local mahjong_titles='mounted Jade Court Mahjong'
   local -a specs=("${portal_specs[@]}")
   if [[ ${mount%/} == /game-portal ]]; then
     specs=("$catalog_spec" "$daily_spec" "$nonograms_spec" "$minesweeper_spec" e2e/dice-games.spec.ts e2e/mahjong-audio.spec.ts e2e/lantern-run.spec.ts e2e/social.spec.ts)
@@ -191,8 +192,9 @@ run_portal_browsers() {
       group=${group%.spec.ts}
       if [[ $spec == e2e/portal.spec.ts ]]; then
         # Separate guest-bootstrap quotas while running every test exactly once.
-        run_portal_browser_group "$browser" "$spec" "$group-boards" --grep "$board_titles"
-        run_portal_browser_group "$browser" "$spec" "$group-lifecycle" --grep-invert "$board_titles"
+        run_portal_browser_group "$browser" "$spec" "$group-boards" --grep "$board_titles" --grep-invert "$mahjong_titles"
+        run_portal_browser_group "$browser" "$spec" "$group-mahjong" --grep "$mahjong_titles"
+        run_portal_browser_group "$browser" "$spec" "$group-lifecycle" --grep-invert "$board_titles|$mahjong_titles"
       else
         run_portal_browser_group "$browser" "$spec" "$group"
       fi
