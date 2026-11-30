@@ -6,8 +6,10 @@ using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using Mahjong.Server.Accounts;
 using Mahjong.Server.Mail;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using MimeKit;
 
 namespace Mahjong.Server.Tests;
@@ -329,6 +331,36 @@ public sealed class PortalSmtpTests
         Assert.Equal(1, await socket.GetStream().ReadAsync(new byte[1], cancel.Token));
         await cancel.CancelAsync();
         Assert.Equal(SmtpSendResult.Cancelled, await send.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task DeliveryWorkerSurfacesUnexpectedFaultWhileTheOtherWorkerWaits()
+    {
+        using var unlistened = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        unlistened.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        using var config = Configuration(((IPEndPoint)unlistened.LocalEndPoint!).Port);
+        using var delivery = new AccountDelivery(new FailingDeliveryLogger(), SmtpSender.Read(config, portalEnabled: true));
+        await delivery.StartAsync(CancellationToken.None);
+        Assert.True(delivery.TryReserve());
+        var code = RandomNumberGenerator.GetInt32(1_000_000).ToString("D6", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.True(delivery.Enqueue(Recipient, code));
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => delivery.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("Account code delivery failed (ConnectionFailed).", failure.Message);
+    }
+
+    private sealed class FailingDeliveryLogger : ILogger<AccountDelivery>
+    {
+        private int _logged;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (Interlocked.Increment(ref _logged) == 1)
+                throw new InvalidOperationException(formatter(state, exception));
+        }
     }
 
     internal static (X509Certificate2 Root, X509Certificate2 Leaf) TestCertificates(LoopbackCrl revocations,

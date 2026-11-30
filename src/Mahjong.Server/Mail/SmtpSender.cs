@@ -118,8 +118,13 @@ internal sealed class SmtpSender
             };
         }
 
-        // MailKit's best-effort QUIT does not change the acceptance of DATA.
-        await client.DisconnectAsync(quit: true, token);
+        // Once DATA is accepted, a transport failure during QUIT does not change that result.
+        try { await client.DisconnectAsync(quit: true, token); }
+        catch (Exception ex) when (ex is IOException or SocketException or TimeoutException
+            or SmtpProtocolException or SmtpCommandException
+            || ex is OperationCanceledException && token.IsCancellationRequested)
+        {
+        }
         return SmtpSendResult.Accepted;
     }
 

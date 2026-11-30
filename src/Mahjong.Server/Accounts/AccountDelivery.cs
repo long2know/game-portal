@@ -15,8 +15,17 @@ internal sealed class AccountDelivery(ILogger<AccountDelivery> log, SmtpSender? 
     public bool Enqueue(string email, string code) => _queue.Writer.TryWrite(new Mail(email, code));
     public void Release() => _capacity.Release();
 
-    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
-        smtp is null ? Task.CompletedTask : Task.WhenAll(DeliverAsync(smtp, stoppingToken), DeliverAsync(smtp, stoppingToken));
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        if (smtp is null) return;
+        using var workers = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var first = DeliverAsync(smtp, workers.Token);
+        var second = DeliverAsync(smtp, workers.Token);
+        // A faulted worker must not be hidden behind its sibling waiting on the queue.
+        await Task.WhenAny(first, second);
+        await workers.CancelAsync();
+        await Task.WhenAll(first, second);
+    }
 
     private async Task DeliverAsync(SmtpSender sender, CancellationToken stop)
     {
@@ -29,10 +38,6 @@ internal sealed class AccountDelivery(ILogger<AccountDelivery> log, SmtpSender? 
                     + "If you did not request this code, you can ignore this message.", stop);
                 if (outcome != SmtpSendResult.Accepted && !stop.IsCancellationRequested)
                     log.LogWarning("Account code delivery failed ({Outcome}).", outcome);
-            }
-            catch (Exception)
-            {
-                if (!stop.IsCancellationRequested) log.LogWarning("Account code delivery could not complete.");
             }
             finally { Release(); }
         }
