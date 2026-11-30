@@ -1,5 +1,7 @@
 import { button, el, text } from "./dom";
 
+let nextConfirmation = 0;
+
 export class Confirmation {
   readonly root = el("dialog", "court-confirm");
   private readonly title = el("h2");
@@ -14,8 +16,9 @@ export class Confirmation {
   private opener?: HTMLElement;
 
   constructor() {
-    this.title.id = "court-confirm-title";
-    this.description.id = "court-confirm-description";
+    const id = `court-confirm-${++nextConfirmation}`;
+    this.title.id = `${id}-title`;
+    this.description.id = `${id}-description`;
     this.root.setAttribute("aria-labelledby", this.title.id);
     this.root.setAttribute("aria-describedby", this.description.id);
     this.root.addEventListener("close", () => this.restoreFocus());

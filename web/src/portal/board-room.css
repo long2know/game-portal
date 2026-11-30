@@ -1,3 +1,47 @@
+.mini-field {
+  position: absolute; z-index: -1; inset: 18%; border: 1px solid var(--study-line, #d9c59a52);
+}
+.tableau[data-game="chess"] .mini-field {
+  background: conic-gradient(#ddcba3 25%, #74836b 0 50%, #ddcba3 0 75%, #74836b 0) 0 0 / 50% 50%;
+  border: 0; box-shadow: 1px 3px #1b2c21;
+}
+.tableau[data-game="checkers"] .mini-field {
+  background: conic-gradient(#87634b 25%, #634637 0 50%, #87634b 0 75%, #634637 0) 0 0 / 50% 50%;
+}
+.tableau:is([data-game="go"], [data-game="reversi"], [data-game="sudoku"]) .mini-field {
+  background: linear-gradient(90deg, var(--study-line, #c9d5af70) 1px, transparent 1px) -1px 0 / 25% 25%,
+    linear-gradient(var(--study-line, #c9d5af70) 1px, transparent 1px) 0 -1px / 25% 25%;
+}
+.tableau[data-game="go"] .mini-field { --study-line: #946b48; }
+.tableau:is([data-game="farkle"], [data-game="backgammon"]) .mini-field { border: 0; }
+.mini-pieces {
+  display: flex; align-items: center; justify-content: center; gap: calc(var(--study-scale) * .12);
+}
+.tableau[data-game="go"] .mini-pieces > :nth-child(2) { transform: translateY(-35%); }
+.tableau .mini-pieces .token { width: var(--study-scale); height: auto; aspect-ratio: 1; }
+.tableau .mini-pieces .token[data-piece="peg"] { width: calc(var(--study-scale) * .67); }
+.art-tile {
+  display: grid; place-items: center; inline-size: var(--study-scale); aspect-ratio: .73;
+  border-radius: 10%; color: #39583f; background: #f2e6c9; box-shadow: 0 2px #b59565, 0 4px #233b2d;
+}
+.art-tile svg { width: 72%; }
+.art-tile-back { background: #4c775a; transform: translateY(-17%) rotate(12deg); }
+.art-card, .art-block, .study-die {
+  display: grid; place-items: center; inline-size: var(--study-scale); aspect-ratio: .71;
+  color: #262e26; background: #f2e6c9; border-radius: 10%;
+  box-shadow: 0 1px #9b805e; font: 680 clamp(.63rem, 2vw, 1.12rem)/1 var(--serif);
+}
+.art-card.red { color: #923d35; transform: translateY(-8%) rotate(9deg); }
+.art-block, .study-die { aspect-ratio: 1; }
+.study-die { color: #232b22; }
+.study-die + .study-die { transform: translateY(11%) rotate(12deg); }
+.study-die svg { inline-size: 100%; }
+.mini-backgammon { display: block; inline-size: calc(var(--study-scale) * 3); }
+
+.rated-setup { display: grid; gap: 7px; border-block-start: 1px solid var(--line); padding-block-start: 14px; margin-block-start: 8px; }
+.rating-changes { display: grid; gap: 5px; padding-inline-start: 1.1em; margin: 0; overflow-wrap: anywhere; }
+.match-variant { overflow-wrap: anywhere; }
+
 .match-layout { display: grid; gap: clamp(12px, 2vw, 24px); grid-template-areas: "head" "board" "rail"; }
 .match[data-state="waiting"] .match-layout { grid-template-areas: "head" "rail" "board"; }
 .match-head { grid-area: head; display: grid; gap: 9px; }

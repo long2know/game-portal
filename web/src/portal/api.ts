@@ -1,3 +1,5 @@
+import type { Guest } from "../protocol";
+
 export interface Variant {
   id: string;
   label: string;
@@ -62,6 +64,17 @@ export interface BoardCatalog {
   chessBotLevels?: ChessBotLevel[];
 }
 
+export interface AccountSession {
+  kind: "anonymous" | "guest" | "account" | "expired";
+  signInAvailable: boolean;
+  profile: Guest | null;
+}
+
+export interface ChessRating {
+  elo: number;
+  ratedGames: number;
+}
+
 export interface Table {
   id: string;
   game: string;
@@ -77,6 +90,12 @@ export interface Table {
   endReason?: string | null;
   endedBySeat?: number | null;
   result?: { cause: "resignation"; loserSeat: number; winnerSeat: number } | null;
+  rated?: boolean;
+  ratingResult?: {
+    cause: "checkmate" | "draw" | "resignation";
+    winnerSeat: number | null;
+    changes: { seat: number; before: number; after: number; delta: number }[];
+  } | null;
 }
 
 export const isLive = ({ status }: Pick<Table, "status">) => status === "waiting" || status === "playing";
@@ -103,7 +122,7 @@ export function mountedJson(mount: string) {
   return async function json<T>(path: string, method = "GET", body?: object, abort?: AbortSignal): Promise<T> {
     const timeout = AbortSignal.timeout(8000);
     const response = await fetch(mount + path, {
-      method, cache: "no-store", signal: abort ? AbortSignal.any([timeout, abort]) : timeout,
+      method, mode: "same-origin", cache: "no-store", signal: abort ? AbortSignal.any([timeout, abort]) : timeout,
       ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
     });
     if (!response.ok) {

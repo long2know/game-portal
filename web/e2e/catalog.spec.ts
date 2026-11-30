@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
+import { accountButton, accountDialog, address, demoCode, postBody, recovered, sendCode } from "./account-support";
 import { savedMahjong, savedSeats, savedSolo } from "./continue-support";
 import { exerciseStack } from "./east-court-support";
-import { fitsPhone } from "./portal-support";
+import { fitsPhone, receive, urls } from "./portal-support";
 
 test.beforeEach(({ baseURL }) => {
   test.skip(!baseURL || !/^\/(?:game-)?portal\/$/.test(new URL(baseURL).pathname), "Requires the published portal.");
@@ -26,6 +27,8 @@ test("lobby presents twenty-one real destinations with local, cold catalog art",
   await expect(page).toHaveTitle("Jade Court · Board Games");
   await expect(page.locator("#app")).toHaveAttribute("data-base", mount.pathname);
   await expect(page.getByRole("heading", { name: "Find your next move." })).toBeVisible();
+  await expect(accountButton(page)).toBeVisible();
+  await expect(accountDialog(page)).toHaveCount(0);
   await expect(page.locator(".hero-copy .intro")).toHaveText("Play board games, cards, and puzzles solo, against bots, or with friends.");
   await expect(page.locator(".lobby")).not.toContainText(/quiet|room to breathe|whole crew|Table study 01/i);
   await expect(page.locator(".court-footer")).not.toContainText("A place for a good game.");
@@ -100,6 +103,7 @@ test("lobby presents twenty-one real destinations with local, cold catalog art",
   expect(lobbyAssets.map(asset => asset.pathname.split("/").pop())).toEqual(expect.arrayContaining(coldAssets));
   expect(reads).toEqual(["GET"]);
   expect(assets.has(href("api/guest"))).toBe(false);
+  expect(assets.has(href("api/account/session"))).toBe(false);
   const compressed = await Promise.all([...assets].map(async asset => {
     const response = await request.get(asset);
     expect(response.ok(), asset).toBe(true);
@@ -180,6 +184,7 @@ test("the 320px and 390px landing header fits all controls in one row with room 
     header.getByRole("link", { name: "Jade Court · All games", exact: true }),
     header.getByRole("button", { name: "Music off", exact: true }),
     header.getByRole("button", { name: "Online lobby", exact: true }),
+    accountButton(page),
     header.getByRole("link", { name: "Mahjong table", exact: true }),
   ];
   for (const font of ["default", "wider"]) {
@@ -193,10 +198,11 @@ test("the 320px and 390px landing header fits all controls in one row with room 
     for (const width of [390, 320]) {
       await test.step(`${width}px, ${font} font metrics`, async () => {
         await page.setViewportSize({ width, height: 780 });
-        const [brand, music, online, headerTable] = await Promise.all(controls.map(async control => (await control.boundingBox())!));
+        const [brand, ...buttons] = await Promise.all(controls.map(async control => (await control.boundingBox())!));
+        const headerTable = buttons.at(-1)!;
         expect(headerTable.y).toBeLessThan(brand.y + brand.height);
         let lastRight = 0;
-        for (const box of [brand, music, online, headerTable]) {
+        for (const box of [brand, ...buttons]) {
           expect(box.y).toBeLessThan(brand.y + brand.height);
           expect(box.x).toBeGreaterThanOrEqual(lastRight);
           expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
@@ -208,9 +214,185 @@ test("the 320px and 390px landing header fits all controls in one row with room 
         await page.keyboard.press("Tab");
         await expect(controls[3]).toBeFocused();
         await expect(controls[3]).toHaveCSS("outline-style", "solid");
+        await page.keyboard.press("Tab");
+        await expect(controls[4]).toBeFocused();
       });
     }
   }
+});
+
+test("the real Account read stays anonymous and can clear an expired session for guest play", async ({ page, baseURL, context }) => {
+  const url = urls(baseURL!);
+  const guestRequests: string[] = [];
+  page.on("request", event => { if (event.url() === url("api/guest")) guestRequests.push(event.method()); });
+  await page.goto(url());
+  const sessionRead = receive(page, url("api/account/session"), "GET");
+  await accountButton(page).click();
+  const session = await sessionRead;
+  const result = await session.json();
+  expect(result).toEqual({ kind: "anonymous", profile: null, signInAvailable: expect.any(Boolean) });
+  expect(session.headers()["set-cookie"]).toBeUndefined();
+  expect(guestRequests).toEqual([]);
+  const dialog = accountDialog(page);
+  await expect(dialog.getByText("You can play as a guest without an account.")).toBeVisible();
+  await expect(dialog.getByLabel("Email address")).toHaveCount(result.signInAvailable ? 1 : 0);
+  if (!result.signInAvailable) await expect(dialog.getByText("Email sign-in is unavailable. You can still play as a guest.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(accountButton(page)).toBeFocused();
+
+  const { hostname, pathname } = new URL(url());
+  await context.addCookies([{
+    name: "jade_account", value: "invalid-test-value", domain: hostname, path: pathname.slice(0, -1), httpOnly: true, sameSite: "Lax",
+  }]);
+  const expiredRead = receive(page, url("api/account/session"), "GET");
+  await accountButton(page).click();
+  expect(await (await expiredRead).json()).toEqual({ kind: "expired", profile: null, signInAvailable: result.signInAvailable });
+  await expect(dialog.getByText(/start fresh as a guest; your account’s score and saves stay with it/)).toBeVisible();
+  const signedOut = receive(page, url("api/account/sign-out"), "POST");
+  await dialog.getByRole("button", { name: "Continue as guest" }).click();
+  const response = await signedOut;
+  expect(response.request().postDataJSON()).toEqual({});
+  expect(response.ok()).toBe(true);
+  await expect(dialog.getByText("You can play as a guest without an account.")).toBeVisible();
+  expect(await (await page.request.get(url("api/account/session"))).json()).toEqual(result);
+  expect((await context.cookies(url())).find(cookie => cookie.name === "jade_account")).toBeUndefined();
+  expect(guestRequests).toEqual([]);
+  await page.keyboard.press("Escape");
+  const guestSession = receive(page, url("api/guest"), "POST");
+  await page.getByRole("link", { name: "Set up Chess", exact: true }).click();
+  expect(await (await guestSession).json()).toMatchObject({ displayName: "Guest" });
+  await expect(page.getByRole("button", { name: "Play a bot" })).toBeEnabled();
+});
+
+test("the real rated Chess API requires an account but the UI keeps both casual modes available", async ({ page, baseURL, request }) => {
+  const url = urls(baseURL!);
+  const anonymousRating = await request.get(url("api/board/chess/rating"));
+  expect(anonymousRating.status()).toBe(401);
+  const guestRating = receive(page, url("api/board/chess/rating"), "GET");
+  await page.goto(url("chess/"));
+  const rating = await guestRating;
+  expect(rating.status()).toBe(403);
+  expect(await rating.json()).toEqual({ error: { code: "account_required" } });
+  await expect(page.getByRole("button", { name: "Play a bot" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Invite a friend" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Create rated table" })).toHaveCount(0);
+});
+
+test.describe("Account browser interactions with synthetic mail responses", () => {
+  test("Account handles code errors, recovery, profile edits and sign-out without storing credentials", async ({
+    page, baseURL,
+  }) => {
+    const url = urls(baseURL!);
+    const mount = new URL(url()).pathname;
+    let profile = { ...recovered };
+    let kind = "expired";
+    let sends = 0, checks = 0;
+    let releaseDelivery!: () => void;
+    const delivery = new Promise<void>(resolve => { releaseDelivery = resolve; });
+    const requests: string[] = [], console: string[] = [];
+    page.on("request", event => { requests.push(event.url()); });
+    page.on("console", event => { console.push(event.text()); });
+    await page.route(url("api/account/session"), route => route.fulfill({
+      json: { kind, signInAvailable: kind === "expired", profile: kind === "account" ? profile : null },
+    }));
+    await page.route(url("api/account/code"), async route => {
+      expect(await postBody(route)).toEqual({ email: address });
+      if (++sends === 1) {
+        await delivery;
+        return route.fulfill({ status: 503, json: { error: { code: "delivery_unavailable" } } });
+      }
+      return route.fulfill({ status: 202, json: { expiresAtUtc: new Date(Date.now() - 10_000).toISOString() } });
+    });
+    await page.route(url("api/account/verify"), async route => {
+      expect(await postBody(route)).toEqual({ code: demoCode, remember: ++checks === 2 });
+      if (checks === 1) return route.fulfill({ status: 400, json: { error: { code: "invalid_code" } } });
+      kind = "account";
+      return route.fulfill({ json: { kind, signInAvailable: false, profile } });
+    });
+    await page.route(url("api/account/sign-out"), async route => {
+      expect(await postBody(route)).toEqual({});
+      kind = "anonymous";
+      return route.fulfill({ json: { ok: true } });
+    });
+    const profileWrites: unknown[] = [];
+    await page.route(url("api/profile"), async route => {
+      expect(route.request().method()).toBe("PATCH");
+      const body = route.request().postDataJSON();
+      profileWrites.push(body);
+      profile = { ...profile, ...body };
+      return route.fulfill({ json: profile });
+    });
+    await page.setViewportSize({ width: 320, height: 730 });
+    const landing = url("?from=fixture#games");
+    await page.goto(landing);
+    expect(requests.some(url => url.includes("/api/account/"))).toBe(false);
+    await accountButton(page).focus();
+    await page.keyboard.press("Enter");
+    const dialog = accountDialog(page);
+    await expect(dialog.getByText(/session expired/)).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Continue as guest" })).toBeVisible();
+    await expect(dialog.getByText(/the two profiles aren’t merged/)).toBeVisible();
+    await sendCode(dialog);
+    await expect(dialog.getByRole("status")).toHaveText("Sending the code…");
+    releaseDelivery();
+    await expect(dialog.getByRole("alert")).toHaveText(/Couldn’t send a code/);
+    const code = await sendCode(dialog);
+    await expect(code).toBeFocused();
+    await expect(code).toHaveAttribute("inputmode", "numeric");
+    await expect(dialog.getByRole("status")).toContainText("may have expired");
+    const remember = dialog.getByLabel(/Remember this browser/);
+    await expect(remember).not.toBeChecked();
+    await code.fill("12x");
+    await code.press("Enter");
+    expect(checks).toBe(0);
+    await code.fill(demoCode);
+    await code.press("Enter");
+    await expect(dialog.getByRole("alert")).toHaveText(/incorrect or expired/);
+    await expect(code).toHaveValue("");
+    await page.evaluate(mount => {
+      history.replaceState({ courtTable: { mount, game: "chess", tableId: "stale" }, retained: "route" }, "");
+      sessionStorage.setItem(`${mount}court-accepted-table`, "stale handoff");
+      localStorage.setItem(`${mount}court-music`, "pending-on");
+      localStorage.setItem("/other/court-music", "off");
+    }, mount);
+    await code.fill(demoCode);
+    await remember.check();
+    await dialog.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page).toHaveURL(landing);
+    await expect(dialog.getByText("Signed in as Recovered Crane.")).toBeVisible();
+    expect(await page.evaluate(mount => ({
+      entry: history.state.courtTable, retained: history.state.retained,
+      handoff: sessionStorage.getItem(`${mount}court-accepted-table`),
+      cache: localStorage.getItem(`${mount}court-music`), other: localStorage.getItem("/other/court-music"),
+    }), mount)).toEqual({ entry: null, retained: "route", handoff: null, cache: null, other: "off" });
+
+    await dialog.getByLabel("Display name").fill("Blue Crane");
+    await dialog.getByRole("button", { name: "Save profile" }).click();
+    await expect(dialog.getByText("Signed in as Blue Crane.")).toBeVisible();
+    await dialog.getByText("Play preferences", { exact: true }).click();
+    await expect(dialog.getByLabel("Volume")).toHaveValue("0.4");
+    await dialog.getByLabel("Reduce motion").uncheck();
+    await dialog.getByRole("button", { name: "Save profile" }).click();
+    await expect.poll(() => profileWrites).toEqual([
+      { displayName: "Blue Crane" }, { displayName: "Blue Crane", preferences: { ...recovered.preferences, reducedMotion: false } },
+    ]);
+    await expect(dialog.getByRole("status")).toHaveText("Profile saved.");
+    await expect(dialog.getByText(/Your account’s score and saves stay with it/)).toBeVisible();
+    await dialog.getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(dialog.getByText(/Email sign-in is unavailable/)).toBeVisible();
+    await expect(dialog.getByLabel("Email address")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(accountButton(page)).toBeFocused();
+    await fitsPhone(page);
+    expect(requests.filter(url => url.includes("/api/guest"))).toEqual([]);
+    expect(requests.filter(url => url.includes("/api/account/")).every(url => url.startsWith(new URL("api/account/", landing).href))).toBe(true);
+    const storage = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, history.state]));
+    for (const value of [address, demoCode]) {
+      expect(storage).not.toContain(value);
+      expect(page.url()).not.toContain(value);
+      expect(console.every(line => !line.includes(value))).toBe(true);
+    }
+  });
 });
 
 test("320px catalog keeps previews, copy and both hero actions usable", async ({ page, baseURL }) => {

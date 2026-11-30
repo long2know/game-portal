@@ -1,7 +1,7 @@
 import "./board-room.css";
 import type { Guest } from "../protocol";
 import { isLive } from "./api";
-import type { BotDifficulty, ChessBotLevel, GameDefinition, Move, Table } from "./api";
+import type { BotDifficulty, ChessBotLevel, ChessRating, GameDefinition, Move, Table } from "./api";
 import { side, sideName, tableau } from "./art";
 import { BoardView } from "./board";
 import { catalog } from "./catalog";
@@ -15,6 +15,9 @@ function field(label: string, input: HTMLInputElement | HTMLSelectElement): HTML
 
 const difficulties: Record<BotDifficulty, string> = { easy: "Easy", standard: "Standard", hard: "Hard" };
 const elo = new Intl.NumberFormat("en-US");
+const delta = new Intl.NumberFormat("en-US", { signDisplay: "exceptZero" });
+type RatingState = ChessRating | "checking" | "account" | "unavailable";
+export type TableMode = "bots" | "casual" | "rated";
 
 export class SetupView {
   readonly root = el("div", "setup");
@@ -29,14 +32,23 @@ export class SetupView {
   private readonly bots = button("Play a bot", "button primary");
   private readonly friends = button("Invite a friend", "button secondary");
   private readonly join = button("Join table", "button primary");
+  private readonly rated = button("Create rated table", "button primary");
+  private readonly signIn = button("Sign in for rated Chess", "button secondary");
+  private readonly retryRating = button("Retry rating", "button secondary");
   private readonly retry = button("Try again", "button secondary");
   private readonly progress = el("p", "setup-progress");
-  private readonly nameHint = el("p", "field-hint", "Optional. Remembered in this browser.");
+  private readonly nameHint = el("p", "field-hint", "Optional. This is the name other players see.");
   private readonly difficultyHint = el("p", "field-hint");
-  private readonly chessBot: boolean;
+  private readonly ratingInfo = el("p", "muted");
+  private readonly confirmation = new Confirmation();
+  private readonly chessSetup: boolean;
+  private ratedSupported = false;
+  private rating: RatingState = "checking";
+  private unavailable = true;
   private guestName = "";
 
-  constructor(game: BoardId, invitation: boolean, submit: (bots: boolean) => void, retry: () => void) {
+  constructor(game: BoardId, private readonly invitation: boolean, submit: (mode: TableMode) => void,
+    retry: () => void, openAccount: (opener: HTMLButtonElement) => void, retryRating: () => void) {
     const info = catalog[game];
     this.heading = el("h1", "", info.name);
     this.heading.tabIndex = -1;
@@ -47,34 +59,43 @@ export class SetupView {
     this.nameHint.id = "profile-hint";
     this.name.setAttribute("aria-describedby", this.nameHint.id);
     this.progress.setAttribute("role", "status");
-    this.bots.type = this.friends.type = this.join.type = "submit";
-    this.bots.value = "bots";
+    this.bots.type = this.friends.type = this.join.type = this.rated.type = "submit";
+    this.signIn.addEventListener("click", () => openAccount(this.signIn));
+    this.retryRating.addEventListener("click", retryRating);
     this.retry.addEventListener("click", retry);
     this.retry.hidden = true;
     this.players.addEventListener("change", () => this.setModeLabels());
     const controls = invitation ? [this.join] : [this.bots, this.friends];
-    this.chessBot = game === "chess" && !invitation;
-    if (this.chessBot) {
+    this.chessSetup = game === "chess" && !invitation;
+    if (this.chessSetup) {
       this.difficultyHint.id = "bot-difficulty-hint";
       this.difficulty.setAttribute("aria-describedby", this.difficultyHint.id);
       this.setBotLevels();
     }
+    this.ratingInfo.setAttribute("role", "status");
+    const ratedSetup = el("section", "rated-setup", el("h3", "", "Rated Chess"),
+      el("p", "muted", "Standard Chess for two signed-in players. Unlike bot and casual games, the result can change your Human Elo."),
+      this.ratingInfo, el("div", "setup-actions", this.rated, this.signIn, this.retryRating));
     const form = el("form", "setup-form", el("p", "eyebrow", invitation ? "Private invitation" : "New table"),
       el("h2", "", invitation ? "A friend saved you a seat." : "Set the table."),
       el("p", "muted", invitation ? "Join with the name your friends will see." :
         "Start right away against a bot, or get a private link to share."),
       el("div", "profile-field", field("Display name", this.name), this.nameHint),
       ...(invitation ? [] : [this.options]),
-      ...(this.chessBot ? [field("Bot difficulty", this.difficulty), this.difficultyHint] : []),
-      el("div", "setup-actions", ...controls, this.retry), this.progress);
+      ...(this.chessSetup ? [field("Bot difficulty", this.difficulty), this.difficultyHint] : []),
+      el("div", "setup-actions", ...controls, ...(invitation ? [this.signIn] : []), this.retry),
+      this.progress, ...(this.chessSetup ? [ratedSetup] : []));
     form.addEventListener("submit", event => {
       event.preventDefault();
-      if (!controls.some(control => !control.disabled)) return;
-      submit(!invitation && (!(event.submitter instanceof HTMLButtonElement) || event.submitter.value === "bots"));
+      if (event.submitter === this.rated) {
+        if (!this.rated.disabled && !this.rated.hidden) submit("rated");
+      } else if (controls.some(control => !control.disabled)) {
+        submit(invitation || event.submitter === this.friends ? "casual" : "bots");
+      }
     });
     const study = el("aside", "setup-study", tableau(game), el("div", "study-caption",
       el("span", "eyebrow", "On the board"), el("span", "", info.seats)));
-    this.root.append(el("div", "setup-copy", kicker, this.heading, el("p", "intro", info.description), form), study);
+    this.root.append(el("div", "setup-copy", kicker, this.heading, el("p", "intro", info.description), form), study, this.confirmation.root);
     this.state(false, true, false);
   }
 
@@ -84,7 +105,9 @@ export class SetupView {
     this.variantField.hidden = this.variant.options.length < 2;
     this.playerField.hidden = this.players.options.length < 2;
     this.options.hidden = this.variantField.hidden && this.playerField.hidden;
-    if (this.chessBot) this.setBotLevels(botLevels);
+    if (this.chessSetup) this.setBotLevels(botLevels);
+    this.ratedSupported = !!definition?.variants.some(item => item.id === "standard") && definition.playerCounts.includes(2);
+    this.renderRating();
     this.setModeLabels();
   }
 
@@ -105,12 +128,34 @@ export class SetupView {
     this.guestName = value;
   }
 
+  setRating(rating: RatingState): void {
+    this.rating = rating;
+    this.renderRating();
+  }
+
+  confirmRatedJoin(accept: () => void): void {
+    this.confirmation.show("Join rated table", "This is rated Chess. The result can change your Human Elo.", this.join, accept);
+  }
+
+  private renderRating(): void {
+    const { rating, invitation, ratedSupported, unavailable } = this;
+    this.signIn.hidden = rating !== "account";
+    this.retryRating.hidden = rating !== "unavailable" || !ratedSupported;
+    this.rated.hidden = typeof rating !== "object" || !ratedSupported;
+    this.rated.disabled = this.signIn.disabled = this.retryRating.disabled = unavailable;
+    if (!invitation) text(this.ratingInfo, !ratedSupported ? "" : rating === "checking" ? "Checking rating…" :
+      rating === "account" ? "Sign in to see your Human Elo and create a rated table." :
+      rating === "unavailable" ? "Couldn’t load your Human Elo. Casual and bot tables are still available." :
+      `Human Elo: ${elo.format(rating.elo)} · ${elo.format(rating.ratedGames)} rated ${rating.ratedGames === 1 ? "game" : "games"}`);
+  }
+
   state(ready: boolean, busy: boolean, canRetry: boolean, message = ""): void {
-    const unavailable = !ready || busy;
+    const unavailable = this.unavailable = !ready || busy;
     this.name.disabled = this.variant.disabled = this.players.disabled = this.difficulty.disabled = unavailable;
     this.bots.disabled = this.friends.disabled = this.join.disabled = unavailable;
     this.retry.hidden = !canRetry;
     this.retry.disabled = busy;
+    this.renderRating();
     text(this.progress, message);
   }
 
@@ -139,16 +184,21 @@ export class TableView {
   private readonly variant = el("p", "match-variant");
   private readonly seats = el("ol", "seats");
   private readonly count = el("p", "seat-count");
+  private readonly changes = el("ul", "rating-changes");
+  private readonly ratingOutcome = el("p", "muted");
+  private readonly ratings = el("section", "match-card", el("h2", "", "Human Elo changes"), this.ratingOutcome, this.changes);
   private readonly seatsSummary = el("section", "match-card seats-card", el("h2", "", "At this table"), this.count, this.seats);
   private readonly inviteInput = el("input");
   private readonly copy = button("Copy invite link", "button primary", () => void this.copyInvite());
   private readonly onlineInvite = button("Invite players", "button secondary");
   private readonly copied = el("p", "copy-status");
+  private readonly shareNote = el("p", "muted");
   private readonly share = el("section", "match-card share-card", el("p", "eyebrow", "Private table"),
-    el("h2", "", "Send the invitation"), el("p", "muted", "Anyone with this link can take an open seat."),
+    el("h2", "", "Send the invitation"), this.shareNote,
     field("Invite link", this.inviteInput), el("div", "invite-actions", this.copy, this.onlineInvite), this.copied);
   private readonly art: HTMLElement;
   private seatKey = "";
+  private ratingKey = "";
 
   constructor(private readonly game: BoardId, private readonly href: string, send: (move: Move) => void,
     retry: () => void, newGame: () => void, private readonly end: (table: Table, action: "exit" | "resign") => void,
@@ -168,19 +218,19 @@ export class TableView {
     const head = el("header", "match-head",
       el("div", "match-title", el("p", "eyebrow", "Jade Court table"), this.heading, this.variant),
       el("div", "match-state", this.badge, this.note, el("div", "match-actions", this.exit, this.resign, this.retry)));
-    const rail = el("aside", "match-rail", this.share, this.seatsSummary,
+    const rail = el("aside", "match-rail", this.share, this.seatsSummary, this.ratings,
       el("section", "match-card game-notes", el("h2", "", "Game notes"), this.notes,
         el("div", "board-tools", this.newGame)));
     this.root.append(el("div", "match-layout", head, this.board.root, this.art, rail), this.confirmation.root);
   }
 
   show(table: Table, variant: string, online: boolean, busy: boolean, reset: boolean): void {
-    const { position, seat, hostSeat, status } = table;
+    const { position, seat, hostSeat, status, rated, ratingResult } = table;
     const mine = status === "playing" && position?.turn === seat;
     const seatName = (id: number) => table.seats.find(item => item.seat === id)?.name || `Seat ${id + 1}`;
     this.root.dataset.state = status;
     this.badge.dataset.signal = !online ? "offline" : mine ? "turn" : status;
-    const winners = position?.winners ?? [];
+    const winners = ratingResult ? ratingResult.winnerSeat === null ? [] : [ratingResult.winnerSeat] : position?.winners ?? [];
     const resignation = table.result?.cause === "resignation" ? table.result : null;
     const outcome = resignation ? resignation.winnerSeat === seat ? "You won." : `${seatName(resignation.winnerSeat)} wins.` :
       winners.length === 0 ? "Draw." : winners.length > 1 ? `${winners.map(seatName).join(" and ")} tie.` :
@@ -196,7 +246,7 @@ export class TableView {
       status === "waiting" ? "The game starts when every seat is filled." :
       status === "finished" ? "Game over" : busy ? "Updating the table…" : mine ? "Make your next move." : "Watch the board for the next move.");
     const bot = table.botDifficulty ? ` · ${difficulties[table.botDifficulty]} bot` : "";
-    text(this.variant, `${variant} · ${table.seats.length} players${bot}`);
+    text(this.variant, `${variant} · ${table.seats.length} players${bot}${rated ? " · Rated Chess" : ""}`);
     text(this.count, `${table.seats.filter(item => item.occupied).length} of ${table.seats.length} seats filled`);
     text(this.last, position?.lastMove ? `Last move: ${position.lastMove.label}` : "No moves yet.");
     text(this.detail, position?.detail ?? "");
@@ -208,20 +258,37 @@ export class TableView {
     if (!live && (document.activeElement === this.exit || document.activeElement === this.resign)) this.heading.focus();
     this.newGame.hidden = live;
     this.exit.hidden = !live;
-    this.resign.hidden = status !== "playing" || this.game !== "chess";
+    const ratedLive = rated === true && status === "playing";
+    this.resign.hidden = status !== "playing" || this.game !== "chess" || ratedLive;
     this.exit.disabled = this.resign.disabled = busy || !online;
     const others = table.seats.some(item => item.seat !== seat && item.occupied && !item.bot);
     const departure = !others ? "You’re the only human player. Leaving closes this table, and it can’t be resumed." :
       status === "waiting" ? "Your seat will open. The other players can still invite someone to fill it." :
       "A bot will take your seat. The other players can keep playing the same game.";
     const handoff = others && seat === hostSeat ? " Another player will become the host." : "";
-    this.exit.onclick = () => this.confirmation.show("Leave table", departure + handoff, this.exit, () => this.end(table, "exit"));
+    this.exit.onclick = () => ratedLive
+      ? this.confirmation.show("Resign", "Leaving a live rated game records a loss and can change both players’ Human Elo. Cancel to keep playing.",
+        this.exit, () => this.end(table, "resign"))
+      : this.confirmation.show("Leave table", departure + handoff, this.exit, () => this.end(table, "exit"));
     this.resign.onclick = () => this.confirmation.show("Resign", "Resigning records a loss, even when it’s not your turn.",
       this.resign, () => this.end(table, "resign"));
     this.board.root.hidden = !position;
     this.art.hidden = !!position;
     this.notes.hidden = !position;
     if (position) this.board.update(position, mine, online && !busy, reset);
+
+    this.ratings.hidden = !ratingResult;
+    if (ratingResult) {
+      const { cause, changes } = ratingResult;
+      const end = { checkmate: "Checkmate", draw: "Draw", resignation: "Resignation" }[cause];
+      text(this.ratingOutcome, end);
+      const key = JSON.stringify(changes.map(change => [seatName(change.seat), change]));
+      if (this.ratingKey !== key) {
+        this.ratingKey = key;
+        this.changes.replaceChildren(...changes.map(({ seat, before, after, delta: change }) =>
+          el("li", "", `${seatName(seat)}: ${elo.format(before)} → ${elo.format(after)} (${delta.format(change)})`)));
+      }
+    }
 
     const key = JSON.stringify([table.seats, seat, hostSeat, position?.turn, position?.scores]);
     if (key !== this.seatKey) {
@@ -245,6 +312,8 @@ export class TableView {
     }
 
     this.share.hidden = status !== "waiting" || !table.invite;
+    text(this.shareNote, rated ? "Share this link with another signed-in player who wants to play rated Chess." :
+      "Anyone with this link can take an open seat.");
     this.onlineInvite.hidden = !table.seats.some(item => !item.occupied);
     this.onlineInvite.disabled = !online || busy;
     if (this.share.hidden) {

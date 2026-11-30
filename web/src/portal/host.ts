@@ -7,6 +7,7 @@ export interface PortalHost {
   main: HTMLElement;
   mount: string;
   openGuest: () => Promise<Guest>;
+  openAccount: (opener: HTMLButtonElement) => void;
   changeProfile: (change: ProfileChange) => Promise<Guest>;
   forgetGuest: () => void;
   social: ReturnType<typeof onlineLobby>;

@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import type { BoardCatalog, MoveReply, Table } from "../src/portal/api";
+import { accountDialog, fixtureSignIn, mockSignIn, postBody, ratedBoard, ratedTableId, recovered, shareCode } from "./account-support";
 import { fitsPhone, observeMotion, projected, receive, state, tap, urls } from "./portal-support";
 
 const boardOnPage = (page: Page, name: string) => page.getByRole("group", { name: `${name} board`, exact: true });
@@ -73,6 +74,128 @@ test.describe("mounted Jade Court table controls", () => {
     await expect(difficulty).toHaveValue("standard");
     await expect(difficulty.locator("option")).toHaveText(["Easy", "Standard", "Hard"]);
     await expect(page.getByRole("button", { name: "Play a bot" })).toBeEnabled();
+  });
+
+  test.describe("Rated Chess browser contract with synthetic responses", () => {
+    test("rated Chess creates a human-only table, confirms resignation and reloads the committed Elo result", async ({ page, baseURL }) => {
+      const url = urls(baseURL!);
+      const path = url(`api/board/tables/${ratedTableId}`);
+      const playing = ratedBoard();
+      const waiting: Table = {
+        ...playing, status: "waiting", revision: 0, invite: shareCode, position: null,
+        seats: [playing.seats[0], { seat: 1, name: null, bot: false, occupied: false }],
+      };
+      let table = waiting;
+      const writes: unknown[] = [];
+      await page.route(url("api/board/chess/rating"), route => route.fulfill({ json: { elo: 1507, ratedGames: 3 } }));
+      await page.route(url("api/board/tables"), async route => {
+        expect(await postBody(route)).toEqual({ game: "chess", variant: "standard", players: 2, bots: false, rated: true });
+        return route.fulfill({ json: waiting });
+      });
+      await page.route(path, route => route.fulfill({ json: table }));
+      await page.route(`${path}/exit`, async route => {
+        writes.push({ wrong: "exit" });
+        await route.abort();
+      });
+      await page.route(`${path}/resign`, async route => {
+        writes.push(await postBody(route));
+        if (writes.length === 1) {
+          table = {
+            ...playing, revision: 2,
+            position: { ...playing.position!, turn: 1, lastMove: playing.position!.moves[0] },
+          };
+          return route.fulfill({ status: 409, json: { error: { code: "stale_room" } } });
+        }
+        table = {
+          ...table, revision: 3, status: "finished",
+          position: { ...table.position!, turn: null, moves: [], winners: [1], status: "finished" },
+          result: { cause: "resignation", loserSeat: 0, winnerSeat: 1 },
+          ratingResult: { cause: "resignation", winnerSeat: 1, changes: [
+            { seat: 0, before: 1507, after: 1496, delta: -11 }, { seat: 1, before: 1512, after: 1523, delta: 11 },
+          ] },
+        };
+        return route.fulfill({ json: table });
+      });
+      await page.setViewportSize({ width: 320, height: 730 });
+      await page.goto(url("chess/"));
+      await expect(page.getByText("Human Elo: 1,507 · 3 rated games")).toBeVisible();
+      const difficulty = page.getByLabel("Bot difficulty");
+      await expect(difficulty).toHaveValue("standard");
+      await difficulty.selectOption("hard");
+      await tap(page, "Create rated table");
+      await expect(page.getByText("Standard · 2 players · Rated Chess")).toBeVisible();
+      await expect(page.getByText("Share this link with another signed-in player who wants to play rated Chess.")).toBeVisible();
+      table = playing;
+      await expect(state(page)).toHaveText("Your turn");
+      const leave = page.getByRole("button", { name: "Leave table", exact: true });
+      const resign = page.getByRole("dialog", { name: "Resign?" });
+      await leave.tap();
+      await expect(resign).toHaveAccessibleDescription(/records a loss.*Human Elo/);
+      await expect(resign.getByRole("button", { name: "Cancel" })).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(leave).toBeFocused();
+      await expect(state(page)).toHaveText("Your turn");
+      expect(writes).toEqual([]);
+      await leave.tap();
+      await resign.getByRole("button", { name: "Resign", exact: true }).tap();
+      await expect(page.getByText("The table is up to date. Check it before trying to resign again.")).toBeVisible();
+      await expect(state(page)).toHaveText("Onyx’s turn");
+      await expect(page.getByRole("heading", { name: "Human Elo changes" })).toHaveCount(0);
+      await leave.tap();
+      await resign.getByRole("button", { name: "Resign", exact: true }).tap();
+      await expect(page.getByText("You resigned.")).toBeVisible();
+      await expect(page.getByText("Recovered Crane: 1,507 → 1,496 (-11)")).toBeVisible();
+      await expect(page.getByText("Onyx: 1,512 → 1,523 (+11)")).toBeVisible();
+      expect(writes).toEqual([{ revision: 1 }, { revision: 2 }]);
+      const memberRead = receive(page, path, "GET");
+      await page.reload();
+      expect((await (await memberRead).json()).ratingResult).toEqual(table.ratingResult);
+      await expect(page.getByRole("heading", { name: "Human Elo changes" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Set up another game" })).toBeVisible();
+      await expect(leave).toHaveCount(0);
+      await fitsPhone(page);
+    });
+
+    test("rated Chess links survive sign-in and require a separate explicit confirmation", async ({ page, baseURL }) => {
+      const url = urls(baseURL!);
+      const signedIn = await mockSignIn(page, url);
+      const bodies: unknown[] = [];
+      await page.route(url("api/guest"), async route => signedIn() ?
+        route.fulfill({ json: recovered }) : route.continue());
+      await page.route(url("api/board/join"), async route => {
+        const data = await postBody<{ acceptRated?: boolean }>(route);
+        bodies.push(data);
+        if (!signedIn()) return route.fulfill({ status: 403, json: { error: { code: "account_required" } } });
+        if (!data.acceptRated) return route.fulfill({ status: 409, json: { error: { code: "rated_confirmation_required" } } });
+        return route.fulfill({ json: ratedBoard() });
+      });
+      const link = url(`chess/?source=fixture#invite=${shareCode}`);
+      await page.goto(link);
+      const join = page.getByRole("button", { name: "Join table", exact: true });
+      await join.click();
+      await expect(page.getByText(/This link will be here so you can choose to join again/)).toBeVisible();
+      await page.getByRole("button", { name: "Sign in for rated Chess" }).click();
+      await fixtureSignIn(page);
+      const account = accountDialog(page);
+      await expect(account.getByText("Signed in as Recovered Crane.")).toBeVisible();
+      await account.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(page).toHaveURL(link);
+      await expect(page.getByLabel("Display name")).toHaveValue(recovered.displayName);
+      expect(bodies).toEqual([{ invite: shareCode }]);
+      await join.click();
+      const consent = page.getByRole("dialog", { name: "Join rated table?" });
+      await expect(consent).toHaveAccessibleDescription(/result can change your Human Elo/);
+      await expect(consent.getByRole("button", { name: "Cancel" })).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(join).toBeFocused();
+      expect(bodies).toEqual([{ invite: shareCode }, { invite: shareCode }]);
+      await join.click();
+      await consent.getByRole("button", { name: "Join rated table", exact: true }).click();
+      await expect(page).toHaveURL(url("chess/?source=fixture"));
+      await expect(state(page)).toHaveText("Your turn");
+      expect(bodies).toEqual([{ invite: shareCode }, { invite: shareCode }, { invite: shareCode },
+        { invite: shareCode, acceptRated: true }]);
+    });
   });
 
   test("a waiting table closes on Leave and cannot be rejoined or resumed", async ({ page, browser, baseURL }) => {

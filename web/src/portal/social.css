@@ -43,7 +43,8 @@
 .court-lobby-button.primary { color: #281d12; background: #edca98; border-color: #ffe1ad; }
 .court-lobby-button:hover:not(:disabled, [aria-disabled="true"]) { border-color: #ffe1ad; filter: brightness(1.12); }
 .court-lobby-button[aria-disabled="true"] { opacity: .55; cursor: default; }
-.court-lobby :is(button, input, h3):focus-visible { outline: 2px solid #ffdb9d; outline-offset: 2px; }
+.court-lobby-account { display: inline-flex; align-items: center; }
+.court-lobby :is(button, input, h3, a):focus-visible { outline: 2px solid #ffdb9d; outline-offset: 2px; }
 .court-lobby-toggle {
   display: flex; align-items: center; gap: .6rem;
   min-block-size: 44px; inline-size: fit-content; cursor: pointer; touch-action: manipulation;

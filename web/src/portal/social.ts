@@ -1,14 +1,14 @@
 import "./social.css";
 import { mountedJson } from "./api";
 import { catalog } from "./catalog";
-import { button, el, text } from "./dom";
+import { button, el, link, text } from "./dom";
 import { isInviteGame, isInviteTable, openAcceptedTable } from "./invite-handoff";
 import type { InviteGame, InviteTable } from "./invite-handoff";
 import { preferenceKey } from "./social-entry";
 import type { LobbyHooks, LobbyState } from "./social-entry";
 
 type Player = { id: string; displayName: string };
-type Invite = Player & { game: InviteGame; expiresAtUtc: string };
+type Invite = Player & { game: InviteGame; expiresAtUtc: string; rated?: boolean };
 type Presence = { available: boolean; players: Player[]; incoming: Invite[]; outgoing: Invite[] };
 type LinkState = "checking" | "online" | "disconnected" | "busy" | "auth";
 
@@ -21,6 +21,7 @@ const player = (value: Player | null): value is Player =>
   !!value && typeof value.displayName === "string" && typeof value.id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value.id);
 const invite = (value: Invite | null): value is Invite =>
   player(value) && isInviteGame(value.game) && typeof value.expiresAtUtc === "string" && Number.isFinite(Date.parse(value.expiresAtUtc));
+const rated = (item: Invite) => item.game === "chess" && item.rated === true;
 
 function roster<T extends Player>(heading: string, label: string, row: (item: T) => HTMLElement) {
   const title = el("h3", "", heading);
@@ -69,8 +70,20 @@ export class OnlineLobby {
   private readonly localStatus = el("p", "court-lobby-muted");
   private readonly retry = button("Retry lobby", "court-lobby-button", () => this.refresh());
   private readonly retryAccept = button("Retry accepting invite", "court-lobby-button primary", () => {
-    if (this.unconfirmed) this.respond(this.unconfirmed, "accept", true);
+    if (this.unconfirmed) this.respond(this.unconfirmed, "accept", this.retryAccept, true);
   });
+  private readonly signIn: HTMLElement;
+  private readonly cancelRated = button("Cancel", "court-lobby-button", () => this.closeConsent());
+  private readonly acceptRated = button("Accept rated invite", "court-lobby-button primary", () => {
+    const pending = this.consent;
+    if (!pending) return;
+    this.closeConsent();
+    this.respond(pending.item, "accept", pending.opener, pending.retry, true);
+  });
+  private readonly ratingDescription = el("p", "court-lobby-muted", "This match is rated. The result can change your Human Elo.");
+  private readonly ratedPrompt = el("section", "court-lobby-section",
+    el("h3", "", "Accept rated Chess?"), this.ratingDescription,
+    el("div", "court-lobby-actions", this.cancelRated, this.acceptRated));
   private readonly proceed = button("Open accepted table", "court-lobby-button primary", () => this.navigate());
   private readonly toggle = el("input");
   private readonly name = el("input");
@@ -87,10 +100,13 @@ export class OnlineLobby {
   private refreshName = true;
   private accepted?: InviteTable;
   private unconfirmed?: Invite;
+  private consent?: { item: Invite; opener: HTMLButtonElement; retry: boolean };
+  private accountRequired = false;
   private table?: InviteTable;
   private generation = 0;
   private suspended = document.hidden;
   private announced = false;
+  private sessionChanged = false;
   private timer = 0;
   private retryAt = 0;
   private failures = 0;
@@ -125,6 +141,10 @@ export class OnlineLobby {
     this.name.setAttribute("autocomplete", "nickname");
     this.save.type = "submit";
     this.close.autofocus = true;
+    this.ratingDescription.id = "court-rated-invite-description";
+    for (const control of [this.cancelRated, this.acceptRated]) control.setAttribute("aria-describedby", this.ratingDescription.id);
+    const signIn = button("Sign in for rated Chess", "court-lobby-button", () => hooks.openAccount?.(signIn));
+    this.signIn = hooks.openAccount ? signIn : link("Open portal account", hooks.mount, "court-lobby-button court-lobby-account");
     this.profile = el("form", "court-lobby-profile", el("label", "", el("span", "", "Display name"), this.name), this.save);
     this.profile.addEventListener("submit", event => { event.preventDefault(); this.saveName(); });
     this.dialog.append(el("header", "court-lobby-head", this.heading, this.close),
@@ -132,16 +152,24 @@ export class OnlineLobby {
         el("label", "court-lobby-toggle", this.toggle, el("strong", "", "Available to play")),
         el("p", "court-lobby-muted", "Only available guests can see you. You’re hidden while at an active table or away."),
         this.profile, el("p", "court-lobby-muted", "Use a name friends will recognize, not private details. Names aren’t unique."),
-        this.linkStatus, this.localStatus, this.actionStatus, this.retry, this.retryAccept, this.proceed,
+        this.linkStatus, this.localStatus, this.actionStatus, this.signIn, this.ratedPrompt, this.retry, this.retryAccept, this.proceed,
         this.incoming.root, this.directory.root, this.outgoing.root));
     this.dialog.addEventListener("close", () => {
       if (this.opener?.isConnected && !this.opener.closest("[hidden]")) this.opener.focus({ preventScroll: true });
       else this.trigger.focus({ preventScroll: true });
       this.opener = undefined;
       this.table = undefined;
+      this.consent = undefined;
+      this.accountRequired = false;
       this.schedule(interval);
     });
     document.body.append(this.dialog, this.live);
+    window.addEventListener("court-session-change", () => {
+      this.sessionChanged = true;
+      this.sendOff = undefined;
+      this.announced = false;
+      this.suspend();
+    });
     document.addEventListener("visibilitychange", () => document.hidden ? this.suspend() : this.resume());
     window.addEventListener("pagehide", () => { this.suspend(); void this.sendOff?.(); });
     window.addEventListener("pageshow", event => { if (event.persisted && !document.hidden) this.resume(); });
@@ -250,7 +278,7 @@ export class OnlineLobby {
     if (!this.announced) return;
     this.announced = false;
     let sending: Promise<void> | undefined;
-    const send = this.sendOff = () => sending ??= fetch(this.hooks.mount + presencePath, {
+    const send = this.sendOff = () => this.sessionChanged ? Promise.resolve() : sending ??= fetch(this.hooks.mount + presencePath, {
       method: "POST", mode: "same-origin", cache: "no-store", keepalive: true, signal: AbortSignal.timeout(8000),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tabId: this.tabId, active: false, busy: this.state().busy }),
@@ -286,6 +314,7 @@ export class OnlineLobby {
     if (!this.ready) return;
     const generation = this.generation;
     this.acting = true;
+    this.accountRequired = false;
     clearTimeout(this.timer);
     text(this.actionStatus, "");
     this.paint();
@@ -344,26 +373,61 @@ export class OnlineLobby {
   }
 
   private inviteRow(item: Invite, incoming: boolean): HTMLElement {
-    const actions = (incoming ? ["accept", "decline", "block"] as const : ["revoke"] as const).map(action =>
-      button({ accept: "Accept", decline: "Decline", block: "Block invites", revoke: "Revoke" }[action],
-        `court-lobby-button${action === "accept" ? " primary" : ""}`, () => this.respond(item, action)));
-    return el("li", "court-lobby-row", el("div", "", el("strong"), el("p", "court-lobby-muted", catalog[item.game].name)),
+    const actions = (incoming ? ["accept", "decline", "block"] as const : ["revoke"] as const).map(action => {
+      const control = button({ accept: "Accept", decline: "Decline", block: "Block invites", revoke: "Revoke" }[action],
+        `court-lobby-button${action === "accept" ? " primary" : ""}`, () => this.respond(item, action, control));
+      return control;
+    });
+    return el("li", "court-lobby-row", el("div", "", el("strong"), el("p", "court-lobby-muted", rated(item) ? "Rated Chess" : catalog[item.game].name)),
       el("div", "court-lobby-actions", ...actions));
   }
 
-  private respond(item: Invite, action: "accept" | "decline" | "block" | "revoke", retry = false): void {
+  private promptConsent(item: Invite, opener: HTMLButtonElement, retry: boolean): void {
+    if (!this.dialog.open || !this.canAccept) return;
+    this.consent = { item, opener, retry };
+    this.paint();
+    this.cancelRated.focus();
+  }
+
+  private closeConsent(): void {
+    const opener = this.consent?.opener;
+    this.consent = undefined;
+    this.paint();
+    (opener?.isConnected && !opener.closest("[hidden]") ? opener : this.close).focus();
+  }
+
+  private respond(item: Invite, action: "accept" | "decline" | "block" | "revoke",
+    opener: HTMLButtonElement, retry = false, acceptRated?: true): void {
+    if (this.consent || !this.ready) return;
+    if (action === "accept" && !acceptRated && rated(item)) {
+      this.promptConsent(item, opener, retry);
+      return;
+    }
     void this.act(async generation => {
       if (!retry && !(action === "revoke" ? this.snapshot?.outgoing : this.snapshot?.incoming)?.some(invite => invite.id === item.id)) {
         text(this.actionStatus, "This invitation is no longer available. Ask your friend for their full invite link.");
         return;
       }
       if (action === "accept" && !this.canAccept) return;
-      if (action === "accept") this.unconfirmed = item;
+      if (action === "accept") this.unconfirmed = acceptRated ? { ...item, rated: true } : item;
       let result: unknown;
-      try { result = await this.json<unknown>(`${invitesPath}/${encodeURIComponent(item.id)}/${action}`, "POST", {}); }
+      try { result = await this.json<unknown>(`${invitesPath}/${encodeURIComponent(item.id)}/${action}`, "POST", { acceptRated }); }
       catch (error) {
-        if (action === "accept" && ["already_seated", "forbidden", "invite_unavailable", "invalid_request"].includes(code(error))) {
+        const problem = code(error);
+        if (action === "accept" && ["already_seated", "forbidden", "invite_unavailable", "invalid_request",
+          "account_required", "rated_confirmation_required"].includes(problem)) {
           this.unconfirmed = undefined;
+        }
+        if (action === "accept" && problem === "rated_confirmation_required" && !acceptRated && this.current(generation)) {
+          this.promptConsent(item, opener, retry);
+          return;
+        }
+        if (action === "accept" && problem === "account_required" && this.current(generation)) {
+          this.accountRequired = true;
+          text(this.actionStatus, "Sign in to play rated Chess, then open the invite again. If it was sent to a different profile, ask for a new invite.");
+          this.paint();
+          this.signIn.focus();
+          return;
         }
         throw error;
       }
@@ -412,14 +476,17 @@ export class OnlineLobby {
     this.proceed.hidden = !this.accepted;
     this.proceed.disabled = !this.visible || !this.canAccept;
     this.retryAccept.hidden = !this.unconfirmed;
-    this.retryAccept.disabled = !ready || !this.canAccept;
+    this.retryAccept.disabled = !ready || !this.canAccept || !!this.consent;
+    this.signIn.hidden = !this.accountRequired;
+    this.ratedPrompt.hidden = !this.consent;
+    this.acceptRated.disabled = !ready || !this.canAccept;
     const inviteTable = this.inviteTable;
     const noRows = !this.snapshot ? "Waiting for a lobby update." : !available ?
       "Turn on Available to play to see other guests." : "No guests are available right now.";
     this.directory.update(available ? players : [], noRows, ready && !!inviteTable, !!inviteTable);
-    this.incoming.update(incoming, this.snapshot ? "No incoming invites." : "Waiting for a lobby update.", ready && this.canAccept);
-    for (const control of this.incoming.root.querySelectorAll("button:not(.primary)")) control.setAttribute("aria-disabled", String(!ready));
-    this.outgoing.update(outgoing, this.snapshot ? "No sent invites." : "Waiting for a lobby update.", ready);
+    this.incoming.update(incoming, this.snapshot ? "No incoming invites." : "Waiting for a lobby update.", ready && this.canAccept && !this.consent);
+    for (const control of this.incoming.root.querySelectorAll("button:not(.primary)")) control.setAttribute("aria-disabled", String(!ready || !!this.consent));
+    this.outgoing.update(outgoing, this.snapshot ? "No sent invites." : "Waiting for a lobby update.", ready && !this.consent);
     text(this.localStatus, this.state().busy ? "Your current game stays open. You can’t accept another table while seated." :
       this.table && !inviteTable ? "This table is no longer ready for invites. The share link remains available while it’s open." : "");
   }

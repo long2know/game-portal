@@ -6,6 +6,7 @@ export interface LobbyHooks {
   mount: string;
   openGuest: (refresh?: boolean) => Promise<Guest>;
   saveName: (name: string) => Promise<Guest>;
+  openAccount?: (opener: HTMLButtonElement) => void;
 }
 
 export interface LobbyState {

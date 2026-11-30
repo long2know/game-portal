@@ -1,0 +1,17 @@
+.court-account {
+  inline-size: min(calc(100% - 28px), 29rem); max-block-size: 90dvh; padding: clamp(14px, 4vw, 26px);
+  color: var(--ivory); background: #23382c; border: 1px solid #9a8b69; border-radius: 15px;
+  overflow: auto; overflow-wrap: anywhere;
+}
+.court-account::backdrop { background: #0c1511cc; }
+.court-account header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.account-content, .court-account form { display: grid; justify-items: start; gap: 10px; }
+.account-content { margin-block-start: 14px; }
+.court-account :is(form, .field, details) { inline-size: 100%; }
+.court-account summary, .account-toggle { min-block-size: 44px; cursor: pointer; }
+.court-account summary { align-content: center; }
+.account-toggle { display: flex; align-items: center; gap: 10px; }
+.account-toggle input { inline-size: 19px; block-size: 19px; flex: none; accent-color: var(--jade); }
+.court-account :is(summary, input):focus-visible { outline: 3px solid #ffdb9d; outline-offset: 3px; }
+.court-account p:not(:empty) { margin-block-start: 7px; }
+.account-error { color: #ffce9d; }

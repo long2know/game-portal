@@ -3,6 +3,7 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
 import type { Table } from "../src/portal/api";
 import type { InviteGame } from "../src/portal/invite-handoff";
 import type { ClientMessage, Snapshot } from "../src/protocol";
+import { fixtureSignIn, mockSignIn, postBody, ratedBoard, ratedTableId } from "./account-support";
 import { fitsPhone, receive, tap } from "./portal-support";
 
 type Address = (path?: string) => string;
@@ -374,6 +375,58 @@ test("accept errors preserve the current page and a hidden response needs a seco
   expect(routes.filter(path => path === new URL(url(`api/board/tables/${id}`)).pathname)).toHaveLength(2);
   expect(routes).not.toContain(new URL(url("api/board/resume")).pathname);
   expect(attempted).toBe(4);
+});
+
+test.describe("Rated recipient invite with synthetic responses", () => {
+  test("rated recipient invites preserve the pending item through sign-in and retry only with consent", async ({ page, baseURL }) => {
+    const url = urls(baseURL!);
+    const signedIn = await mockSignIn(page, url);
+    const id = "synthetic-rated-invite";
+    const pending = { id, displayName: "Onyx", game: "chess", expiresAtUtc: new Date(Date.now() + 120_000).toISOString() };
+    const attempts: unknown[] = [];
+    await page.route(url("api/social/presence"), route => route.fulfill({
+      json: { available: true, players: [], incoming: [{ ...pending, ...(!signedIn() ? { rated: true } : {}) }], outgoing: [] },
+    }));
+    await page.route(url(`api/social/invites/${id}/accept`), async route => {
+      const data = await postBody<{ acceptRated?: boolean }>(route);
+      attempts.push(data);
+      if (!signedIn()) return route.fulfill({ status: 403, json: { error: { code: "account_required" } } });
+      if (!data.acceptRated) return route.fulfill({ status: 409, json: { error: { code: "rated_confirmation_required" } } });
+      return route.fulfill({ json: { game: "chess", tableId: ratedTableId } });
+    });
+    await page.route(url(`api/board/tables/${ratedTableId}`), route => route.fulfill({ json: ratedBoard() }));
+    await page.goto(url());
+    const panel = await openLobby(page);
+    const invitation = panel.getByRole("list", { name: "Incoming invites" }).getByRole("listitem").filter({ hasText: "Onyx" });
+    await expect(invitation.getByText("Rated Chess")).toBeVisible();
+    const accept = invitation.getByRole("button", { name: "Accept", exact: true });
+    await accept.click();
+    const cancel = panel.getByRole("button", { name: "Cancel", exact: true });
+    await expect(cancel).toBeFocused();
+    await expect(cancel).toHaveAccessibleDescription(/The result can change your Human Elo/);
+    await cancel.click();
+    await expect(accept).toBeFocused();
+    expect(attempts).toEqual([]);
+    await accept.click();
+    const confirm = panel.getByRole("button", { name: "Accept rated invite" });
+    await confirm.click();
+    await expect(panel.getByText(/If it was sent to a different profile, ask for a new invite/)).toBeVisible();
+    await panel.getByRole("button", { name: "Sign in for rated Chess" }).click();
+    await fixtureSignIn(page);
+    await expect(page).toHaveURL(url());
+    await expect(invitation.getByText("Chess", { exact: true })).toBeVisible();
+    expect(attempts).toEqual([{ acceptRated: true }]);
+    await accept.click();
+    await expect(cancel).toBeFocused();
+    await expect(panel.getByText(/The result can change your Human Elo/)).toBeVisible();
+    expect(attempts).toEqual([{ acceptRated: true }, {}]);
+    const memberRead = receive(page, url(`api/board/tables/${ratedTableId}`), "GET");
+    await confirm.click();
+    await expect(page).toHaveURL(url("chess/"));
+    expect(await (await memberRead).json()).toMatchObject({ id: ratedTableId, rated: true });
+    await expect(page.getByText("Standard · 2 players · Rated Chess")).toBeVisible();
+    expect(attempts).toEqual([{ acceptRated: true }, {}, { acceptRated: true }]);
+  });
 });
 
 test("a Hold’em handoff reads the Poker member view and keeps the other cards covered", async ({ page, browser, baseURL }, info) => {
