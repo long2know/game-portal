@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Mahjong.Rules;
+using Mahjong.Server.Accounts;
 using Mahjong.Server.Social;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -41,11 +42,12 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
     private const int RoomLimit = 64;
     private const int ActiveReceiptLimit = 2048;
     private const int TotalActiveReceiptLimit = 65_536;
-    private const int GuestLimit = 50_000;
+    internal const int PlayerLimit = 50_000;
     private static readonly TimeSpan ChatPeriod = TimeSpan.FromSeconds(10);
     private readonly WorkLane _writer = new(128);
     private readonly ConcurrentDictionary<string, Slot> _slots = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, Peer> _attached = [];
+    private readonly HashSet<Peer> _peers = [];
     private long _leasePruneTicks;
     private long _lastPrune;
     private volatile bool _recovered;
@@ -64,6 +66,8 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
 
     private DateTimeOffset EffectiveLeaseClock(DateTimeOffset utc) =>
         new(Math.Max(utc.UtcTicks, Volatile.Read(ref _leasePruneTicks)), TimeSpan.Zero);
+
+    internal DateTimeOffset IdentityNow => EffectiveLeaseClock(time.GetUtcNow());
 
     public async Task InitializeAsync(CancellationToken cancellationToken)
     {
@@ -107,11 +111,24 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
         }
     }
 
-    public async Task<bool> IsGuestAsync(Guid guestId, CancellationToken cancellationToken)
+    public async Task<GuestView> ReadProfileAsync(GuestRow guest, CancellationToken stop)
     {
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        return await db.Guests.AnyAsync(g => g.Id == guestId, cancellationToken);
+        await using var db = await factory.CreateDbContextAsync(stop);
+        return await GuestProfileAsync(db, guest, time.GetUtcNow());
     }
+
+    internal Task<T> WriteIdentityAsync<T>(Func<MahjongDb, DateTimeOffset, Task<T>> write, CancellationToken stop,
+        Func<T, (Guid PlayerId, Guid? SessionId)?>? revoke = null) =>
+        Run(null, async () =>
+        {
+            await using var db = await factory.CreateDbContextAsync(stop);
+            var result = await write(db, IdentityNow);
+            if (revoke?.Invoke(result) is { } revoked)
+                foreach (var peer in _peers)
+                    if (peer.GuestId == revoked.PlayerId && peer.Credential.SessionId == revoked.SessionId)
+                        CloseUnauthenticated(peer);
+            return result;
+        });
 
     public Task<(Guid Id, GuestView View)> EnterAsync(Guid? guestId, string? name)
     {
@@ -122,7 +139,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
             var guest = guestId.HasValue ? await db.Guests.FindAsync(guestId.Value) : null;
             if (guest is null)
             {
-                if (await db.Guests.CountAsync() >= GuestLimit) throw new BusyException();
+                if (await db.Guests.CountAsync() >= PlayerLimit) throw new BusyException();
                 guest = new GuestRow { Id = Guid.NewGuid(), DisplayName = name ?? "Guest" };
                 db.Guests.Add(guest);
             }
@@ -134,17 +151,19 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
         });
     }
 
-    public async Task<GuestView?> EditProfileAsync(Guid guestId, ProfileChange change)
+    public async Task<GuestView?> EditProfileAsync(PlayerCredential credential, ProfileChange change)
     {
-        var roomId = change.DisplayName is null ? null : await MembershipRoomAsync(guestId);
-        return await Run(roomId, () => UpdateProfileAsync(guestId, change));
+        var roomId = change.DisplayName is null ? null : await MembershipRoomAsync(credential.PlayerId);
+        return await Run(roomId, () => UpdateProfileAsync(credential, change));
     }
 
-    private async Task<GuestView?> UpdateProfileAsync(Guid guestId, ProfileChange change)
+    private async Task<GuestView?> UpdateProfileAsync(PlayerCredential credential, ProfileChange change)
     {
         await using var db = await factory.CreateDbContextAsync();
-        if (await db.Guests.FindAsync(guestId) is not { } guest) return null;
+        var guestId = credential.PlayerId;
         var utc = time.GetUtcNow();
+        if (!await AccountPersistence.IsCurrentAsync(db, credential, EffectiveLeaseClock(utc))
+            || await db.Guests.FindAsync(guestId) is not { } guest) return null;
         Loaded? live = null;
         if (change.DisplayName is { } name && name != guest.DisplayName)
         {
@@ -217,27 +236,61 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
             && IsRestartableBotRoom(checkpoint));
     }
 
-    public void IssueLease(Peer peer)
+    public Task<bool> ConnectAsync(Peer peer, CancellationToken stop) =>
+        Run(null, async () =>
+        {
+            await using var db = await factory.CreateDbContextAsync(stop);
+            var utc = time.GetUtcNow();
+            if (!await AccountPersistence.IsCurrentAsync(db, peer.Credential, EffectiveLeaseClock(utc), stop))
+                return false;
+            var lease = identity.NewLease(peer.Credential, utc, EffectiveLeaseClock(utc));
+            _peers.Add(peer);
+            peer.Send(lease);
+            return true;
+        });
+
+    public async Task RenewLeaseAsync(Peer peer)
     {
-        var utc = time.GetUtcNow();
-        peer.Send(identity.NewLease(peer.GuestId, utc, EffectiveLeaseClock(utc)));
+        try
+        {
+            await Run(null, async () =>
+            {
+                await using var db = await factory.CreateDbContextAsync();
+                var utc = time.GetUtcNow();
+                if (!await AuthenticatePeerAsync(db, peer, utc)) return false;
+                peer.Send(identity.NewLease(peer.Credential, utc, EffectiveLeaseClock(utc)));
+                return true;
+            });
+        }
+        catch (Exception ex) when (Unavailable(ex))
+        {
+            peer.Send(Wire.Error("busy"));
+        }
     }
+
+    private async Task<bool> AuthenticatePeerAsync(MahjongDb db, Peer peer, DateTimeOffset utc)
+    {
+        if (peer.IsClosing) return false;
+        if (await AccountPersistence.IsCurrentAsync(db, peer.Credential, EffectiveLeaseClock(utc))) return true;
+        CloseUnauthenticated(peer);
+        return false;
+    }
+
+    private static void CloseUnauthenticated(Peer peer) =>
+        peer.Close(4003, "not_authenticated", Wire.Error("not_authenticated"));
 
     public async Task SyncAsync(Peer peer, Guid requestId, string roomId)
     {
         try
         {
-            if (await MembershipRoomAsync(peer.GuestId) != roomId)
-            {
-                peer.Send(Acknowledgement.For(requestId, "room_not_found"));
-                return;
-            }
-            await Run(roomId, async () =>
+            var hint = await MembershipRoomAsync(peer.GuestId);
+            await Run(hint == roomId ? roomId : null, async () =>
             {
                 if (peer.IsClosing) return false;
                 await using var db = await factory.CreateDbContextAsync();
                 var utc = time.GetUtcNow();
-                var member = await db.Memberships.FindAsync(peer.GuestId);
+                if (!await AuthenticatePeerAsync(db, peer, utc)) return false;
+                var member = hint == roomId ? await db.Memberships.FindAsync(peer.GuestId) : null;
                 var live = member?.RoomId == roomId ? await LoadAsync(db, roomId, utc) : null;
                 if (live is null)
                 {
@@ -289,15 +342,16 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
     private async Task<bool> ExecuteCommandAsync(Peer peer, Guid requestId, string? lease, Intent? intent, string fingerprint)
     {
         if (peer.IsClosing) return false;
+        await using var db = await factory.CreateDbContextAsync();
         var utc = time.GetUtcNow();
+        if (!await AuthenticatePeerAsync(db, peer, utc)) return false;
         var leaseNow = EffectiveLeaseClock(utc);
-        var leaseError = identity.ReadLease(lease, peer.GuestId, leaseNow, out var leaseId, out var expiresAt);
+        var leaseError = identity.ReadLease(lease, peer.Credential, leaseNow, out var leaseId, out var expiresAt);
         if (leaseError is not null)
         {
             peer.Send(Acknowledgement.For(requestId, leaseError));
             return false;
         }
-        await using var db = await factory.CreateDbContextAsync();
         if (await db.Receipts.FindAsync(peer.GuestId, leaseId, requestId) is { } receipt)
         {
             await ReplayAsync(db, peer, requestId, receipt, fingerprint, intent, utc);
@@ -658,7 +712,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
             .Select(member => member.RoomId).SingleOrDefaultAsync();
     }
 
-    private async Task<GuestView> GuestProfileAsync(MahjongDb db, GuestRow guest, DateTimeOffset utc) =>
+    internal static async Task<GuestView> GuestProfileAsync(MahjongDb db, GuestRow guest, DateTimeOffset utc) =>
         Profile(guest, (await LiveMembershipAsync(db, guest.Id, utc))?.RoomId);
 
     private static GuestView Profile(GuestRow guest, string? roomId) =>
@@ -720,6 +774,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
         {
             await Run(peer.RoomId, async () =>
             {
+                _peers.Remove(peer);
                 var id = peer.RoomId;
                 if (!Detach(peer) || id is null) return false;
                 await using var db = await factory.CreateDbContextAsync();
@@ -735,9 +790,19 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
         }
     }
 
-    private void SendSnapshot(Peer peer, int seat, RoomCheckpoint room, DateTimeOffset utc) =>
+    private void SendSnapshot(Peer peer, int seat, RoomCheckpoint room, DateTimeOffset utc)
+    {
+        if (CredentialExpired(peer, EffectiveLeaseClock(utc)))
+        {
+            CloseUnauthenticated(peer);
+            return;
+        }
         peer.Send(Projection.Snapshot(room, seat, utc, portalEnabled: options.PortalEnabled,
             id => _attached.TryGetValue(id, out var current) && IsAttached(current, room.Id)));
+    }
+
+    private static bool CredentialExpired(Peer peer, DateTimeOffset effectiveNow) =>
+        peer.Credential.ExpiresAtTicks <= (peer.Credential.SessionId.HasValue ? effectiveNow : DateTimeOffset.UtcNow).UtcTicks;
 
     private void Broadcast(RoomCheckpoint room, DateTimeOffset utc, Peer? except = null)
     {
@@ -778,19 +843,25 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
 
     private async Task PruneAsync(MahjongDb db, DateTimeOffset utc)
     {
-        var cutoff = EffectiveLeaseClock(utc).UtcTicks;
+        var effectiveNow = EffectiveLeaseClock(utc);
+        var cutoff = effectiveNow.UtcTicks;
         await using var transaction = await db.Database.BeginTransactionAsync();
         await db.Receipts.Where(r => r.ExpiresAtTicks <= cutoff).ExecuteDeleteAsync();
         await db.BoardTables.Where(table => table.ExpiresAtTicks <= utc.UtcTicks).ExecuteDeleteAsync();
         await db.SeatedTables.Where(table => table.ExpiresAtTicks <= utc.UtcTicks).ExecuteDeleteAsync();
         if (socialPresence is not null)
             await db.SocialInvites.Where(invite => invite.ExpiresAtTicks <= utc.UtcTicks).ExecuteDeleteAsync();
+        await AccountPersistence.PruneAsync(db, effectiveNow);
         await db.Clock.Where(c => c.Id == 1).ExecuteUpdateAsync(setters => setters.SetProperty(c => c.LeasePruneTicks, cutoff));
         await db.Guests.Where(guest => guest.ExpiresAtTicks <= utc.UtcTicks
+            && !db.AccountProfiles.Any(account => account.PlayerId == guest.Id)
             && !db.Memberships.Any(member => member.GuestId == guest.Id)
             && !db.BoardMemberships.Any(member => member.GuestId == guest.Id)
             && !db.SeatedMemberships.Any(member => member.GuestId == guest.Id)).ExecuteDeleteAsync();
         await transaction.CommitAsync();
+        foreach (var peer in _peers)
+            if (CredentialExpired(peer, effectiveNow))
+                CloseUnauthenticated(peer);
         socialPresence?.Prune(utc);
         Volatile.Write(ref _leasePruneTicks, cutoff);
         _lastPrune = time.GetTimestamp();

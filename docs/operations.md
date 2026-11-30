@@ -122,9 +122,9 @@ If the directory already exists, stop and inspect it before launching; reuse onl
 
 ## Optional SMTP operator test
 
-SMTP is off by default and only applies in portal mode (`GamePortal__Enabled=true`). It does not add
-login, accounts, a mail UI, or a public endpoint. Startup validates enabled settings
-but does not contact the relay. Normal portal requests do not send mail.
+SMTP is off by default and only applies in portal mode (`GamePortal__Enabled=true`).
+Startup validates enabled settings but does not contact the relay. Enabling SMTP
+alone does not enable sign-in; send a test with the operator command below.
 
 | Setting (`.env` and .NET environment) | Legacy Compose alias | Compose default / purpose |
 |---|---|---|
@@ -187,6 +187,34 @@ open an HTTP listener or touch SQLite or the key ring. Success means the
 relay accepted the message, not that it arrived in the inbox. For a native
 publish, set `GamePortal__Enabled=true` and the seven canonical .NET environment
 names in the table, then run `dotnet Mahjong.Server.dll --smtp-test`.
+
+## Optional verified-email accounts
+
+After checking SMTP and configuring [public HTTPS](#https-for-other-devices),
+set `GAME_PORTAL_ACCOUNTS_ENABLED=true` in the Compose `.env`, or set
+`GamePortal__Accounts__Enabled=true` on a native host. The default is off.
+Only a portal with validated, enabled SMTP accepts code requests. A native
+Development or Testing host can explicitly set
+`Mahjong__AllowHttpLoopbackOrigin=true` for a loopback HTTP host **and** loopback
+effective client address; do not use that mode behind a public proxy.
+
+Disable new sign-ins by turning off accounts or SMTP. Existing accounts and
+unexpired sessions continue to work; guests never need email. Code requests are
+throttled per email (one per minute and five per 24 hours), per effective client
+IP (six per minute), and portal-wide (30 per minute and 500 per 24 hours).
+Verification has a separate 30-per-minute IP limit. Explicit forwarded-header
+mode uses the effective trusted client address; in the private HTTPS proxy mode,
+forwarding headers are ignored and the upstream peer shares the IP quota.
+Deliveries are queued in memory with two workers and at most 16 pending or active
+jobs. A host restart may drop queued mail; request another code after the cooldown.
+Delivery failures report only a sanitized outcome, not recipients or codes.
+
+Keep the portal's SQLite `mahjong.db` and `keys/` together. The account schema
+stores a keyed email digest, not a cleartext address; the database's digest key
+is protected by the same data-protection ring as the cookies. Losing the ring can
+invalidate sessions and make existing email identities unrecoverable. Do not copy
+or reset it independently of the database. Registered profiles are excluded from
+guest cleanup, but the normal expiration rules of each game's tables still apply.
 
 ## HTTPS for other devices
 

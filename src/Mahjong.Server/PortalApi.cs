@@ -1,6 +1,6 @@
 using System.Text.Json;
 using System.Threading.RateLimiting;
-using Microsoft.EntityFrameworkCore;
+using Mahjong.Server.Accounts;
 
 namespace Mahjong.Server;
 
@@ -14,29 +14,24 @@ internal static class PortalApi
 {
     public const string Read = "board-read";
     public const string Write = "board-write";
-    private static readonly object CookieGuestKey = new();
 
     public sealed record RevisionRequest(long Revision);
 
     public static Task<IResult> ForOptionalGuestReadAsync(HttpContext context, IResult anonymous,
         Func<GuestRow, CancellationToken, Task<IResult>> action) =>
-        CookieGuest(context).HasValue ? ForGuestAsync(context, false, action) : Task.FromResult(anonymous);
+        AccountIdentity.Current(context) is { State: IdentityState.Anonymous or IdentityState.ExpiredGuest }
+            ? Task.FromResult(anonymous) : ForGuestAsync(context, false, action);
 
     public static async Task<IResult> ForGuestAsync(HttpContext context, bool write,
         Func<GuestRow, CancellationToken, Task<IResult>> action)
     {
-        if (CookieGuest(context) is not { } id) return HttpApi.Error(401, "not_authenticated");
+        if (AccountIdentity.Current(context).Guest is not { } guest)
+            return HttpApi.Error(401, "not_authenticated");
         if (write && !context.RequestServices.GetRequiredService<ServerOptions>().IsSameOrigin(context))
             return HttpApi.Error(403, "forbidden");
         try
         {
-            var stop = context.RequestAborted;
-            var factory = context.RequestServices.GetRequiredService<IDbContextFactory<MahjongDb>>();
-            GuestRow? guest;
-            await using (var db = await factory.CreateDbContextAsync(stop))
-                guest = await db.Guests.AsNoTracking().SingleOrDefaultAsync(g => g.Id == id, stop);
-            return guest is not null
-                ? await action(guest, stop) : HttpApi.Error(401, "not_authenticated");
+            return await action(guest, context.RequestAborted);
         }
         catch (PortalFault fault)
         {
@@ -56,21 +51,13 @@ internal static class PortalApi
 
     public static RateLimitPartition<string> PerGuest(HttpContext context, int guestLimit, int addressLimit)
     {
-        var guest = CookieGuest(context);
+        var guest = AccountIdentity.Current(context).Credential?.PlayerId;
         var key = guest is { } id ? $"guest:{id:N}" : $"address:{context.Connection.RemoteIpAddress}";
         return RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions
         {
             PermitLimit = guest.HasValue ? guestLimit : addressLimit,
             Window = TimeSpan.FromMinutes(1), AutoReplenishment = true, QueueLimit = 0
         });
-    }
-
-    private static Guid? CookieGuest(HttpContext context)
-    {
-        if (context.Items.TryGetValue(CookieGuestKey, out var stored)) return (Guid?)stored;
-        var guest = context.RequestServices.GetRequiredService<ProtectedIdentity>().ReadGuest(context);
-        context.Items[CookieGuestKey] = guest;
-        return guest;
     }
 
     public static string? ReadInvite(JsonElement body)

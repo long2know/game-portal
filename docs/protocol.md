@@ -19,6 +19,10 @@ Guest DTO: `{displayName,preferences:{sound,music,volume,reducedMotion},resumeRo
 
 API responses are `Cache-Control: no-store`; HTTP errors use `{error:{code}}` (`400 invalid_request`, `401 not_authenticated`, `403 forbidden`, `429 busy`). Cookie `mahjong_guest` is a signed/Data Protection-protected guest reference: `HttpOnly`, `SameSite=Lax`, `Path` set to `BASE_URL` (default `/`), `Secure` under HTTPS, 30-day lifetime. The [private HTTPS proxy mode](operations.md#https-for-other-devices) also issues `Secure` cookies over the HTTP upstream and requires one HTTPS `Origin` matching the actual `Host` and effective port. A valid cookie and the persisted membership authorize a seat, never a seat number supplied by a client. No access tokens or invite codes in URLs; no guest IDs, credentials, chat text, private payloads or names in logs.
 
+Jade Court also accepts a current [verified account session](portal-api.md#accounts)
+for the same profile and room membership. `POST /api/guest` returns that profile
+without changing it or issuing a cookie. Standalone Mahjong has no account routes.
+
 Standalone discovery lists only `waiting` rooms with an open seat and omits `status`, `botSeats` and `hostName`. In Jade Court (`GamePortal__Enabled=true`), discovery additionally lists full waiting rooms with bots and `playing` rooms (including paused rooms) with a bot seat available for admission. Full all-human rooms, `betweenHands`, `complete` and invite rooms are never listed. Each portal row includes `status` (`waiting` or `playing`), `botSeats` (the number of bots in the roster), and `hostName` (the current public host's display name, or the default `Guest`). No other player names, guest IDs, invite data, game state, scores, chat or private availability data are returned. This read does not touch room state or expiry and does not reserve a seat.
 
 ## Realtime envelope
@@ -163,6 +167,12 @@ Only a committed win projects a `winningHand` for each winner. Display the singl
 ## Commit, idempotency and recovery
 
 Each signed lease binds a random lease ID and 10-minute expiry to the guest. Renew before expiry; old leases remain valid until their own expiry, including on a new socket. For a live lease, persist the command's semantic fingerprint and final ack under `(guest,leaseId,requestId)` in the same transaction as any mutation. Check it **before** re-validating window or room revision: identical retry replays the original ack, differing payload/op yields `request_conflict`. A replay never re-applies, re-attaches an obsolete socket or re-attaches a member who left; a `leaveRoom` retry never sends a snapshot. Keep receipts through expiry, even if their rooms are deleted. Reject an expired lease before receipt lookup as `request_expired`; atomically persist a monotonic prune cutoff when deleting expired receipts and use `max(server UTC, cutoff)` for expiry, so clock rollback cannot revalidate a deleted request.
+
+An account lease also binds the current browser session and cannot outlive it.
+It can be retried after reconnecting with that same session, not a different one.
+If the credential is no longer authorized (including a guest profile adopted
+by an account), the socket closes with `4003 not_authenticated` without
+releasing the seat. The current credential can reconnect and `sync` normally.
 
 For `createRoom`, omitted `rulesVersion` and explicit `changsha-v1` are the same intent, including when replaying a classic receipt from before the option was added. Each other profile is a distinct intent. The room profile, dealer choice and both score totals are committed with the checkpoint and any command receipt. Recovery does not reroll a pending Kong or replay settled wins or draw more birds.
 

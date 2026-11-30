@@ -131,7 +131,7 @@ internal sealed class SmtpSender
         label.Length is > 0 and <= 63 && char.IsAsciiLetterOrDigit(label[0]) && char.IsAsciiLetterOrDigit(label[^1])
         && label.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'));
 
-    private static bool IsMailbox([NotNullWhen(true)] string? value)
+    internal static bool IsMailbox([NotNullWhen(true)] string? value)
     {
         if (value is not { Length: > 0 and <= 254 }) return false;
         var at = value.IndexOf('@');

@@ -3,10 +3,11 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using System.Threading.Channels;
 using System.Threading.RateLimiting;
+using Mahjong.Server.Accounts;
 
 namespace Mahjong.Server;
 
-internal sealed class Peer(Guid guestId)
+internal sealed class Peer(PlayerCredential credential)
 {
     private readonly Channel<object> _outgoing = Channel.CreateBounded<object>(new BoundedChannelOptions(32)
     {
@@ -16,7 +17,8 @@ internal sealed class Peer(Guid guestId)
     private sealed record Termination(int Code, string Reason, Fault? Final);
     private Termination? _termination;
 
-    public Guid GuestId { get; } = guestId;
+    public PlayerCredential Credential { get; } = credential;
+    public Guid GuestId => Credential.PlayerId;
     public string? RoomId { get; set; }
     public bool IsClosing => Volatile.Read(ref _termination) is not null;
 
@@ -78,28 +80,15 @@ internal sealed class Peer(Guid guestId)
     }
 }
 
-internal sealed class Realtime(Rooms rooms, ServerOptions options, ProtectedIdentity identity, IHostApplicationLifetime lifetime)
+internal sealed class Realtime(Rooms rooms, ServerOptions options, IHostApplicationLifetime lifetime)
 {
     private readonly SemaphoreSlim _connections = new(256);
 
     public async Task InvokeAsync(HttpContext context)
     {
-        if (identity.ReadGuest(context) is not { } guest)
+        if (AccountIdentity.Current(context).Credential is not { } credential)
         {
             await HttpApi.Error(401, "not_authenticated").ExecuteAsync(context);
-            return;
-        }
-        try
-        {
-            if (!await rooms.IsGuestAsync(guest, context.RequestAborted))
-            {
-                await HttpApi.Error(401, "not_authenticated").ExecuteAsync(context);
-                return;
-            }
-        }
-        catch (Exception ex) when (Rooms.Unavailable(ex))
-        {
-            await HttpApi.Error(429, "busy").ExecuteAsync(context);
             return;
         }
         if (!options.IsSameOrigin(context))
@@ -118,12 +107,26 @@ internal sealed class Realtime(Rooms rooms, ServerOptions options, ProtectedIden
             return;
         }
 
+        var peer = new Peer(credential);
+        var registered = false;
         try
         {
+            try
+            {
+                if (!(registered = await rooms.ConnectAsync(peer, context.RequestAborted)) || peer.IsClosing)
+                {
+                    await HttpApi.Error(401, "not_authenticated").ExecuteAsync(context);
+                    return;
+                }
+            }
+            catch (Exception ex) when (Rooms.Unavailable(ex))
+            {
+                await HttpApi.Error(429, "busy").ExecuteAsync(context);
+                return;
+            }
+
             using var socket = await context.WebSockets.AcceptWebSocketAsync();
-            var peer = new Peer(guest);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping, context.RequestAborted);
-            rooms.IssueLease(peer);
             var writer = peer.WriteAsync(socket);
             var reader = ReadAsync(peer, socket, stop.Token);
             try
@@ -135,13 +138,13 @@ internal sealed class Realtime(Rooms rooms, ServerOptions options, ProtectedIden
             finally
             {
                 await stop.CancelAsync();
-                try { await reader; }
-                finally { await rooms.DisconnectAsync(peer); }
+                await reader;
             }
         }
         finally
         {
-            _connections.Release();
+            try { if (registered) await rooms.DisconnectAsync(peer); }
+            finally { _connections.Release(); }
         }
     }
 
@@ -255,7 +258,7 @@ internal sealed class Realtime(Rooms rooms, ServerOptions options, ProtectedIden
         var type = message.Get("type").AsString();
         if (type == "renewLease" && Wire.Fields(message, "v", "type"))
         {
-            rooms.IssueLease(peer);
+            await rooms.RenewLeaseAsync(peer);
             return;
         }
         var requestId = message.Get("requestId").AsString();

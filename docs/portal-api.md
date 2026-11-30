@@ -46,13 +46,56 @@ and the departing host role transfers. The attached host can `makePublic` with
 preserves the match and revokes the share link. Listing and admission remain
 unavailable between hands. Recipient-bound invites are unchanged.
 
+## Accounts
+
+Accounts are optional and portal-only. Guests can still use `POST /api/guest` to
+play without email or registration. These account routes are relative to the
+configured mount (such as `/portal/api/account/session` or
+`/game-portal/api/account/session`). Session reads and all responses use
+`Cache-Control: no-store`; every POST requires one same-origin `Origin` and a JSON
+object of at most 4 KiB.
+
+| Route | Request and response |
+|---|---|
+| `GET /api/account/session` | `200 {kind,signInAvailable,profile}`; creates nothing and does not set cookies. `kind` is `anonymous`, `guest`, `account`, or `expired`. `profile` is the [guest DTO](protocol.md#http) for `guest` and `account`, or `null`. `signInAvailable` reflects the configured delivery and request transport, not mailbox availability. |
+| `POST /api/account/code` | `{email}` → `202 {expiresAtUtc}` and a browser-bound challenge cookie. Use one bare email address; surrounding whitespace is trimmed and only the domain is case-folded. The response is the same for new and existing addresses. It means queued, not delivered. |
+| `POST /api/account/verify` | `{code,remember}` (a string and a boolean) → `200` with the session DTO and `kind:"account"`. A challenge expires in 10 minutes, permits five guesses and can be verified successfully only once. |
+| `POST /api/account/sign-out` | `{}` → `200 {ok:true}`. Idempotently revokes only the supplied account session, invalidates the supplied challenge, and clears both identity cookies and the challenge cookie. The next guest entry can start fresh. |
+
+Errors use `{error:{code}}`: `400 invalid_request` for an invalid body;
+`400 invalid_code` for an incorrect, expired, used or wrong-browser code;
+`403 forbidden` for an invalid origin; `409 already_signed_in` when an account
+tries to send or verify a code; `429 busy` for rate limits; and
+`503 sign_in_unavailable` when sign-in is disabled, requires HTTPS, or cannot
+queue delivery. Sign out before signing into a different account.
+
+First verification of a new email adopts the current guest's profile and
+preserves server saves and seats; an anonymous browser receives a new profile.
+Signing into an existing email restores that account's profile, without merging
+or changing the browser's prior guest profile or saves. The same account can
+play across browsers using one stable player identity. Browser-local games and
+records do not sync. `POST /api/guest` with a current account only returns its
+profile: it neither applies a fallback name nor sets or renews any cookie. Use
+`PATCH /api/profile` to change the account's display name or preferences.
+
+The host-only `jade_account` cookie is `HttpOnly`, `SameSite=Lax`, mount-scoped,
+and `Secure` under public HTTPS. The default is a browser-session cookie with an
+absolute 12-hour server lifetime; `remember:true` persists up to 90 days. An
+invalid or revoked account credential never falls back to a guest. After
+adoption, pre-existing guest credentials for the adopted profile are no longer
+accepted. Invalid account and adopted guest credentials cannot bootstrap or
+access a profile; use sign-out to clear them. Mahjong leases issued to an account
+are bound to its session. Sign-out, expiry, or adoption can end an old
+connection without abandoning the saved seat. See the [operator setup](operations.md#optional-verified-email-accounts).
+
 ## Continue playing
 
 `GET /api/saves` is portal-only, relative to `BASE_URL` (for example
 `/portal/api/saves` or `/game-portal/api/saves`). It uses the shared portal read quota
-and returns `Cache-Control: no-store`. Without a valid protected guest cookie it
-returns `{saves: []}` without creating a guest or issuing `Set-Cookie`. A correctly
-signed cookie whose guest no longer exists returns `not_authenticated` (401).
+and returns `Cache-Control: no-store`. Anonymous requests (including a malformed
+guest cookie without an account credential) receive `{saves: []}` without setting
+a cookie. An invalid account credential or a correctly signed guest cookie whose
+profile no longer exists or is now registered returns `not_authenticated` (401).
 
 The response is `{saves: [{game, tableId, variant, players, botDifficulty, canStartFresh}]}`,
 sorted by `game`. Every entry includes all six keys, using `null` for inapplicable

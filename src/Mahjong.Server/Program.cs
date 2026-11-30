@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading.RateLimiting;
 using Mahjong.Server;
+using Mahjong.Server.Accounts;
 using Mahjong.Server.Board;
 using Mahjong.Server.Mail;
 using Mahjong.Server.Seated;
@@ -21,9 +22,11 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
     WebRootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot")
 });
 ServerOptions options;
+AccountOptions accountOptions;
 try
 {
     options = ServerOptions.Read(builder.Configuration, builder.Environment);
+    accountOptions = AccountOptions.Read(builder.Configuration, options.PortalEnabled);
     if (SmtpSender.Read(builder.Configuration, options.PortalEnabled) is { } smtp)
         builder.Services.AddSingleton(smtp);
 }
@@ -46,12 +49,17 @@ builder.Services.AddDbContextFactory<MahjongDb>(db =>
         DataSource = data.DatabasePath, ForeignKeys = true, DefaultTimeout = 5
     }.ToString()));
 builder.Services.AddSingleton<ProtectedIdentity>();
+builder.Services.AddSingleton<AccountIdentity>();
 builder.Services.AddSingleton<RoomGame>();
 builder.Services.AddSingleton<Rooms>();
 builder.Services.AddSingleton<Realtime>();
 builder.Services.AddHostedService<RoomClock>();
 if (portalEnabled)
 {
+    builder.Services.AddSingleton(accountOptions);
+    builder.Services.AddSingleton<AccountService>();
+    builder.Services.AddSingleton<AccountDelivery>();
+    builder.Services.AddHostedService(services => services.GetRequiredService<AccountDelivery>());
     var stockfishPath = builder.Configuration["Portal:StockfishPath"];
     builder.Services.AddSingleton(services =>
         new BoardRegistry(stockfishPath, services.GetRequiredService<ILogger<BoardRegistry>>()));
@@ -95,6 +103,8 @@ builder.Services.AddRateLimiter(rate =>
     rate.AddPolicy("read", context => PerAddress(context, 120));
     if (portalEnabled)
     {
+        rate.AddPolicy(AccountApi.SendRate, context => PerAddress(context, 6));
+        rate.AddPolicy(AccountApi.VerifyRate, context => PerAddress(context, 30));
         rate.AddPolicy(PortalApi.Read, context => PortalApi.PerGuest(context, 90, 120));
         rate.AddPolicy(PortalApi.Write, context => PortalApi.PerGuest(context, 60, 60));
         rate.AddPolicy(SocialApi.Rate, context => PortalApi.PerGuest(context, 90, 120));
@@ -125,6 +135,8 @@ var staticFiles = new StaticFileOptions
 };
 app.UseWhen(context => !IsApi(context.Request.Path), branch => branch.UseStaticFiles(staticFiles));
 app.UseRouting();
+var accountIdentity = app.Services.GetRequiredService<AccountIdentity>();
+app.Use(accountIdentity.InvokeAsync);
 app.UseRateLimiter();
 app.UseWebSockets(new WebSocketOptions
 {
@@ -135,6 +147,7 @@ app.UseWebSockets(new WebSocketOptions
 HttpApi.Map(app);
 if (portalEnabled)
 {
+    AccountApi.Map(app);
     BoardApi.Map(app);
     PokerRules.Map(app);
     WordsRules.Map(app);

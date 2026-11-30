@@ -1,3 +1,4 @@
+using Mahjong.Server.Accounts;
 using Mahjong.Server.Board;
 using Mahjong.Server.Seated;
 using Mahjong.Server.Social;
@@ -67,6 +68,10 @@ internal sealed class MahjongDb(DbContextOptions<MahjongDb> options) : DbContext
     public DbSet<SoloSaveRow> SoloSaves => Set<SoloSaveRow>();
     public DbSet<SocialInviteRow> SocialInvites => Set<SocialInviteRow>();
     public DbSet<SocialBlockRow> SocialBlocks => Set<SocialBlockRow>();
+    public DbSet<AccountProfileRow> AccountProfiles => Set<AccountProfileRow>();
+    public DbSet<AccountSessionRow> AccountSessions => Set<AccountSessionRow>();
+    public DbSet<AccountChallengeRow> AccountChallenges => Set<AccountChallengeRow>();
+    public DbSet<AccountKeyRow> AccountKeys => Set<AccountKeyRow>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -103,6 +108,7 @@ internal sealed class MahjongDb(DbContextOptions<MahjongDb> options) : DbContext
         BoardPersistence.Configure(builder);
         SeatedPersistence.Configure(builder);
         SocialPersistence.Configure(builder);
+        AccountPersistence.Configure(builder);
         builder.Entity<SoloSaveRow>(save =>
         {
             save.ToTable("SoloSaves");
