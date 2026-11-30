@@ -13,6 +13,7 @@ test.beforeEach(({ baseURL }) => {
 test("lobby presents twenty-one real destinations with local, cold catalog art", async ({ page, baseURL, request }) => {
   const mount = new URL(baseURL!);
   const href = (path: string) => new URL(path, mount).href;
+  await page.setViewportSize({ width: 320, height: 740 });
   const assets = new Set<string>();
   const reads: string[] = [];
   await page.route("**/*", route => new URL(route.request().url()).origin === mount.origin ? route.continue() : route.abort());
@@ -79,7 +80,6 @@ test("lobby presents twenty-one real destinations with local, cold catalog art",
   const footer = page.getByRole("contentinfo");
   const images = footer.getByRole("link", { name: "Published images", exact: true });
   const label = footer.getByText(`Version ${appVersion} · ${commitSha.slice(0, 7)}`, { exact: true });
-  await page.setViewportSize({ width: 320, height: 740 });
   await expect(label).toBeVisible();
   if (commitSha === "unknown") {
     await expect(images).toHaveCount(0);
@@ -218,6 +218,35 @@ test("the 320px and 390px landing header fits all controls in one row with room 
         await expect(controls[4]).toBeFocused();
       });
     }
+  }
+});
+
+test("the 320px game header keeps Account in the first touch row", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 730 });
+  for (const game of ["word-tiles/", "chess/"]) {
+    await test.step(game, async () => {
+      await page.goto(game);
+      await page.addStyleTag({ content: `.site-nav .button { font-family: "DejaVu Sans", system-ui, sans-serif; }` });
+      const header = page.getByRole("banner");
+      const brand = (await header.getByRole("link", { name: "Jade Court · All games" }).boundingBox())!;
+      const account = header.getByRole("button", { name: "Account", exact: true });
+      const back = header.getByRole("link", { name: "‹ All games", exact: true });
+      for (const control of [account, back]) {
+        const box = (await control.boundingBox())!;
+        expect(box.y).toBeLessThan(brand.y + brand.height);
+        expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+      }
+      await fitsPhone(page);
+      await header.getByRole("button", { name: "Online lobby" }).focus();
+      await page.keyboard.press("Tab");
+      await expect(account).toBeFocused();
+      if (game === "chess/") await page.keyboard.press("Enter");
+      else await account.tap();
+      const dialog = accountDialog(page);
+      await expect(dialog.getByRole("button", { name: "Close", exact: true })).toBeEnabled();
+      await page.keyboard.press("Escape");
+      await expect(account).toBeFocused();
+    });
   }
 });
 

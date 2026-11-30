@@ -179,8 +179,9 @@ test.describe("mounted Jade Court table controls", () => {
       const account = accountDialog(page);
       await expect(account.getByText("Signed in as Recovered Crane.")).toBeVisible();
       await account.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(account).not.toBeVisible();
       await expect(page).toHaveURL(link);
-      await expect(page.getByLabel("Display name")).toHaveValue(recovered.displayName);
+      await expect(page.getByRole("main").getByRole("textbox", { name: "Display name", exact: true })).toHaveValue(recovered.displayName);
       expect(bodies).toEqual([{ invite: shareCode }]);
       await join.click();
       const consent = page.getByRole("dialog", { name: "Join rated table?" });
