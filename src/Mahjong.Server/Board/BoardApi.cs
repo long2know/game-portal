@@ -52,8 +52,8 @@ internal static class BoardApi
             true, async (guest, stop) =>
             {
                 if (!IsKey(id)) return Missing();
-                return await HttpApi.ReadJsonAsync(context, ReadRevision) is { } request
-                    ? Json(new { revision = await tables.ExitAsync(guest.Id, id, request.Revision, stop) }) : Invalid();
+                return await HttpApi.ReadJsonAsync(context, ReadExit) is { } request
+                    ? Json(new RevisionRequest(await tables.ExitAsync(guest.Id, id, request.Revision, request.NextHostSeat, stop))) : Invalid();
             })).RequireRateLimiting(Write);
         routes.MapPost("/tables/{id}/resign", (string id, HttpContext context, BoardTables tables) =>
             EndAsync(id, context, tables, resign: true)).RequireRateLimiting(Write);

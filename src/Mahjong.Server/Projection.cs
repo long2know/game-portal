@@ -12,7 +12,8 @@ internal static class Projection
     private sealed record SeatSnapshot(int Seat, string? InviteCode, HandTile[] Hand, string? DrawnTileId,
         LegalOption[] LegalOptions,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ImmutableArray<HandTile>? KongReplacements,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool InspectionGraceAvailable);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool InspectionGraceAvailable,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? DefaultNextHostSeat);
 
     public static object Snapshot(RoomCheckpoint room, int seat, DateTimeOffset utc, bool portalEnabled, Func<Guid, bool> connected)
     {
@@ -104,7 +105,9 @@ internal static class Projection
                 view?.DrawnTileId,
                 room.PauseStartedUtc.HasValue ? [] : view?.LegalOptions.ToArray() ?? [],
                 replacements,
-                inspectionGraceAvailable)
+                inspectionGraceAvailable,
+                portalEnabled && seat == room.HostSeat && room.Status is ("waiting" or "complete" or "playing" or "betweenHands")
+                    ? Rooms.DefaultNextHostSeat(room, seat) : null)
         };
     }
 }

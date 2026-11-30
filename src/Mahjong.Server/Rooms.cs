@@ -317,7 +317,8 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
     public async Task CommandAsync(Peer peer, Guid requestId, string? lease, string op, JsonElement payload)
     {
         var intent = Wire.ParseIntent(op, payload);
-        if (!options.PortalEnabled && intent is ({ TakeBot: true } or { ReplaceWithBot: true } or { Op: "makePublic" }))
+        if (!options.PortalEnabled && intent is ({ TakeBot: true } or { ReplaceWithBot: true }
+                or { NextHostSeat: not null } or { Op: "makePublic" }))
             intent = null;
         var fingerprint = Wire.Fingerprint(op, payload, intent);
         try
@@ -393,6 +394,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
                 leave = code is null && intent.Op == "leaveRoom";
                 if (leave && (intent.Flag || intent.ReplaceWithBot || room.Status is "waiting" or "complete"))
                 {
+                    var nextHost = intent.NextHostSeat ?? DefaultNextHostSeat(room, member.Seat);
                     db.Memberships.Remove(member);
                     room.ReplaceChair(member.Seat, intent.ReplaceWithBot ? Chair.Bot(member.Seat) : Chair.Open);
                     if (intent.ReplaceWithBot)
@@ -402,9 +404,8 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
                     }
                     else room.ResetReadiness();
                     room.TouchRevision();
-                    var nextHost = Array.FindIndex(room.Seats, chair => chair.GuestId.HasValue);
-                    delete = nextHost < 0;
-                    if (!delete && room.HostSeat == member.Seat) room.HostSeat = nextHost;
+                    delete = nextHost is null;
+                    if (nextHost is { } successor && room.HostSeat == member.Seat) room.HostSeat = successor;
                     if (delete) db.Rooms.Remove(live.Row);
                 }
             }
@@ -609,7 +610,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
     private string? Mutate(RoomCheckpoint room, int seat, Intent intent, DateTimeOffset utc)
     {
         var hostOnly = intent.Op is "setBot" or "start" or "setPaused" or "rematch" or "restartMatch" or "makePublic"
-            || intent.Op == "leaveRoom" && intent.Flag;
+            || intent.Op == "leaveRoom" && (intent.Flag || intent.NextHostSeat.HasValue);
         if (hostOnly && room.HostSeat != seat) return "forbidden";
         if (intent.Op == "choose") return game.Choose(room, intent, seat, utc);
         if (intent.Op == "inspectExposed") return RoomGame.InspectExposed(room, intent, seat, utc);
@@ -655,6 +656,13 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
                 room.TouchRevision();
                 return null;
             case "leaveRoom":
+                if (intent.NextHostSeat is { } nextHost)
+                {
+                    var permanent = intent.ReplaceWithBot ? room.Status is ("playing" or "betweenHands")
+                        : room.Status is ("waiting" or "complete");
+                    return permanent && nextHost != seat && room.Seats[nextHost].GuestId.HasValue
+                        ? null : "invalid_request";
+                }
                 if (intent.ReplaceWithBot)
                     return room.Status is ("playing" or "betweenHands") && room.Seats.Any(chair =>
                         chair.GuestId is { } other && other != room.Seats[seat].GuestId) ? null : "invalid_state";
@@ -662,6 +670,13 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
             default:
                 return "invalid_state";
         }
+    }
+
+    internal static int? DefaultNextHostSeat(RoomCheckpoint room, int departingSeat)
+    {
+        for (var seat = 0; seat < room.Seats.Length; seat++)
+            if (seat != departingSeat && room.Seats[seat].GuestId.HasValue) return seat;
+        return null;
     }
 
     private static bool IsRestartableBotRoom(RoomCheckpoint room) =>

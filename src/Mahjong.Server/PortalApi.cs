@@ -16,6 +16,7 @@ internal static class PortalApi
     public const string Write = "board-write";
 
     public sealed record RevisionRequest(long Revision);
+    public sealed record ExitRequest(long Revision, int? NextHostSeat);
 
     public static Task<IResult> ForOptionalGuestReadAsync(HttpContext context, IResult anonymous,
         Func<GuestRow, CancellationToken, Task<IResult>> action) =>
@@ -69,6 +70,10 @@ internal static class PortalApi
 
     public static RevisionRequest? ReadRevision(JsonElement body) =>
         Wire.Fields(body, "revision") && Wire.Revision(body.Get("revision"), out var revision) ? new(revision) : null;
+
+    public static ExitRequest? ReadExit(JsonElement body) =>
+        Wire.Fields(body, "revision", "nextHostSeat") && Wire.Revision(body.Get("revision"), out var revision)
+        && Wire.TryNextHostSeat(body, out var nextHostSeat) ? new(revision, nextHostSeat) : null;
 
     public static bool IsKey(string id) => id.Length == 32 && id.All(char.IsAsciiHexDigitLower);
     public static IResult Missing() => HttpApi.Error(404, "room_not_found");

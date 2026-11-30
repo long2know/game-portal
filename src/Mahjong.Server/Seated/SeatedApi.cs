@@ -39,8 +39,8 @@ internal static class SeatedApi
             ForGuestAsync(context, true, async (guest, stop) =>
             {
                 if (!IsKey(id)) return Missing();
-                return await HttpApi.ReadJsonAsync(context, ReadRevision) is { } request
-                    ? Json(new RevisionRequest(await tables.ExitAsync(rules, guest.Id, id, request.Revision, stop))) : Invalid();
+                return await HttpApi.ReadJsonAsync(context, ReadExit) is { } request
+                    ? Json(new RevisionRequest(await tables.ExitAsync(rules, guest.Id, id, request.Revision, request.NextHostSeat, stop))) : Invalid();
             })).RequireRateLimiting(Write);
         routes.MapPost("/tables/{id}/leave", (string id, HttpContext context, SeatedTables tables) =>
             ForGuestAsync(context, true, async (guest, stop) =>

@@ -46,7 +46,8 @@ internal sealed record Intent(string Op, string? RoomId = null, string? InviteCo
     long Revision = 0, string? WindowId = null, string? OptionId = null, string? Text = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RulesVersion = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool TakeBot = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ReplaceWithBot = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ReplaceWithBot = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? NextHostSeat = null);
 
 internal static class Wire
 {
@@ -131,6 +132,16 @@ internal static class Wire
     {
         result = -1;
         return json.ValueKind == JsonValueKind.Number && json.TryGetInt32(out result);
+    }
+
+    public static bool TryNextHostSeat(JsonElement body, out int? seat)
+    {
+        var value = body.Get("nextHostSeat");
+        seat = null;
+        if (value.ValueKind == JsonValueKind.Undefined) return true;
+        if (!value.Int(out var chosen) || chosen < 0) return false;
+        seat = chosen;
+        return true;
     }
 
     public static bool Revision(JsonElement json, out long result)
@@ -229,11 +240,12 @@ internal static class Wire
             return null;
         if (op == "leaveRoom")
         {
-            return Fields(payload, "roomId", "expectedRoomRevision", "abandon", "replaceWithBot")
+            return Fields(payload, "roomId", "expectedRoomRevision", "abandon", "replaceWithBot", "nextHostSeat")
                 && OptionalFlag(payload.Get("abandon"), out var abandon)
                 && OptionalFlag(payload.Get("replaceWithBot"), out var replaceWithBot)
-                && !(abandon && replaceWithBot)
-                ? new(op, roomId, Flag: abandon, Revision: revision, ReplaceWithBot: replaceWithBot) : null;
+                && TryNextHostSeat(payload, out var nextHostSeat) && nextHostSeat is not > 3
+                && !(abandon && (replaceWithBot || nextHostSeat.HasValue))
+                ? new(op, roomId, Flag: abandon, Revision: revision, ReplaceWithBot: replaceWithBot, NextHostSeat: nextHostSeat) : null;
         }
         if (op is "start" or "nextHand" or "rematch" or "restartMatch" or "makePublic")
             return Fields(payload, "roomId", "expectedRoomRevision") ? new(op, roomId, Revision: revision) : null;

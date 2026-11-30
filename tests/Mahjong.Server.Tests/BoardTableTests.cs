@@ -438,6 +438,110 @@ public sealed class BoardTableTests
     }
 
     [Fact]
+    public async Task HostChoiceSurvivesRestartAndRejoinAndCanBeReplacedDuringPlay()
+    {
+        await using var server = PortalServer();
+        await server.StartAsync();
+        var host = await Guest(server, "Host");
+        var oldest = await Guest(server, "Automatic successor");
+        var former = await Guest(server, "Former candidate");
+        var chosen = await Guest(server, "Chosen successor");
+        var last = await Guest(server, "Last");
+        var definition = Definition(await Catalog(host), "chinese-checkers");
+        var waiting = await Create(host, definition, 4);
+        var path = Api + "/tables/" + waiting.Text("id");
+        var link = new { invite = waiting.Text("invite") };
+        Assert.False(waiting.TryGetProperty("defaultNextHostSeat", out _));
+        await Join(oldest);
+        var formerJoined = await Join(former);
+        AssertExit(await Ok(former.Request(HttpMethod.Post, path + "/exit", new { revision = Revision(formerJoined) })),
+            Revision(formerJoined) + 1);
+        var chosenJoined = await Join(chosen);
+        Assert.Equal(2, Seat(chosenJoined));
+        Assert.False(chosenJoined.TryGetProperty("defaultNextHostSeat", out _));
+        var before = await ReadTable(host);
+        var revision = Revision(before);
+        Assert.Equal(1, before.GetProperty("defaultNextHostSeat").GetInt32());
+
+        await Error(await host.Request(HttpMethod.Post, path + "/exit", new { revision = Revision(formerJoined), nextHostSeat = 2 }),
+            HttpStatusCode.Conflict, "stale_room");
+        foreach (var target in new object?[] { null, "2", 1.5, -1, 4, 0, 3 })
+            await Error(await host.Request(HttpMethod.Post, path + "/exit", new { revision, nextHostSeat = target }),
+                HttpStatusCode.BadRequest, "invalid_request");
+        await Error(await oldest.Request(HttpMethod.Post, path + "/exit", new { revision, nextHostSeat = 2 }),
+            HttpStatusCode.Forbidden, "forbidden");
+        foreach (var legacy in new[] { "leave", "resign" })
+            await Error(await host.Request(HttpMethod.Post, path + "/" + legacy, new { revision, nextHostSeat = 2 }),
+                HttpStatusCode.BadRequest, "invalid_request");
+        Assert.True(JsonElement.DeepEquals(before, await ReadTable(host)));
+
+        await Choose(host, revision, 2);
+        await Error(await host.Request(HttpMethod.Get, path), HttpStatusCode.NotFound, "room_not_found");
+        Assert.Null(await Resume(host, "chinese-checkers"));
+        var promoted = await ReadTable(chosen);
+        Assert.Equal(revision + 1, Revision(promoted));
+        Assert.Equal(2, HostSeat(promoted));
+        Assert.Equal(1, promoted.GetProperty("defaultNextHostSeat").GetInt32());
+        Assert.Equal(link.invite, promoted.Text("invite"));
+        Assert.Equal("waiting", promoted.Text("status"));
+        Assert.False(promoted.GetProperty("seats")[0].GetProperty("occupied").GetBoolean());
+        Assert.True(JsonElement.DeepEquals(before.GetProperty("seats")[1], promoted.GetProperty("seats")[1]));
+        Assert.True(JsonElement.DeepEquals(before.GetProperty("seats")[2], promoted.GetProperty("seats")[2]));
+
+        await server.StopAsync();
+        server.SetClockOffset(-60);
+        await server.StartAsync();
+        Assert.True(JsonElement.DeepEquals(promoted, await ReadTable(chosen)));
+        var returned = await Join(host);
+        Assert.Equal(0, Seat(returned));
+        Assert.Equal(2, HostSeat(returned));
+        Assert.False(returned.TryGetProperty("defaultNextHostSeat", out _));
+        var live = await Join(last);
+        Assert.Equal("playing", live.Text("status"));
+        Assert.Equal(2, HostSeat(live));
+        var moveId = Position(live).GetProperty("moves")[0].Text("id");
+        var moved = await Ok(host.Request(HttpMethod.Post, path + "/moves", new { revision = Revision(live), moveId }));
+        Assert.Equal(1, Position(moved).GetProperty("turn").GetInt32());
+
+        for (var index = 0; index < 31; index++)
+            await Create(chosen, definition, 4);
+        await Error(await chosen.Request(HttpMethod.Post, Api + "/tables",
+            new { game = "chinese-checkers", variant = "standard", players = 4, bots = false }),
+            HttpStatusCode.TooManyRequests, "table_limit");
+
+        AssertExit(await Ok(last.Request(HttpMethod.Post, path + "/exit", new { revision = Revision(moved) })),
+            Revision(moved) + 1);
+        var afterNonhost = await ReadTable(chosen);
+        Assert.Equal(2, HostSeat(afterNonhost));
+        Assert.Equal(1, afterNonhost.GetProperty("defaultNextHostSeat").GetInt32());
+        Assert.True(JsonElement.DeepEquals(Position(moved), Position(afterNonhost)));
+        await Error(await chosen.Request(HttpMethod.Post, path + "/exit", new { revision = Revision(afterNonhost), nextHostSeat = 3 }),
+            HttpStatusCode.BadRequest, "invalid_request");
+        Assert.True(JsonElement.DeepEquals(afterNonhost, await ReadTable(chosen)));
+
+        await Choose(chosen, Revision(afterNonhost), 0);
+        var next = await ReadTable(host);
+        Assert.Equal(0, HostSeat(next));
+        Assert.Equal(1, next.GetProperty("defaultNextHostSeat").GetInt32());
+        Assert.True(next.GetProperty("seats")[2].GetProperty("bot").GetBoolean());
+        Assert.True(JsonElement.DeepEquals(Position(moved), Position(next)));
+        await Error(await chosen.Request(HttpMethod.Get, path), HttpStatusCode.NotFound, "room_not_found");
+        AssertExit(await Ok(host.Request(HttpMethod.Post, path + "/exit", new { revision = Revision(next) })), Revision(next) + 1);
+        var automatic = await ReadTable(oldest);
+        Assert.Equal(1, HostSeat(automatic));
+        Assert.False(automatic.TryGetProperty("defaultNextHostSeat", out _));
+        Assert.True(JsonElement.DeepEquals(Position(moved), Position(automatic)));
+
+        Task<JsonElement> Join(User user) => Ok(user.Request(HttpMethod.Post, Api + "/join", link));
+        Task<JsonElement> ReadTable(User user) => Ok(user.Request(HttpMethod.Get, path));
+        async Task Choose(User user, long displayedRevision, int nextHostSeat) =>
+            AssertExit(await Ok(user.Request(HttpMethod.Post, path + "/exit", new { revision = displayedRevision, nextHostSeat })),
+                displayedRevision + 1);
+        static int Seat(JsonElement table) => table.GetProperty("seat").GetInt32();
+        static int HostSeat(JsonElement table) => table.GetProperty("hostSeat").GetInt32();
+    }
+
+    [Fact]
     public async Task ChessResignationOutOfTurnPreservesFinalPositionAndCannotBeReplayedOrReopened()
     {
         await using var server = PortalServer();
@@ -509,6 +613,7 @@ public sealed class BoardTableTests
             HttpStatusCode.BadRequest, "game_finished");
         await Error(await black.Request(HttpMethod.Post, path + "/exit", new { revision = Revision(played) }),
             HttpStatusCode.BadRequest, "game_finished");
+        Assert.False((await Ok(black.Request(HttpMethod.Get, path))).TryGetProperty("defaultNextHostSeat", out _));
         var read = await Ok(await peer.Request(HttpMethod.Get, path));
         Assert.Equal(Revision(played), Revision(read));
         Assert.True(JsonElement.DeepEquals(Position(played), Position(read)));

@@ -246,15 +246,16 @@ the same `Origin` accepted by the existing server policy.
 | `GET /api/board/tables/{id}` | Current committed table, only for a seated guest. |
 | `GET /api/board/chess/rating` | `{elo, ratedGames}` for the caller's verified account. No result or rating lookup by player ID. |
 | `POST /api/board/tables/{id}/moves` | `{revision, moveId}` → the committed table, after any bot replies. `moveId` is an opaque ID from `position.moves`. |
-| `POST /api/board/tables/{id}/exit` | `{revision}` → `{revision}` only. The caller leaves a waiting table or a live casual table without forfeiting. |
+| `POST /api/board/tables/{id}/exit` | `{revision, nextHostSeat?}` → `{revision}` only. The caller leaves a waiting table or a live casual table without forfeiting. |
 | `POST /api/board/tables/{id}/leave` | Legacy: `{revision}` → closes a waiting table or a live non-Chess table and returns the terminal table. |
 | `POST /api/board/tables/{id}/resign` | `{revision}` → a seated guest forfeits live Chess regardless of turn. |
 | `GET /api/board/resume?game={gameId}` | `{tableId}`: the guest's most recently created or joined unexpired table for the game, skipping closed or resigned tables, or `null`. |
 
 A table includes `id`, `game`, `variant`, `revision`, `status` (`waiting`, `playing`,
 `finished`, or `closed`), the caller's zero-based `seat`, the human `hostSeat`, `invite`,
-`seats`, and `position`. Seats contain only `seat`, `name`, `bot`, and `occupied`. The
-oldest remaining member is the host, even if another guest later fills a lower seat.
+`seats`, and `position`. Seats contain only `seat`, `name`, `bot`, and `occupied`.
+Unless explicitly promoted on exit, the earliest joined remaining member is the host,
+with seat order breaking ties. A host keeps the role if another guest fills a lower seat.
 While waiting, `position` is `null` and seated guests can share the 128-bit invite
 (32 hex characters). `invite` is `null` after the game starts. A table ID is not an invite.
 There is no public table list; nonmembers cannot read the seats or game state by guessing
@@ -301,6 +302,22 @@ The last human out closes the table and revokes its invite without awarding a wi
 post-exit table or invite is returned, and a departed guest cannot read the table unless
 they join again through an open waiting-table invite.
 
+For Board and Seated `/exit` only, a departing host can pass `nextHostSeat` to appoint
+another human member of that exact table, using the table ID and revision they saw.
+The host's table response includes top-level `defaultNextHostSeat` when exit is supported
+and another human remains: it is the earliest joined other member, with seat order
+breaking ties. It is omitted for others, sole-human hosts, and finished, closed or live
+rated tables. If the choice is omitted, host departure uses that default. An explicit
+promotion persists across reload, restart, other members' exits and joins; when that
+host departs, they can choose again or let the automatic order apply.
+
+An explicit `null`, noninteger, out-of-range seat, self, bot or vacant seat returns
+`400 invalid_request`; a choice from a nonhost returns `403 forbidden`. The exact
+outer revision check still applies (`409 stale_room`). On rejection the caller
+remains seated, with no fallback or change of host. Membership, host, any bot replies
+and the revision commit together. The choice is not accepted on `/leave`, `/resign`
+or `/next`.
+
 Legacy `/leave` records `endReason: "left"` and `endedBySeat` and does not remove any
 memberships. Live Chess rejects legacy `/leave` with `resign_required`; live rated Chess
 also rejects `/exit` with the same error rather than substituting a bot. Chess `/resign`
@@ -346,15 +363,16 @@ toward those limits.
 Hold’em, Jade Letters, Farkle, Backgammon, Big Two, Koi-Koi, and Jade Harbors
 support `POST /api/{game}/tables/{id}/exit`, where `{game}` is the API path
 (`poker`, `words`, `farkle`, `backgammon`, `big-two`, `koi-koi`, or `jade-harbors`).
-Send the current outer `{revision}`. Success returns only the new `{revision}`.
+Send `{revision, nextHostSeat?}`. Success returns only the new `{revision}`.
 The caller loses membership and can no longer resume or read that table.
 
 With humans remaining, an exit while waiting opens the seat and keeps the existing
 invite. An exit during play replaces the member with a bot on the same seat without
 restarting the game. The server commits the seat change and any bounded bot actions
-together; it does not automatically deal the next hand. The oldest remaining member
-becomes `hostSeat`, with seat order breaking ties. The last human out closes the
-table and revokes its invite. Navigating away does not give up a seat. The legacy
+together; it does not automatically deal the next hand. The same optional successor
+choice, host-only `defaultNextHostSeat` field and exact revision checks as [shared
+boards](#shared-boards) apply. The last human out closes the table and revokes its
+invite. Navigating away does not give up a seat. The legacy
 `/leave` endpoints still close the whole table and return the terminal projection.
 
 ## Play-chip Hold’em

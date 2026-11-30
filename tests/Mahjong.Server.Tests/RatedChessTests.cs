@@ -59,6 +59,10 @@ public sealed class RatedChessTests
         Assert.True(JsonElement.DeepEquals(playing, await Ok(Post(black, Board + "/join", new { invite }))));
         foreach (var operation in new[] { "exit", "leave" })
             await Fault(Post(white, path + "/" + operation, new { revision = 1 }), HttpStatusCode.BadRequest, "resign_required");
+        var liveHost = await Read(white, path);
+        RatedTable(liveHost, "playing", 1);
+        await Fault(Post(white, path + "/exit", new { revision = 1, nextHostSeat = 1 }), HttpStatusCode.BadRequest, "resign_required");
+        Assert.True(JsonElement.DeepEquals(liveHost, await Read(white, path)));
         Assert.True(JsonElement.DeepEquals(playing, await Read(black, path)));
 
         await Ok(Move(white, path, 1, "f2f3"));

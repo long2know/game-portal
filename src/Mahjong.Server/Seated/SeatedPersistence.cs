@@ -11,6 +11,7 @@ internal sealed class SeatedTableRow
     public int Players { get; init; }
     public bool Bots { get; init; } // Creation mode, not the current roster.
     public long Revision { get; init; }
+    public int? HostSeatOverride { get; init; }
     public long ExpiresAtTicks { get; init; }
     public string? Checkpoint { get; init; }
     public string? EndReason { get; init; }

@@ -66,6 +66,93 @@ public sealed class SeatedExitTests
             HttpStatusCode.TooManyRequests, "table_limit");
     }
 
+    [Fact]
+    public async Task HostChoiceCommitsWithMembershipAndSurvivesRestartAndRejoin()
+    {
+        const string api = "/portal/api/farkle";
+        await using var server = PortalServer();
+        await server.StartAsync();
+        var host = await Guest(server, "Leaving host");
+        var oldest = await Guest(server, "Automatic successor");
+        var chosen = await Guest(server, "Chosen successor");
+        var last = await Guest(server, "Last");
+        var created = await Post(host, api + "/tables", new { players = 4, bots = false });
+        var path = api + "/tables/" + created.Text("id");
+        var link = new { invite = created.Text("invite") };
+        Assert.False(created.TryGetProperty("defaultNextHostSeat", out _));
+        await Post(oldest, api + "/join", link);
+        var joined = await Post(chosen, api + "/join", link);
+        Assert.Equal(2, Number(joined, "seat"));
+        Assert.False(joined.TryGetProperty("defaultNextHostSeat", out _));
+        var before = await Read(host, path);
+        var revision = Revision(before);
+        Assert.Equal(1, Number(before, "defaultNextHostSeat"));
+
+        await Reject(host, revision - 1, 2, HttpStatusCode.Conflict, "stale_room");
+        await Reject(oldest, revision, 2, HttpStatusCode.Forbidden, "forbidden");
+        foreach (var target in new object?[] { null, 2.5, 0, 3, 4 })
+            await Reject(host, revision, target, HttpStatusCode.BadRequest, "invalid_request");
+        await Error(await host.Request(HttpMethod.Post, path + "/leave", new { revision, nextHostSeat = 2 }),
+            HttpStatusCode.BadRequest, "invalid_request");
+        await IgnoreSeatDelete(server, true);
+        await Reject(host, revision, 2, HttpStatusCode.Conflict, "stale_room");
+        await IgnoreSeatDelete(server, false);
+        Assert.True(JsonElement.DeepEquals(before, await Read(host, path)));
+
+        await Exit(host, path, revision, 2);
+        await Error(await host.Request(HttpMethod.Get, path), HttpStatusCode.NotFound, "room_not_found");
+        Assert.Null((await Read(host, api + "/resume")).Text("tableId"));
+        var promoted = await Read(chosen, path);
+        Assert.Equal(2, Number(promoted, "hostSeat"));
+        Assert.Equal(1, Number(promoted, "defaultNextHostSeat"));
+        Assert.Equal(revision + 1, Revision(promoted));
+        Assert.Equal(link.invite, promoted.Text("invite"));
+        Assert.False(promoted.AtSeat(0).GetProperty("occupied").GetBoolean());
+        Assert.True(JsonElement.DeepEquals(before.AtSeat(1), promoted.AtSeat(1)));
+        Assert.True(JsonElement.DeepEquals(before.AtSeat(2), promoted.AtSeat(2)));
+
+        await server.StopAsync();
+        server.SetClockOffset(-60);
+        await server.StartAsync();
+        Assert.True(JsonElement.DeepEquals(promoted, await Read(chosen, path)));
+        var returned = await Post(host, api + "/join", link);
+        Assert.Equal(0, Number(returned, "seat"));
+        Assert.Equal(2, Number(returned, "hostSeat"));
+        var live = await Post(last, api + "/join", link);
+        Assert.Equal("playing", live.Text("status"));
+        Assert.Equal(2, Number(live, "hostSeat"));
+
+        for (var index = 0; index < 31; index++)
+            await Post(chosen, api + "/tables", new { players = 2, bots = false });
+        await Error(await chosen.Request(HttpMethod.Post, api + "/tables", new { players = 2, bots = false }),
+            HttpStatusCode.TooManyRequests, "table_limit");
+
+        var turn = Position(await Read(host, path));
+        Assert.Equal(0, Number(turn, "turn"));
+        await Exit(last, path, Revision(live));
+        var retained = await Read(chosen, path);
+        Assert.Equal(2, Number(retained, "hostSeat"));
+        await Reject(chosen, Revision(retained), 3, HttpStatusCode.BadRequest, "invalid_request");
+        Assert.True(JsonElement.DeepEquals(retained, await Read(chosen, path)));
+        await Exit(chosen, path, Revision(retained), 0);
+        var newHost = await Read(host, path);
+        Assert.Equal(0, Number(newHost, "hostSeat"));
+        Assert.Equal(1, Number(newHost, "defaultNextHostSeat"));
+        Assert.True(newHost.AtSeat(2).GetProperty("bot").GetBoolean());
+        Assert.True(JsonElement.DeepEquals(turn, Position(newHost)));
+
+        await Exit(host, path, Revision(newHost));
+        var automatic = await Read(oldest, path);
+        Assert.Equal(1, Number(automatic, "hostSeat"));
+        Assert.False(automatic.TryGetProperty("defaultNextHostSeat", out _));
+        Assert.Equal(1, Number(Position(automatic), "turn"));
+        Assert.Equal(0, Number(Assert.Single(Position(automatic).GetProperty("recentTurns").EnumerateArray()), "seat"));
+
+        async Task Reject(User user, long displayedRevision, object? nextHostSeat, HttpStatusCode status, string code) =>
+            await Error(await user.Request(HttpMethod.Post, path + "/exit", new { revision = displayedRevision, nextHostSeat }),
+                status, code);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -272,6 +359,9 @@ public sealed class SeatedExitTests
         var after = await Read(users[1], path);
         Assert.True(JsonElement.DeepEquals(Position(before), Position(after)));
 
+        await Error(await users[1].Request(HttpMethod.Post, path + "/next", new { revision = Revision(after), nextHostSeat = 0 }),
+            HttpStatusCode.BadRequest, "invalid_request");
+        Assert.True(JsonElement.DeepEquals(after, await Read(users[1], path)));
         var next = await Post(users[1], path + "/next", new { revision = Revision(after) });
         Assert.Equal(2, Number(Position(next), "handNumber"));
         Assert.Equal(1, Number(Position(next), "actingSeat"));
@@ -293,9 +383,9 @@ public sealed class SeatedExitTests
         return (users, api + "/tables/" + table.Text("id"), table, invite);
     }
 
-    private static async Task Exit(User user, string path, long revision)
+    private static async Task Exit(User user, string path, long revision, int? nextHostSeat = null)
     {
-        var reply = await Post(user, path + "/exit", new { revision });
+        var reply = await Post(user, path + "/exit", nextHostSeat is null ? new { revision } : new { revision, nextHostSeat });
         var field = Assert.Single(reply.EnumerateObject());
         Assert.Equal("revision", field.Name);
         Assert.Equal(revision + 1, field.Value.GetInt64());

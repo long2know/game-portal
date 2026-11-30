@@ -13,6 +13,7 @@ internal sealed class BoardTableRow
     public bool Rated { get; init; }
     public string? BotDifficulty { get; init; }
     public long Revision { get; init; }
+    public int? HostSeatOverride { get; init; }
     public long ExpiresAtTicks { get; init; }
     public string? Checkpoint { get; init; }
     public string? EndReason { get; set; }
