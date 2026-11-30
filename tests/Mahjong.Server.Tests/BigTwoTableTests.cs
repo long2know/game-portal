@@ -140,7 +140,7 @@ public sealed class BigTwoTableTests
             Assert.Equal("playing", view.Text("status"));
             Assert.Equal(3, Revision(view));
             Assert.Null(view.Text("invite"));
-            AssertView(view, seat, first);
+            AssertView(view, seat, first, sharedTable: true);
             Assert.Equal(new[] { 13, 13, 13, 13 }, Counts(view));
             Assert.Null(SeatNumber(Position(view), "winnerSeat"));
             Assert.Equal(JsonValueKind.Null, Position(view).GetProperty("lastPlay").ValueKind);
@@ -167,7 +167,7 @@ public sealed class BigTwoTableTests
         await RejectMalformedActions(opener, path, diamond.Id);
 
         var played = await Post(opener, path + "/actions", open);
-        AssertView(played, first.Value, next);
+        AssertView(played, first.Value, next, sharedTable: true);
         Assert.Equal(4, Revision(played));
         Assert.Equal(12, Counts(played)[first.Value]);
         Assert.Equal(openingHand.Where(card => card.Id != diamond.Id), OwnCards(played));
@@ -179,12 +179,12 @@ public sealed class BigTwoTableTests
         Assert.True(JsonElement.DeepEquals(played, await Read(opener, path)));
 
         var following = await Read(users[next], path);
-        AssertView(following, next, next);
+        AssertView(following, next, next, sharedTable: true);
         Assert.Equal(OwnCards(views[next]), OwnCards(following));
         Assert.Equal(13, Masks(following).Length);
         Assert.True(Position(following).GetProperty("canPass").GetBoolean());
         var passed = await Post(users[next], path + "/actions", Pass(4));
-        AssertView(passed, next, (next + 1) % 4);
+        AssertView(passed, next, (next + 1) % 4, sharedTable: true);
         Assert.Equal(5, Revision(passed));
         Assert.True(JsonElement.DeepEquals(last, Position(passed).GetProperty("lastPlay")));
 
@@ -268,10 +268,9 @@ public sealed class BigTwoTableTests
     private static void AssertFields(JsonElement json, params string[] fields) =>
         Assert.Equal(fields.Order(StringComparer.Ordinal), json.EnumerateObject().Select(member => member.Name).Order(StringComparer.Ordinal));
 
-    private static void AssertView(JsonElement table, int seat, int? turn, int? winner = null)
+    private static void AssertView(JsonElement table, int seat, int? turn, int? winner = null, bool sharedTable = false)
     {
-        string[] fields = ["id", "revision", "status", "seat", "hostSeat", "seats", "invite", "position"];
-        AssertFields(table, table.Text("status") == "closed" ? [.. fields, "endReason"] : fields);
+        SeatedExitTests.AssertTableFields(table, sharedTable && seat == 0 && table.Text("status") == "playing" ? 1 : null);
         Assert.Null(table.Text("invite"));
         Assert.Equal(seat, table.GetProperty("seat").GetInt32());
         var position = Position(table);

@@ -139,7 +139,7 @@ public sealed class HarborsTableTests
         {
             var actor = Number(table.GetProperty("position"), "turnSeat");
             var before = await Read(users[actor], path);
-            var position = AssertPosition(before, actor);
+            var position = AssertPosition(before, actor, sharedTable: true);
             Assert.Equal(0, Number(position, "turn"));
             int? target = null;
             if (position.Text("phase") == "placePier" && Rows(position, "nodes").Any(node => Seat(node) == actor))
@@ -160,13 +160,13 @@ public sealed class HarborsTableTests
             if (target.HasValue)
                 for (var seat = 0; seat < users.Length; seat++)
                     if (seat != actor)
-                        Assert.Equal(holdings[seat], OwnResources(AssertPosition(await Read(users[seat], path), seat)));
+                        Assert.Equal(holdings[seat], OwnResources(AssertPosition(await Read(users[seat], path), seat, sharedTable: true)));
         }
 
         var read = await Task.WhenAll(users.Select(user => Read(user, path)));
         for (var seat = 0; seat < users.Length; seat++)
         {
-            var position = AssertPosition(read[seat], seat);
+            var position = AssertPosition(read[seat], seat, sharedTable: true);
             Assert.Equal("roll", position.Text("phase"));
             AssertSetup(position);
             Assert.Equal(holdings[seat], OwnResources(position));
@@ -176,10 +176,10 @@ public sealed class HarborsTableTests
         var rolled = await Act(users[roller], path, read[roller], new { kind = "roll" });
         var after = await Task.WhenAll(users.Select(user => Read(user, path)));
         Assert.True(JsonElement.DeepEquals(rolled, after[roller]));
-        var faces = AssertRoll(AssertPosition(rolled, roller));
+        var faces = AssertRoll(AssertPosition(rolled, roller, sharedTable: true));
         for (var seat = 0; seat < users.Length; seat++)
         {
-            var view = AssertPosition(after[seat], seat);
+            var view = AssertPosition(after[seat], seat, sharedTable: true);
             Assert.Equal(faces, AssertRoll(view));
             Assert.Equal(holdings[seat].Zip(Production(view, seat, faces.Sum()), (held, earned) => held + earned),
                 OwnResources(view));
@@ -248,7 +248,7 @@ public sealed class HarborsTableTests
         var actor = HarborsGame.View(checkpoint, 0).TurnSeat!.Value;
         var player = users[actor];
         var before = await Read(player, path);
-        var ready = AssertPosition(before, actor);
+        var ready = AssertPosition(before, actor, sharedTable: true);
         Assert.Equal(120, Number(ready, "turn"));
         Assert.True(Flag(ready.GetProperty("legalActions"), "canEndTurn"));
         var trade = Rows(ready.GetProperty("legalActions"), "trades").First();
@@ -259,7 +259,7 @@ public sealed class HarborsTableTests
         expected[give] -= cost;
         expected[take]++;
         var traded = await Act(player, path, before, new { kind = "trade", give, take });
-        Assert.Equal(expected, OwnResources(AssertPosition(traded, actor)));
+        Assert.Equal(expected, OwnResources(AssertPosition(traded, actor, sharedTable: true)));
 
         var finished = await Act(player, path, traded, new { kind = "endTurn" });
         Assert.Equal("finished", finished.Text("status"));
@@ -342,12 +342,11 @@ public sealed class HarborsTableTests
         await Error(await user.Request(HttpMethod.Post, path + "/actions", duplicate), HttpStatusCode.BadRequest, "invalid_request");
     }
 
-    private static JsonElement AssertPosition(JsonElement table, int viewer)
+    private static JsonElement AssertPosition(JsonElement table, int viewer, bool sharedTable = false)
     {
         Assert.Equal(viewer, Number(table, "seat"));
         Assert.Null(table.Text("invite"));
-        string[] fields = ["id", "revision", "status", "seat", "hostSeat", "seats", "invite", "position"];
-        AssertFields(table, table.Text("status") == "closed" ? [.. fields, "endReason"] : fields);
+        SeatedExitTests.AssertTableFields(table, sharedTable && viewer == 0 && table.Text("status") == "playing" ? 1 : null);
         Assert.All(Rows(table, "seats"), seat => AssertFields(seat, "seat", "name", "bot", "occupied"));
 
         var position = table.GetProperty("position");

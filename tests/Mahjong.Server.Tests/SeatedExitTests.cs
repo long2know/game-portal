@@ -427,6 +427,19 @@ public sealed class SeatedExitTests
         await command.ExecuteNonQueryAsync();
     }
 
+    internal static void AssertTableFields(JsonElement table, int? expectedNextHostSeat)
+    {
+        string[] fields = ["id", "revision", "status", "seat", "hostSeat", "seats", "invite", "position"];
+        if (table.Text("status") == "closed") fields = [.. fields, "endReason"];
+        if (expectedNextHostSeat is { } seat)
+        {
+            fields = [.. fields, "defaultNextHostSeat"];
+            Assert.Equal(seat, Number(table, "defaultNextHostSeat"));
+        }
+        Assert.Equal(fields.Order(StringComparer.Ordinal),
+            table.EnumerateObject().Select(member => member.Name).Order(StringComparer.Ordinal));
+    }
+
     private static JsonElement Position(JsonElement table) => table.GetProperty("position");
     private static int Number(JsonElement node, string key) => node.GetProperty(key).GetInt32();
     private static long Revision(JsonElement table) => table.GetProperty("revision").GetInt64();

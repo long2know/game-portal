@@ -150,7 +150,7 @@ public sealed class KoiKoiTableTests
 
         var users = new[] { host, peer };
         var views = await Task.WhenAll(users.Select(user => Read(user, path)));
-        var positions = views.Select((table, seat) => AssertPosition(table, seat)).ToArray();
+        var positions = views.Select((table, seat) => AssertPosition(table, seat, sharedTable: true)).ToArray();
         Assert.All(positions, position => Assert.Empty(RecentTurns(position)));
         Assert.All(views, table =>
         {
@@ -183,8 +183,8 @@ public sealed class KoiKoiTableTests
 
         var committed = await Post(users[actor], path + "/actions", move);
         Assert.Equal(2, Revision(committed));
-        var after = AssertPosition(committed, actor);
-        var other = AssertPosition(await Read(users[1 - actor], path), 1 - actor);
+        var after = AssertPosition(committed, actor, sharedTable: true);
+        var other = AssertPosition(await Read(users[1 - actor], path), 1 - actor, sharedTable: true);
         Assert.True(JsonElement.DeepEquals(after.GetProperty("drawnCard"), other.GetProperty("drawnCard")));
         Assert.Equal(CardIds(positions[1 - actor], "ownCards"), CardIds(other, "ownCards"));
         Assert.Equal(7, Cards(after, "ownCards").Length);
@@ -223,14 +223,14 @@ public sealed class KoiKoiTableTests
         await RestoreCheckpoint(server, started.Text("id"), checkpoint);
 
         var path = Api + "/tables/" + started.Text("id");
-        var before = AssertPosition(await Read(users[seat], path), seat);
+        var before = AssertPosition(await Read(users[seat], path), seat, sharedTable: true);
         var play = Assert.Single(before.At("legalActions", "plays").EnumerateArray(), play => Number(play, "cardId") == card);
         var playTargets = playTarget is int chosenTarget ? [chosenTarget] : play.GetProperty("targetIds").EnumerateArray()
             .Select(targetId => targetId.GetInt32()).ToArray();
         var pendingTable = await Post(users[seat], path + "/actions", new { revision = 1, action = PlayAction(card, playTarget) });
-        var pending = AssertPosition(pendingTable, seat);
+        var pending = AssertPosition(pendingTable, seat, sharedTable: true);
         var peerPending = await Read(users[1 - seat], path);
-        var peer = AssertPosition(peerPending, 1 - seat);
+        var peer = AssertPosition(peerPending, 1 - seat, sharedTable: true);
         Assert.Equal(2, Revision(pendingTable));
         Assert.Equal("draw", pending.Text("phase"));
         Assert.True(JsonElement.DeepEquals(pending.GetProperty("drawnCard"), peer.GetProperty("drawnCard")));
@@ -248,7 +248,7 @@ public sealed class KoiKoiTableTests
             HttpStatusCode.BadRequest, "illegal_action");
 
         var chosen = await Post(users[seat], path + "/actions", take);
-        var decision = AssertPosition(chosen, seat);
+        var decision = AssertPosition(chosen, seat, sharedTable: true);
         Assert.Equal(3, Revision(chosen));
         Assert.Equal("decision", decision.Text("phase"));
         var captured = CardIds(decision.GetProperty("seats")[seat], "captured");
@@ -261,7 +261,7 @@ public sealed class KoiKoiTableTests
         AssertTurn(decisionTurns[seat], seat, card, playTargets, drawn, [target]);
         Assert.True(JsonElement.DeepEquals(RecentTurns(before)[1 - seat], decisionTurns[1 - seat]));
         var peerDecision = await Read(users[1 - seat], path);
-        var peerView = AssertPosition(peerDecision, 1 - seat);
+        var peerView = AssertPosition(peerDecision, 1 - seat, sharedTable: true);
         Assert.Equal(3, Revision(peerDecision));
         Assert.True(JsonElement.DeepEquals(decision.GetProperty("recentTurns"), peerView.GetProperty("recentTurns")));
         Assert.Empty(CardIds(decision, "ownCards").Intersect(CardIds(peerView, "ownCards")));
@@ -272,7 +272,7 @@ public sealed class KoiKoiTableTests
         Assert.True(JsonElement.DeepEquals(peerDecision, await Read(users[1 - seat], path)));
 
         var pass = await Post(users[seat], path + "/actions", new { revision = 3, action = new { kind = "continue" } });
-        var continued = AssertPosition(pass, seat);
+        var continued = AssertPosition(pass, seat, sharedTable: true);
         Assert.Equal(4, Revision(pass));
         Assert.Equal("hand", continued.Text("phase"));
         Assert.Equal(1 - seat, Number(continued, "turnSeat"));
@@ -348,12 +348,11 @@ public sealed class KoiKoiTableTests
         ? new { kind = "play", cardId = card, targetId }
         : new { kind = "play", cardId = card };
 
-    private static JsonElement AssertPosition(JsonElement table, int viewer)
+    private static JsonElement AssertPosition(JsonElement table, int viewer, bool sharedTable = false)
     {
         Assert.Equal(viewer, Number(table, "seat"));
         Assert.Null(table.Text("invite"));
-        string[] tableFields = ["id", "revision", "status", "seat", "hostSeat", "seats", "invite", "position"];
-        AssertFields(table, table.Text("status") == "closed" ? [.. tableFields, "endReason"] : tableFields);
+        SeatedExitTests.AssertTableFields(table, sharedTable && viewer == 0 && table.Text("status") == "playing" ? 1 : null);
         Assert.All(table.GetProperty("seats").EnumerateArray(), seat => AssertFields(seat, "seat", "name", "bot", "occupied"));
         var position = Position(table);
         AssertFields(position, "phase", "turnSeat", "dealerSeat", "round", "totalRounds", "field", "stockCount",
