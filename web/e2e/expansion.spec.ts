@@ -31,6 +31,7 @@ type KoiAction = { kind: "play"; cardId: number; targetId?: number } | { kind: "
   | { kind: "score" } | { kind: "continue" };
 type Poker = {
   handNumber: number; actingSeat: number | null; ownCards: Card[]; board: Card[];
+  potChips: number; seats: { seat: number; stack: number }[];
   legalActions: { raise?: { minTo: number; maxTo: number }; canFold: boolean; canCheck: boolean; callAmount: number | null } | null;
   result: { reason: number; showdownHands: { seat: number; cards: Card[] }[] } | null; matchWinnerSeat: number | null;
 };
@@ -1627,6 +1628,129 @@ test.describe("mounted Jade Court expansion", () => {
     await expect(center).toHaveText("A1");
     await expect(wordSquare(board, 5, 6, 11)).toHaveText("T1");
     await expect(page.getByText("Last move: Seat 1 played AT (+2).")).toBeVisible();
+  });
+
+  for (const players of [4, 6]) {
+    test(`Hold’em deals ${players} illustrated seats without exposing opponents’ cards`, async ({ page, baseURL }, info) => {
+      const url = (path: string) => new URL(path, baseURL).href;
+      const assets = new URL(url("assets/"));
+      const isCast = (href: string) => href.startsWith(assets.href) && /\/holdem-cast-[\w-]+\.svg$/.test(href);
+      const artRequests: string[] = [];
+      page.on("request", request => { if (isCast(request.url())) artRequests.push(request.url()); });
+      await page.goto(url("holdem/"));
+      const picker = page.getByRole("combobox", { name: "Players", exact: true });
+      await expect(picker).toHaveValue("2");
+      if (players === 4) {
+        await expect(picker).toHaveAccessibleDescription(/2–6 players.*select 4 players.*three bots or invite three friends/);
+        await expect(picker.locator("option")).toHaveText(["2 players", "3 players", "4 players", "5 players", "6 players"]);
+        await targets(picker);
+      }
+      await picker.selectOption({ label: `${players} players` });
+      await expect(button(page, "Invite friends")).toBeEnabled();
+      expect(artRequests).toEqual([]);
+      const game = url("api/poker/tables");
+      const created = watch(page, game);
+      const painted = page.waitForResponse(response => isCast(response.url()));
+      await button(page, "Play with bots").tap();
+      const response = await created;
+      expect(response.request().postDataJSON()).toEqual({ players, bots: true });
+      const opening = await body<Table<Poker>>(response);
+      const { position } = opening;
+      expect(opening).toMatchObject({ status: "playing", position: { actingSeat: opening.seat, result: null } });
+      expect(opening.seats.filter(seat => seat.bot)).toHaveLength(players - 1);
+      const portraitFile = await painted;
+      expect(portraitFile.ok()).toBe(true);
+
+      const roster = page.getByRole("list", { name: "Seats and chip counts" });
+      const seats = roster.getByRole("listitem");
+      await expect(seats).toHaveCount(players);
+      const portraits = roster.locator(".poker-portrait use");
+      await expect(portraits).toHaveCount(players);
+      const ink = () => portraits.evaluateAll(uses => uses.map(use => {
+        const art = use.closest("svg")!;
+        const { width, height } = (use as SVGGraphicsElement).getBBox();
+        return {
+          href: use.getAttribute("href")!,
+          painted: width > 0 && height > 0 && art.getBoundingClientRect().width >= 32,
+          decorative: art.getAttribute("aria-hidden") === "true" && art.getAttribute("focusable") === "false",
+        };
+      }));
+      await expect.poll(async () => (await ink()).every(item => item.painted && item.decorative)).toBe(true);
+      const portraitsBySeat = (await ink()).map(item => item.href);
+      expect(new Set(portraitsBySeat).size).toBe(players);
+      expect(portraitsBySeat.every(href => href.startsWith(`${portraitFile.url()}#`))).toBe(true);
+      await expect(roster.locator(".poker-seat-name")).toHaveText(position.seats.map(({ seat }) =>
+        seat === opening.seat ? "You" : opening.seats.find(item => item.seat === seat)!.name));
+      await expect(roster.locator(".poker-stack")).toHaveText(position.seats.map(({ stack }) => `${stack} chips`));
+      await expect(roster.locator("[data-acting]")).toContainText("To act");
+      await expect(roster.locator("[data-acting]").locator(".poker-seat-name")).toHaveText("You");
+      await expect(page.getByText("Your turn", { exact: true })).toBeVisible();
+      const pot = page.getByText(`${position.potChips} chips in the pot`, { exact: true });
+      await expect(pot).toBeVisible();
+      const community = page.getByRole("group", { name: "Community cards" });
+      await expect(community.getByRole("img")).toHaveCount(0);
+      await expect(pokerCards(page)).toHaveCount(2);
+      for (const card of position.ownCards) {
+        await expect(pokerCards(page).and(page.getByRole("img", { name: cardName(card.rank, suitNames[card.suit]), exact: true }))).toBeVisible();
+      }
+      await expect(roster.getByRole("img", { name: "Face-down card", exact: true })).toHaveCount(2 * (players - 1));
+      await expect(roster.getByRole("img")).toHaveCount(2 * (players - 1));
+
+      const amount = position.legalActions!.callAmount;
+      const action = button(page, amount === null ? "Check" : `Call ${amount}`);
+      const leave = button(page, "Leave table");
+      const actions = [action, ...(position.legalActions!.canFold ? [button(page, "Fold")] : []),
+        ...(position.legalActions!.raise ? [button(page, "Raise")] : [])];
+      await targets(leave, ...actions);
+      await fits(page);
+      if (players === 6) await roster.scrollIntoViewIfNeeded();
+      await expect(roster).toBeInViewport({ ratio: 1 });
+      await page.screenshot({ path: info.outputPath(`holdem-${players}-seats-320.png`), fullPage: true });
+      if (players === 6) {
+        await action.scrollIntoViewIfNeeded();
+        await expect(action).toBeInViewport({ ratio: 1 });
+        await page.setViewportSize({ width: 740, height: 320 });
+        await page.evaluate(() => scrollTo(0, 0));
+        await fits(page);
+        await targets(leave, ...actions);
+        for (const item of [pot, community, pokerCards(page).first(), ...actions]) {
+          await expect(item).toBeInViewport({ ratio: 1 });
+        }
+        await page.screenshot({ path: info.outputPath("holdem-six-short-landscape.png"), fullPage: true });
+      }
+      const acted = watch(page, `${game}/${opening.id}/actions`);
+      await action.tap();
+      const turn = await acted;
+      expect(turn.request().postDataJSON()).toEqual({
+        revision: opening.revision, action: { kind: amount === null ? "check" : "call" },
+      });
+      const saved = await body<Table<Poker>>(turn);
+      expect(saved.revision).toBe(opening.revision + 1);
+      const resumed = watch(page, `${game}/${opening.id}`, "GET");
+      await page.reload();
+      expect(await body<Table<Poker>>(await resumed)).toMatchObject({ seat: opening.seat, revision: saved.revision });
+      await expect.poll(async () => (await ink()).map(item => item.href)).toEqual(portraitsBySeat);
+    });
+  }
+
+  test("private Hold’em opens the selected four human seats and keeps the invite link", async ({ page, baseURL }) => {
+    const url = (path: string) => new URL(path, baseURL).href;
+    await page.goto(url("holdem/"));
+    await page.getByRole("textbox", { name: "Display name" }).fill("Willow");
+    const picker = page.getByRole("combobox", { name: "Players", exact: true });
+    await picker.selectOption({ label: "4 players" });
+    const created = watch(page, url("api/poker/tables"));
+    await button(page, "Invite friends").tap();
+    const response = await created;
+    expect(response.request().postDataJSON()).toEqual({ players: 4, bots: false });
+    const waiting = await body<Table<null>>(response);
+    expect(waiting).toMatchObject({ status: "waiting", position: null });
+    await expect(page.locator(".waiting-roster li")).toHaveText(["Willow · You · Host", "Open seat 2", "Open seat 3", "Open seat 4"]);
+    const invitation = new URL(url("holdem/"));
+    invitation.hash = new URLSearchParams({ invite: waiting.invite! }).toString();
+    await expect(page.getByRole("textbox", { name: "Invite link" })).toHaveValue(invitation.href);
+    await expect(button(page, "Invite players")).toBeEnabled();
+    await fits(page);
   });
 
   test("Hold’em uses street totals and a seated next-hand control against a bot", async ({ page, baseURL }, info) => {

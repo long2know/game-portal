@@ -21,6 +21,7 @@ type Options<P, A> = {
   endpoint: "poker" | "words" | "farkle" | "backgammon" | "big-two" | "koi-koi" | "jade-harbors";
   playerCounts: number[];
   view: (play: (action: A) => void, next: () => void) => MatchView<P>;
+  setupHint?: string;
   study?: HTMLElement;
   guide?: HTMLElement;
 };
@@ -88,12 +89,17 @@ export class Multiplayer<P, A extends object> {
     labels();
     this.players.addEventListener("change", labels);
     for (const control of this.setupActions) control.type = "submit";
+    const hint = el("p", "muted", inviteOnly ? "Join with the name your friends will see." : options.setupHint ??
+      (options.game === "big-two" ? "Play with three bots, or share a private invitation for four human seats." :
+        options.game === "jade-harbors" ? "Play with two bots, or invite two friends to fill the three seats." :
+          "Start with a bot or share a private invitation."));
+    if (!inviteOnly && options.setupHint) {
+      hint.id = `${options.game}-setup-hint`;
+      this.players.setAttribute("aria-describedby", hint.id);
+    }
     this.setup = el("form", "setup-form",
       el("h2", "", inviteOnly ? "A friend saved you a seat." : "Set the table."),
-      el("p", "muted", inviteOnly ? "Join with the name your friends will see." : options.game === "big-two" ?
-        "Play with three bots, or share a private invitation for four human seats." : options.game === "jade-harbors" ?
-          "Play with two bots, or invite two friends to fill the three seats." : "Start with a bot or share a private invitation."),
-      field("Display name", this.name),
+      hint, field("Display name", this.name),
       ...(inviteOnly || options.playerCounts.length < 2 ? [] : [field("Players", this.players)]),
       el("div", "setup-actions", ...this.setupActions));
     this.setup.addEventListener("submit", event => {

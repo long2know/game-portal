@@ -1,5 +1,5 @@
 import "./holdem.css";
-import { button, el, text } from "../dom";
+import { button, el, svg, text } from "../dom";
 import type { PortalHost } from "../host";
 import { cardFace, suits } from "./cards";
 import { Multiplayer, nameAt } from "./multiplayer";
@@ -26,9 +26,17 @@ type Action = { kind: "fold" | "check" | "call" | "bet" | "raise"; to?: number }
 const streets = ["Preflop", "Flop", "Turn", "River"];
 const categories = ["High card", "One pair", "Two pair", "Three of a kind", "Straight", "Flush",
   "Full house", "Four of a kind", "Straight flush"];
+const cast = ["fox", "rabbit", "tanuki", "dragon", "crane", "otter"] as const;
+const castSheet = new URL("./holdem-cast.svg?no-inline", import.meta.url).href;
 
 function cards(projected: Card[]): HTMLElement[] {
   return projected.map(card => cardFace({ rank: card.rank, suit: suits[card.suit] }));
+}
+
+function portrait(index: number): SVGSVGElement {
+  const art = svg("svg", { class: "poker-portrait", viewBox: "0 0 48 48", "aria-hidden": "true", focusable: "false" });
+  art.append(svg("use", { href: `${castSheet}#${cast[index]}` }));
+  return art;
 }
 
 function view(play: (action: Action) => void, next: () => void): MatchView<Position> {
@@ -131,22 +139,26 @@ function view(play: (action: Action) => void, next: () => void): MatchView<Posit
 
 function renderSeat(table: MultiplayerTable<Position>, position: Position, seat: Seat): HTMLElement {
   const { seat: index } = seat;
+  const name = nameAt(table, index);
+  const acting = position.actingSeat === index;
   const shown = position.result?.showdownHands.find(item => item.seat === index);
   const marks = [
+    acting ? "To act" : "",
     index === position.buttonSeat ? "Dealer" : "",
     index === position.smallBlindSeat ? "Small blind" : "",
     index === position.bigBlindSeat ? "Big blind" : "",
     seat.folded ? "Folded" : seat.isAllIn ? "All-in" : !seat.dealtIn ? "Sitting out" : "",
+    seat.streetCommitted ? `${seat.streetCommitted} in this street` : "",
   ].filter(Boolean);
   const row = el("li", "poker-seat",
-    el("strong", "", nameAt(table, index)),
-    el("p", "poker-stack", `${seat.stack} chips`, seat.streetCommitted ? ` · ${seat.streetCommitted} in this street` : ""),
-    el("p", "feature-hint", marks.join(" · ")));
-  row.toggleAttribute("data-acting", position.actingSeat === index);
+    el("div", "poker-nameplate", portrait(index),
+      el("div", "", el("strong", "poker-seat-name", name), el("p", "poker-stack", `${seat.stack} chips`))));
+  if (marks.length) row.append(el("p", "feature-hint", marks.join(" · ")));
+  row.toggleAttribute("data-acting", acting);
   if (index !== table.seat && seat.dealtIn) {
     const privateCards = el("div", "poker-seat-cards", ...(shown ? cards(shown.cards) : [cardFace(), cardFace()]));
     privateCards.setAttribute("role", "group");
-    privateCards.setAttribute("aria-label", `${nameAt(table, index)}’s cards`);
+    privateCards.setAttribute("aria-label", `${name}’s cards`);
     row.append(privateCards);
   }
   if (shown) row.append(el("p", "feature-hint", categories[shown.rank.category] ?? "Shown hand"));
@@ -154,5 +166,8 @@ function renderSeat(table: MultiplayerTable<Position>, position: Position, seat:
 }
 
 export function mount(host: PortalHost): void {
-  new Multiplayer(host, { game: "holdem", endpoint: "poker", playerCounts: [2, 3, 4, 5, 6], view });
+  new Multiplayer(host, {
+    game: "holdem", endpoint: "poker", playerCounts: [2, 3, 4, 5, 6], view,
+    setupHint: "Choose 2–6 players, including you. For four, select 4 players, then play with three bots or invite three friends.",
+  });
 }
