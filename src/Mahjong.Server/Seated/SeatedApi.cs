@@ -10,7 +10,7 @@ internal static class SeatedApi
     private sealed record ActionRequest<TAction>(long Revision, TAction Action);
 
     public static void Map<TAction>(WebApplication app, SeatedRules rules, TryReadAction<TAction> parse,
-        Func<string, int, bool, TAction, CancellationToken, SeatedTurn> apply, SeatedCommand? next = null)
+        Func<string, int, IReadOnlySet<int>, TAction, CancellationToken, SeatedTurn> apply, SeatedCommand? next = null)
     {
         var routes = app.MapGroup("/api/" + rules.Game);
         routes.MapPost("/tables", (HttpContext context, SeatedTables tables) => ForGuestAsync(context, true,
@@ -33,7 +33,14 @@ internal static class SeatedApi
                 if (await HttpApi.ReadJsonAsync(context, body => ReadAction(body, parse)) is not { } request)
                     return Invalid();
                 return Json(await tables.ChangeAsync(rules, guest.Id, id, request.Revision,
-                    (checkpoint, seat, bots, token) => apply(checkpoint, seat, bots, request.Action, token), stop));
+                    (checkpoint, seat, humans, token) => apply(checkpoint, seat, humans, request.Action, token), stop));
+            })).RequireRateLimiting(Write);
+        routes.MapPost("/tables/{id}/exit", (string id, HttpContext context, SeatedTables tables) =>
+            ForGuestAsync(context, true, async (guest, stop) =>
+            {
+                if (!IsKey(id)) return Missing();
+                return await HttpApi.ReadJsonAsync(context, ReadRevision) is { } request
+                    ? Json(new RevisionRequest(await tables.ExitAsync(rules, guest.Id, id, request.Revision, stop))) : Invalid();
             })).RequireRateLimiting(Write);
         routes.MapPost("/tables/{id}/leave", (string id, HttpContext context, SeatedTables tables) =>
             ForGuestAsync(context, true, async (guest, stop) =>

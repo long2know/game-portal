@@ -4,6 +4,8 @@
 .match-title h1 { margin-block: 4px 3px; font-size: clamp(2.2rem, 5.6vw, 3.65rem); }
 .match-variant, .match-note { color: var(--muted); font-size: .84rem; }
 .match-state { display: grid; justify-items: start; gap: 4px; }
+.match-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 5px; }
+.match-actions:not(:has(button:not([hidden]))) { display: none; }
 .turn-badge {
   display: inline-flex; gap: 9px; align-items: center; max-width: 100%;
   padding: 5px 11px; border: 1px solid #778772; border-radius: 999px; background: #243b30; color: var(--ivory);
@@ -43,6 +45,7 @@
 @media (min-width: 640px) {
   .match-head { grid-template-columns: minmax(0, 1fr) minmax(0, 45%); align-items: end; }
   .match-state { justify-items: end; text-align: right; }
+  .match-actions { justify-content: end; }
 }
 @media (min-width: 720px) {
   .match-layout { grid-template-columns: minmax(0, 1.85fr) minmax(218px, 1fr); grid-template-areas: "head head" "board rail"; }

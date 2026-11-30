@@ -39,9 +39,12 @@ A sole human host can restart a bot match in place or explicitly abandon the roo
 without a reservation; an ordinary leave from an ongoing match still reserves the seat.
 The [public Mahjong list](protocol.md#http) also shows full waiting and live public
 tables with a claimable bot. Use `joinRoom` with `takeBot:true` to take one. A human
-who explicitly hands off to a bot with `leaveRoom` and `replaceWithBot:true` loses
-their save for that table; the shared hand continues for its remaining members.
-This does not change private player invite eligibility or acceptance.
+who uses `leaveRoom` with `replaceWithBot:true` in `playing` or `betweenHands`
+permanently gives up their seat if another human remains. The same match continues
+and the departing host role transfers. The attached host can `makePublic` with
+`{roomId,expectedRoomRevision}` while waiting, playing, or between hands. This
+preserves the match and revokes the share link. Listing and admission remain
+unavailable between hands. Recipient-bound invites are unchanged.
 
 ## Continue playing
 
@@ -185,36 +188,55 @@ the same `Origin` accepted by the existing server policy.
 
 | Method and path | Body and result |
 | --- | --- |
-| `GET /api/board/games` | Public catalog `{games}`; entries include `id`, `name`, `description`, `playerCounts`, and `variants` (`id` and `label`). |
+| `GET /api/board/games` | Public catalog `{games}`; entries include `id`, `name`, `description`, `playerCounts`, and `variants` (`id` and `label`). Chess setup adds `?game=chess` to the same request for `chessBotLevels`. |
 | `POST /api/board/tables` | `{game, variant, players, bots, botDifficulty?}` → a new table with the creator in seat 0. `bots: true` fills every other seat and starts immediately. |
-| `POST /api/board/join` | `{invite}` → a table for the requesting guest. The final human to join starts the game. Valid member rejoin is idempotent. |
+| `POST /api/board/join` | `{invite}` → take the lowest open seat. The final human to join starts the game. Valid member rejoin is idempotent. |
 | `GET /api/board/tables/{id}` | Current committed table, only for a seated guest. |
 | `POST /api/board/tables/{id}/moves` | `{revision, moveId}` → the committed table, after any bot replies. `moveId` is an opaque ID from `position.moves`. |
-| `POST /api/board/tables/{id}/leave` | `{revision}` → closes a waiting table or a live non-Chess table. |
+| `POST /api/board/tables/{id}/exit` | `{revision}` → `{revision}` only. The caller leaves a waiting or live table without forfeiting. |
+| `POST /api/board/tables/{id}/leave` | Legacy: `{revision}` → closes a waiting table or a live non-Chess table and returns the terminal table. |
 | `POST /api/board/tables/{id}/resign` | `{revision}` → a seated guest forfeits live Chess regardless of turn. |
 | `GET /api/board/resume?game={gameId}` | `{tableId}`: the guest's most recently created or joined unexpired table for the game, skipping closed or resigned tables, or `null`. |
 
 A table includes `id`, `game`, `variant`, `revision`, `status` (`waiting`, `playing`,
-`finished`, or `closed`), the caller's zero-based `seat`, `invite`, `seats`, and `position`. Seats contain
-only `seat`, `name`, `bot`, and `occupied`. While waiting, `position` is `null` and seated
-guests can share the 128-bit invite (32 hex characters). `invite` is `null` after the game
-starts. A table ID is not an invite. There is no public table list; nonmembers cannot read
-the seats or game state by guessing an ID. The position is the selected rules module's
-public board and legal options, never its checkpoint or any raw guest identifiers.
+`finished`, or `closed`), the caller's zero-based `seat`, the human `hostSeat`, `invite`,
+`seats`, and `position`. Seats contain only `seat`, `name`, `bot`, and `occupied`. The
+oldest remaining member is the host, even if another guest later fills a lower seat.
+While waiting, `position` is `null` and seated guests can share the 128-bit invite
+(32 hex characters). `invite` is `null` after the game starts. A table ID is not an invite.
+There is no public table list; nonmembers cannot read the seats or game state by guessing
+an ID. The position is the selected rules module's public board and legal options, never
+its checkpoint or any raw guest identifiers.
 
 Chess bot tables accept and return `botDifficulty` (`easy`, `standard`, or `hard`).
-Omitting it defaults to `standard`, including on saves created before the difficulty option.
-Human Chess and all other games reject the field and do not return it.
+Omitting it defaults to `standard`, including on saves created before the difficulty option
+and when a bot takes over a human seat. Human-only Chess and all other games reject the
+field on creation and do not return it.
 
-Closing a table records `endReason: "left"` and `endedBySeat`. Live Chess requires resignation
-instead, which records `status: "finished"` and `result: {cause: "resignation", loserSeat, winnerSeat}`.
-Both operations revoke the invite, preserve the last public board (if started) without legal
-actions, and leave the terminal table readable by members. Naturally finished games cannot
-be closed or resigned. Navigating away does not close or resign a table.
+With `?game=chess`, the catalog adds `chessBotLevels: [{id, minElo, maxElo, targetElo}]`.
+This includes only presets whose `targetElo` the configured engine advertises support for,
+and is empty if that support is unavailable. Clients can still use the same preset IDs
+without showing numbers when the field or a level is absent. The bounds describe
+[Stockfish target bands](portal-engines.md#stockfish-as-an-optional-process), not measured
+strength or player ratings. Bot matches and the managed fallback are unrated.
 
-Revision starts at 0 and advances once per new seat, accepted human move, or exit. Each move and
-its bot replies are committed as one revision; reload using `GET` on any conflict. Bots
-take at most one seating round per move, outside the SQLite write transaction. If a bot
+`/exit` removes the caller's saved membership only on that table. With humans remaining,
+a waiting seat opens without changing the invite; a live seat becomes a bot on the same
+board. If it is a bot's turn, legal bot replies are settled before the revision is committed.
+The last human out closes the table and revokes its invite without awarding a win. No
+post-exit table or invite is returned, and a departed guest cannot read the table unless
+they join again through an open waiting-table invite.
+
+Legacy `/leave` records `endReason: "left"` and `endedBySeat` and does not remove any
+memberships. Live Chess rejects legacy `/leave` with `resign_required`. Chess `/resign`
+records `status: "finished"` and `result: {cause: "resignation", loserSeat, winnerSeat}`.
+Both operations revoke the invite, preserve the last public board (if started) without
+legal actions, and leave the terminal table readable by members. Naturally finished games
+cannot be closed, exited, or resigned. Navigating away does not end a table or vacate a seat.
+
+Revision starts at 0 and advances once per new seat, accepted human move, or ending action.
+A move or exit and its bot replies are committed as one revision; reload using `GET` on any
+conflict. Bots take at most one seating round, outside the SQLite write transaction. If a bot
 doesn't return a legal move, the server logs the fallback and applies the first legal
 option. `Portal__StockfishPath` is an optional operator filesystem path; Chess can choose a
 legal fallback without a Stockfish process.
@@ -235,10 +257,27 @@ mutation JSON at 4 KiB. Authenticated reads have a separate per-guest quota for 
 every 2–3 seconds through shared proxies; Mahjong quotas are unchanged.
 
 Waiting tables expire after 24 hours without a join; started tables expire seven days
-after starting or the last move. Polling and idempotent rejoin do not extend expiry.
-Each guest can own up to 32 unexpired tables, with a shared limit of 512. Creating a
-new table does not evict earlier tables or change their memberships. Explicitly closed
-or resigned tables remain readable for 24 hours and do not count toward those limits.
+after starting or the last move. Polling, idempotent rejoin, and departures without a move
+do not extend expiry. A guest already hosting 32 unexpired tables cannot create another,
+and there is a shared limit of 512. Creating a new table does not evict earlier tables or
+change their memberships. Closed or resigned tables expire after 24 hours and do not count
+toward those limits.
+
+## Seated table exits
+
+Hold’em, Jade Letters, Farkle, Backgammon, Big Two, Koi-Koi, and Jade Harbors
+support `POST /api/{game}/tables/{id}/exit`, where `{game}` is the API path
+(`poker`, `words`, `farkle`, `backgammon`, `big-two`, `koi-koi`, or `jade-harbors`).
+Send the current outer `{revision}`. Success returns only the new `{revision}`.
+The caller loses membership and can no longer resume or read that table.
+
+With humans remaining, an exit while waiting opens the seat and keeps the existing
+invite. An exit during play replaces the member with a bot on the same seat without
+restarting the game. The server commits the seat change and any bounded bot actions
+together; it does not automatically deal the next hand. The oldest remaining member
+becomes `hostSeat`, with seat order breaking ties. The last human out closes the
+table and revokes its invite. Navigating away does not give up a seat. The legacy
+`/leave` endpoints still close the whole table and return the terminal projection.
 
 ## Play-chip Hold’em
 
@@ -256,7 +295,7 @@ chips and play at fixed 5/10 blinds; there are no payments, rebuys, or ratings.
 | `POST /api/poker/tables/{id}/next` | `{revision}`. Any seated guest can deal after a hand settles and before the match is complete. |
 | `POST /api/poker/tables/{id}/leave` | `{revision}` closes a waiting or playing table and revokes its invite. It does not award chips or change a prior settlement. |
 
-The response is `{id, revision, status, seat, seats, invite, position, endReason?}`. Seat rows
+The response is `{id, revision, status, seat, hostSeat, seats, invite, position, endReason?}`. Seat rows
 use the board seat shape. Waiting tables have an invite and `position: null`; active and
 terminal tables return no invite. `position` is the engine's [`HoldemView`](holdem-rules.md),
 only with cards and options authorized for the viewer. Card ranks/suits, streets, and other
@@ -332,7 +371,7 @@ responses apply under the configured mount.
 | `POST /api/big-two/tables/{id}/actions` | `{revision, action}` with `{kind: "play", cards: [cardId, ...]}` or `{kind: "pass"}`. |
 | `POST /api/big-two/tables/{id}/leave` | `{revision}` closes a waiting or playing table with `endReason: "left"` and no winner. |
 
-The table envelope is `{id, revision, status, seat, seats, invite, position, endReason?}`,
+The table envelope is `{id, revision, status, seat, hostSeat, seats, invite, position, endReason?}`,
 as for Hold'em. Waiting tables have `position: null` and an invite; once play starts
 the invite is `null`. There is no `/next` endpoint: create a new table for another hand.
 Use the **outer** `revision`; a human action plus at most three bot actions commits
@@ -375,7 +414,7 @@ configured mount.
 | `POST /api/koi-koi/tables/{id}/next` | `{revision}`. Either seated guest can start the next round when `canNextRound` is true. |
 | `POST /api/koi-koi/tables/{id}/leave` | `{revision}` closes a waiting or playing table without awarding points or creating a new result. |
 
-The envelope is `{id, revision, status, seat, seats, invite, position, endReason?}`.
+The envelope is `{id, revision, status, seat, hostSeat, seats, invite, position, endReason?}`.
 Waiting tables have an invite and `position: null`; once play starts, `invite` is `null`.
 Each accepted write and any bot reply commit as one revision. On `stale_room` (409),
 reload the exact table before retrying. Wrong-turn actions return `not_your_turn`;
@@ -463,7 +502,7 @@ and table lifetimes apply.
 | `POST /api/jade-harbors/tables/{id}/actions` | `{revision, action}` with an exact action shape from below. |
 | `POST /api/jade-harbors/tables/{id}/leave` | `{revision}` closes a waiting or playing table without awarding points; `endReason` is `"left"`. |
 
-Table responses use `{id, revision, status, seat, seats, invite, position, endReason?}`,
+Table responses use `{id, revision, status, seat, hostSeat, seats, invite, position, endReason?}`,
 with seat rows `{seat, name, bot, occupied}`. Waiting tables have an invite and
 `position: null`; after play begins `invite` is `null`. Always write with the
 **outer** `revision`. A human action and any bounded bot replies commit together,

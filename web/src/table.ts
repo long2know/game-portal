@@ -4,6 +4,7 @@ import type { ActorMoment, SeatCast } from "./actors";
 import { button, el, places, reconcile, text, wind } from "./dom";
 import { center, seatSpot, TableEffects } from "./effects";
 import { LastTurns, type PublicTurn } from "./last-turns";
+import { isOngoing } from "./mahjong-lifecycle";
 import { canManageMatch, rulesProfile, tableScore, twoTileKongRules } from "./mahjong-profile";
 import { meldKey, meldNames, publicMelds, setMelds } from "./melds";
 import { MeldViewer } from "./meld-viewer";
@@ -450,7 +451,7 @@ export class TableView {
     this.choices.classList.toggle("kong-claim", !!residue);
     this.pauseButton.hidden = room.status !== "playing" || self.seat !== room.hostSeat;
     this.pauseButton.disabled = !canAct;
-    this.optionsButton.hidden = !this.hooks.manage || !canManageMatch(state);
+    this.optionsButton.hidden = !this.hooks.manage || !(canManageMatch(state) || this.hooks.portal && isOngoing(state));
     this.optionsButton.disabled = !canAct;
     text(this.pauseButton, room.paused ? "Resume" : "Pause");
 

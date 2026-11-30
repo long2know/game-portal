@@ -1,5 +1,3 @@
-import type { Guest } from "../protocol";
-
 export interface Variant {
   id: string;
   label: string;
@@ -52,6 +50,18 @@ export interface Seat {
 
 export type BotDifficulty = "easy" | "standard" | "hard";
 
+export interface ChessBotLevel {
+  id: BotDifficulty;
+  minElo: number;
+  maxElo: number;
+  targetElo: number;
+}
+
+export interface BoardCatalog {
+  games: GameDefinition[];
+  chessBotLevels?: ChessBotLevel[];
+}
+
 export interface Table {
   id: string;
   game: string;
@@ -59,6 +69,7 @@ export interface Table {
   revision: number;
   status: "waiting" | "playing" | "finished" | "closed";
   seat: number;
+  hostSeat: number;
   invite: string | null;
   seats: Seat[];
   position: Position | null;
@@ -100,23 +111,5 @@ export function mountedJson(mount: string) {
       throw new ApiError(result?.error?.code ?? "unavailable");
     }
     return response.json();
-  };
-}
-
-export function portalApi(mount: string) {
-  const json = mountedJson(mount);
-  const tablePath = (id: string) => `api/board/tables/${encodeURIComponent(id)}`;
-  return {
-    guest: () => json<Guest>("api/guest", "POST", {}),
-    profile: (change: Partial<Pick<Guest, "displayName" | "preferences">>) => json<Guest>("api/profile", "PATCH", change),
-    games: () => json<{ games: GameDefinition[] }>("api/board/games"),
-    create: (game: string, variant: string, players: number, bots: boolean, botDifficulty?: BotDifficulty) =>
-      json<Table>("api/board/tables", "POST", { game, variant, players, bots, botDifficulty }),
-    join: (invite: string) => json<Table>("api/board/join", "POST", { invite }),
-    resume: (game: string) => json<{ tableId: string | null }>(`api/board/resume?game=${encodeURIComponent(game)}`),
-    read: (id: string, signal?: AbortSignal) => json<Table>(tablePath(id), "GET", undefined, signal),
-    move: (id: string, revision: number, moveId: string) => json<MoveReply>(`${tablePath(id)}/moves`, "POST", { revision, moveId }),
-    end: (id: string, revision: number, action: "leave" | "resign") =>
-      json<Table>(`${tablePath(id)}/${action}`, "POST", { revision }),
   };
 }

@@ -235,7 +235,7 @@ internal static class Wire
                 && !(abandon && replaceWithBot)
                 ? new(op, roomId, Flag: abandon, Revision: revision, ReplaceWithBot: replaceWithBot) : null;
         }
-        if (op is "start" or "nextHand" or "rematch" or "restartMatch")
+        if (op is "start" or "nextHand" or "rematch" or "restartMatch" or "makePublic")
             return Fields(payload, "roomId", "expectedRoomRevision") ? new(op, roomId, Revision: revision) : null;
         var flagField = op switch { "setReady" => "ready", "setPaused" => "paused", "setBot" => "enabled", _ => null };
         if (flagField is null || !payload.Get(flagField).TryFlag(out var flag)) return null;

@@ -55,7 +55,8 @@ class LanternTable {
     start: () => { const room = this.bound(); if (room) this.command({ op: "start", payload: room }); },
     invite: () => this.openInvite(),
     invitePlayers: fromPortal ? opener => this.social?.open(opener, true) : undefined,
-    leave: () => this.leave(),
+    makePublic: fromPortal ? opener => this.openWaitingTableDialog("makePublic", opener) : undefined,
+    leave: opener => fromPortal ? this.openWaitingTableDialog("leave", opener) : this.leave(),
   });
   private readonly session = new TableSession({
     change: event => this.render(event?.effects ?? false),
@@ -366,9 +367,9 @@ class LanternTable {
     this.audio.preview();
   }
 
-  private setOverlayActions(controls: HTMLButtonElement[]): void {
-    this.overlayActions = available => controls.forEach(control => { control.disabled = !available; });
-    this.overlayActions(this.session.available && !this.profileBusy);
+  private setOverlayActions(update: (available: boolean) => void): void {
+    this.overlayActions = update;
+    update(this.session.available && !this.profileBusy && !this.handoffFailed);
   }
 
   private async loadTable(): Promise<void> {
@@ -410,7 +411,8 @@ class LanternTable {
   private openCreate(): void {
     void this.openForm(({ showCreate }) => {
       if (!this.session.available || this.session.savedRoomId) return;
-      this.setOverlayActions([showCreate(this.modal, newTableRules, fromPortal, payload => void this.enter({ op: "createRoom", payload }))]);
+      const create = showCreate(this.modal, newTableRules, fromPortal, payload => void this.enter({ op: "createRoom", payload }));
+      this.setOverlayActions(available => { create.disabled = !available; });
     });
   }
 
@@ -476,6 +478,26 @@ class LanternTable {
       showShareLink(this.modal, fromPortal ? mahjongPath : appPath, this.session.snapshot));
   }
 
+  private tableDialog(opener: HTMLButtonElement) {
+    return {
+      modal: this.modal, opener, snapshot: () => this.session.snapshot,
+      command: (action: Action) => this.command(action),
+      actions: (update: (available: boolean) => void) => this.setOverlayActions(update),
+    };
+  }
+
+  private openWaitingTableDialog(change: "leave" | "makePublic", opener: HTMLButtonElement): void {
+    const roomId = this.session.snapshot?.roomId;
+    void this.openForm(({ showTableConfirmation }) => {
+      const current = this.session.snapshot;
+      if (!this.session.available || !current || current.roomId !== roomId || current.room.status !== "waiting") return;
+      showTableConfirmation(this.tableDialog(opener), change, () => {
+        this.modal.close();
+        if (opener.hidden) this.main.focus({ preventScroll: true });
+      });
+    });
+  }
+
   private openTableDialog(results = false, explicit = false): void {
     if (!this.table) return;
     const opener = this.table.optionsButton;
@@ -484,11 +506,7 @@ class LanternTable {
     void this.openForm(({ showTableDialog }) => {
       if (results ? key !== this.resultKey : !this.session.available) return;
       if (this.modal.kind === "settings") this.modalClosed();
-      showTableDialog({
-        modal: this.modal, opener, snapshot: () => this.session.snapshot,
-        command: action => this.command(action),
-        actions: controls => this.setOverlayActions(controls),
-      }, results);
+      showTableDialog(this.tableDialog(opener), results, fromPortal);
     }, explicit);
   }
 }

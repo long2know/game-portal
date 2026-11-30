@@ -1,7 +1,7 @@
 import "./styles.css";
 import { icon } from "../dom";
 import type { Guest } from "../protocol";
-import { apiCode, portalApi } from "./api";
+import { apiCode, mountedJson } from "./api";
 import { catalog, isBoardId, isExpansionId } from "./catalog";
 import { button, el, link } from "./dom";
 import type { PortalHost, ProfileChange } from "./host";
@@ -21,7 +21,7 @@ const localGames = {
 const localId = route as keyof typeof localGames;
 const localGame = Object.hasOwn(localGames, localId) ? localGames[localId] : undefined;
 const localPuzzle = !!localGame || route === "daily-court";
-const api = portalApi(mount);
+const json = mountedJson(mount);
 let guest: Guest | undefined;
 let opening: Promise<Guest> | undefined;
 let profileWrites: Promise<unknown> = Promise.resolve();
@@ -40,14 +40,14 @@ function rememberGuest(next: Guest): Guest {
 }
 
 function openGuest(refresh = false): Promise<Guest> {
-  return guest && !refresh ? Promise.resolve(guest) : opening ??= api.guest().then(rememberGuest)
+  return guest && !refresh ? Promise.resolve(guest) : opening ??= json<Guest>("api/guest", "POST", {}).then(rememberGuest)
     .finally(() => { opening = undefined; });
 }
 
 function changeProfile(change: ProfileChange, refresh = false): Promise<Guest> {
   const readLatest = refresh && !!guest;
   const write = profileWrites.then(async () => {
-    try { return rememberGuest(await api.profile(change(await openGuest(readLatest)))); }
+    try { return rememberGuest(await json<Guest>("api/profile", "PATCH", change(await openGuest(readLatest)))); }
     catch (error) {
       if (apiCode(error) === "not_authenticated") guest = undefined;
       throw error;
@@ -83,6 +83,17 @@ skip.addEventListener("click", event => {
 });
 const footer = el("footer", "court-footer", el("span", "footer-mark", "◆"), el("span", "", "Jade Court"));
 if (route) footer.append(el("span", "footer-note", "A place for a good game."));
+else if (app.dataset.version) {
+  const { version, revision = "unknown" } = app.dataset;
+  const label = el("span", "footer-note", `Version ${version} · ${revision.slice(0, 7)}`);
+  footer.append(label);
+  if (revision !== "unknown") {
+    label.title = revision;
+    const images = link("Published images", "https://github.com/long2know/game-portal/pkgs/container/game-portal");
+    images.rel = "noreferrer";
+    footer.append(images);
+  }
+}
 app.append(skip, el("div", "shell", el("header", "header", brand, nav, ...(music ? [music.note] : [])), main, footer));
 
 async function openGame(name: string, render: () => Promise<unknown>): Promise<void> {
@@ -118,7 +129,7 @@ if (route === "daily-court") {
   const onlineGame = isInviteGame(route);
   const localOnly = !onlineGame && route !== "solitaire" && route !== "sudoku";
   const social = onlineLobby(socialButton, { mount, openGuest, saveName: name => changeProfile(() => ({ displayName: name })) }, !onlineGame, localOnly);
-  const host: PortalHost = { main, mount, api, openGuest, changeProfile, forgetGuest: () => { guest = undefined; }, social };
+  const host: PortalHost = { main, mount, openGuest, changeProfile, forgetGuest: () => { guest = undefined; }, social };
   if (isBoardId(route)) void openGame(catalog[route].name, async () => new (await import("./room")).GameRoom(route, host));
   else if (isExpansionId(route)) void openGame(catalog[route].name, async () => (await expansions[route]()).mount(host));
   else {

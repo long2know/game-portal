@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="JadeCourt.Chess.Tests" />
     <PackageReference Include="Gera.Chess" Version="[1.2.0]" />
     <ProjectReference Include="../JadeCourt.Games/JadeCourt.Games.csproj" />
   </ItemGroup>

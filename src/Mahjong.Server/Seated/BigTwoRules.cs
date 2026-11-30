@@ -5,17 +5,17 @@ namespace Mahjong.Server.Seated;
 
 internal static class BigTwoRules
 {
-    public static readonly SeatedRules Game = new("big-two", BigTwoGame.SeatCount, BigTwoGame.SeatCount, Start, View);
+    public static readonly SeatedRules Game = new("big-two", BigTwoGame.SeatCount, BigTwoGame.SeatCount, Start, View, Advance);
 
     public static void Map(WebApplication app) => SeatedApi.Map<BigTwoAction>(app, Game, ReadAction, Act);
 
-    private static SeatedTurn Start(int players, int seat, bool bots, CancellationToken stop) =>
-        Finish(BigTwoGame.Start(), seat, bots, stop);
+    private static SeatedTurn Start(int players, int seat, IReadOnlySet<int> humans, CancellationToken stop) =>
+        Advance(BigTwoGame.Start(), seat, humans, stop);
 
     private static object View(string checkpoint, int seat, bool playing) =>
         BigTwoGame.View(checkpoint, seat, playing);
 
-    private static SeatedTurn Act(string checkpoint, int seat, bool bots, BigTwoAction action, CancellationToken stop)
+    private static SeatedTurn Act(string checkpoint, int seat, IReadOnlySet<int> humans, BigTwoAction action, CancellationToken stop)
     {
         try { checkpoint = BigTwoGame.Apply(checkpoint, seat, action); }
         catch (BigTwoRejectedException rejected)
@@ -27,12 +27,12 @@ internal static class BigTwoRules
                 _ => "illegal_action"
             });
         }
-        return Finish(checkpoint, seat, bots, stop);
+        return Advance(checkpoint, seat, humans, stop);
     }
 
-    private static SeatedTurn Finish(string checkpoint, int seat, bool bots, CancellationToken stop)
+    private static SeatedTurn Advance(string checkpoint, int seat, IReadOnlySet<int> humans, CancellationToken stop)
     {
-        if (bots) checkpoint = BigTwoGame.PlayBots(checkpoint, seat, stop);
+        if (humans.Count < BigTwoGame.SeatCount) checkpoint = BigTwoGame.PlayBots(checkpoint, humans.Contains, stop);
         var view = BigTwoGame.View(checkpoint, seat);
         return new(checkpoint, view, view.WinnerSeat.HasValue);
     }

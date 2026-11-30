@@ -2,7 +2,11 @@ import { expect } from "@playwright/test";
 import type { Page, Response } from "@playwright/test";
 import type { Table } from "../src/portal/api";
 
-export const urls = (baseURL: string) => (path = "") => new URL(path, new URL("/portal/", baseURL)).href;
+export const urls = (baseURL: string) => {
+  const base = new URL(baseURL);
+  const mount = new URL(/^\/game-portal\/?$/.test(base.pathname) ? "/game-portal/" : "/portal/", base);
+  return (path = "") => new URL(path, mount).href;
+};
 export const projected = (response: Response) => response.json() as Promise<Table>;
 export const state = (page: Page) => page.locator(".turn-text");
 export const tap = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: true }).tap();

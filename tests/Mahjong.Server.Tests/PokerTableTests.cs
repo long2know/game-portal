@@ -104,6 +104,8 @@ public sealed class PokerTableTests
         Assert.Null((await Read(host, Api + "/resume")).Text("tableId"));
         Assert.Null((await Read(peer, Api + "/resume")).Text("tableId"));
         Assert.Equal("closed", (await Read(host, path)).Text("status"));
+        await Error(await host.Request(HttpMethod.Post, path + "/exit", new { revision = 6 }),
+            HttpStatusCode.BadRequest, "room_closed");
         await Error(await peer.Request(HttpMethod.Post, Api + "/join", new { invite }), HttpStatusCode.NotFound, "room_not_found");
     }
 

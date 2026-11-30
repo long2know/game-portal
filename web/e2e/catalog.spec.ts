@@ -69,6 +69,25 @@ test("lobby presents twenty-one real destinations with local, cold catalog art",
     faces: ["#lt-b2", "#lt-d4"],
     matched: ["lt-ink0", "lt-ink1", "lt-ink2", "lt-ink3", "lt-ink4", "lt-ink10", "lt-b2", "lt-d4"],
   });
+  const version = await request.get(href("api/version"));
+  expect(version.ok()).toBe(true);
+  expect(version.headers()["cache-control"]).toBe("no-store");
+  const { appVersion, commitSha } = await version.json();
+  const footer = page.getByRole("contentinfo");
+  const images = footer.getByRole("link", { name: "Published images", exact: true });
+  const label = footer.getByText(`Version ${appVersion} · ${commitSha.slice(0, 7)}`, { exact: true });
+  await page.setViewportSize({ width: 320, height: 740 });
+  await expect(label).toBeVisible();
+  if (commitSha === "unknown") {
+    await expect(images).toHaveCount(0);
+  } else {
+    await expect(label).toHaveAttribute("title", commitSha);
+    await expect(images).toBeVisible();
+    await expect(images).toHaveAttribute("href", "https://github.com/long2know/game-portal/pkgs/container/game-portal");
+    await expect(images).toHaveAttribute("rel", "noreferrer");
+  }
+  await fitsPhone(page);
+
   assets.add(href((await page.locator('link[rel="icon"]').getAttribute("href"))!));
   const lobbyAssets = [...assets].map(asset => new URL(asset));
   expect(lobbyAssets.every(asset => asset.origin === mount.origin && asset.pathname.startsWith(`${mount.pathname}assets/`))).toBe(true);
@@ -127,6 +146,7 @@ test("Ink Grids opens its canonical browser-only route without guest, music, or 
   await expect(page.getByRole("heading", { name: "Ink Grids", exact: true, level: 1 })).toBeVisible();
   await expect(page.getByRole("link", { name: "‹ All games", exact: true })).toHaveAttribute("href", mount.pathname);
   await expect(page.getByRole("button", { name: /Online lobby|Music/ })).toHaveCount(0);
+  await expect(page.getByRole("contentinfo")).not.toContainText(/Version |Published images/);
   await fitsPhone(page);
   expect([...requests].filter(path => /\/api\/|\/assets\/(?:ambient|social|koi-koi)-/.test(path))).toEqual([]);
   expect([...requests]).toEqual(expect.arrayContaining([expect.stringMatching(/\/assets\/nonograms-[\w-]+\.js$/)]));

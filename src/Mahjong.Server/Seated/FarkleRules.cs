@@ -6,7 +6,7 @@ namespace Mahjong.Server.Seated;
 
 internal static class FarkleRules
 {
-    public static readonly SeatedRules Game = new("farkle", FarkleGame.MinPlayers, FarkleGame.MaxPlayers, Start, View);
+    public static readonly SeatedRules Game = new("farkle", FarkleGame.MinPlayers, FarkleGame.MaxPlayers, Start, View, Advance);
 
     private sealed record Choice(int Mask, int Points);
     private sealed record TurnResult(int Seat, string Kind, int Points, int[] Dice);
@@ -16,36 +16,35 @@ internal static class FarkleRules
 
     public static void Map(WebApplication app) => SeatedApi.Map<FarkleAction>(app, Game, ReadAction, Act);
 
-    private static SeatedTurn Start(int players, int seat, bool bots, CancellationToken stop)
-    {
-        var game = FarkleGame.Start(players);
-        return new(game.Save(), Project(game, seat, playing: true));
-    }
+    private static SeatedTurn Start(int players, int seat, IReadOnlySet<int> humans, CancellationToken stop) =>
+        Finish(FarkleGame.Start(players), seat, humans, stop);
 
     private static int RollDie() => RandomNumberGenerator.GetInt32(1, 7);
 
-    private static SeatedTurn Act(string checkpoint, int seat, bool bots, FarkleAction action, CancellationToken stop)
+    private static SeatedTurn Act(string checkpoint, int seat, IReadOnlySet<int> humans, FarkleAction action, CancellationToken stop)
     {
         var game = FarkleGame.Restore(checkpoint);
         if (game.Turn != seat) throw new PortalFault(400, "not_your_turn");
         try { game = game.Apply(seat, action, RollDie); }
         catch (InvalidOperationException) { throw new PortalFault(400, "illegal_action"); }
-        if (bots) game = AdvanceBots(game, stop);
-        var finished = game.Phase == FarklePhase.Finished;
-        return new(game.Save(), Project(game, seat, playing: !finished), finished);
+        return Finish(game, seat, humans, stop);
     }
 
-    private static FarkleGame AdvanceBots(FarkleGame game, CancellationToken stop)
+    private static SeatedTurn Advance(string checkpoint, int seat, IReadOnlySet<int> humans, CancellationToken stop) =>
+        Finish(FarkleGame.Restore(checkpoint), seat, humans, stop);
+
+    private static SeatedTurn Finish(FarkleGame game, int seat, IReadOnlySet<int> humans, CancellationToken stop)
     {
-        var budget = (game.Scores.Count - 1) * (2 * FarkleGame.MaxRolls + 1);
-        while (game.Turn is > 0 and { } bot)
+        var budget = (game.Scores.Count - humans.Count) * (2 * FarkleGame.MaxRolls + 1);
+        while (game.Turn is int bot && !humans.Contains(bot))
         {
             if (budget-- == 0) throw new InvalidDataException("Farkle bot exceeded its turn budget.");
             stop.ThrowIfCancellationRequested();
             try { game = game.Apply(bot, game.BotAction(), RollDie); }
             catch (InvalidOperationException ex) { throw new InvalidDataException("Farkle bot chose an illegal action.", ex); }
         }
-        return game;
+        var finished = game.Phase == FarklePhase.Finished;
+        return new(game.Save(), Project(game, seat, playing: !finished), finished);
     }
 
     private static object View(string checkpoint, int seat, bool playing) =>

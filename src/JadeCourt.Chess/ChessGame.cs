@@ -69,17 +69,15 @@ public sealed class ChessGame : IBoardGame
         return $"{checkpoint} {moveId}";
     }
 
-    public string SelectBotMove(string checkpoint) => SelectBotMove(checkpoint, "standard");
+    public Task<ChessBotPreset[]> SupportedBotPresetsAsync() =>
+        stockfish?.SupportedPresetsAsync() ?? Task.FromResult(Array.Empty<ChessBotPreset>());
+
+    public string SelectBotMove(string checkpoint) => SelectBotMove(checkpoint, ChessBotPreset.DefaultId);
 
     public string SelectBotMove(string checkpoint, string difficulty)
     {
-        var preset = difficulty switch
-        {
-            "easy" => ChessBotPreset.Easy,
-            "standard" => ChessBotPreset.Standard,
-            "hard" => ChessBotPreset.Hard,
-            _ => throw new ArgumentException("Chess difficulty must be easy, standard, or hard.", nameof(difficulty))
-        };
+        var preset = ChessBotPreset.Find(difficulty) ??
+            throw new ArgumentException("Chess difficulty must be easy, standard, or hard.", nameof(difficulty));
         var state = ChessReplay.Load(checkpoint);
         var legal = state.AutomaticDraw is null ? state.LegalMoves().ToArray() : [];
         if (legal.Length == 0)
@@ -97,13 +95,11 @@ public sealed class ChessGame : IBoardGame
         var ranked = legal.Select(move => (Move: move, Id: ChessReplay.MoveId(move), Score: BotScore(move)))
             .OrderByDescending(candidate => candidate.Score).ThenBy(candidate => candidate.Id, StringComparer.Ordinal)
             .ToArray();
-        return preset switch
-        {
-            ChessBotPreset.Easy => ranked[Math.Min(3, ranked.Length - 1)].Id,
-            ChessBotPreset.Hard => ranked.Take(12)
-                .MaxBy(candidate => ScoreWithReply(state, candidate.Move, candidate.Score)).Id,
-            _ => ranked[0].Id
-        };
+        if (preset == ChessBotPreset.Easy)
+            return ranked[Math.Min(3, ranked.Length - 1)].Id;
+        if (preset == ChessBotPreset.Hard)
+            return ranked.Take(12).MaxBy(candidate => ScoreWithReply(state, candidate.Move, candidate.Score)).Id;
+        return ranked[0].Id;
     }
 
     private static int Seat(PieceColor color) => color == PieceColor.White ? 0 : 1;

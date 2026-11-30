@@ -12,7 +12,7 @@ Run one portal process per data directory. The `long2know/game-portal` Linux/amd
 | `GAME_PORTAL_PRODUCTION_IMAGE` | Published tag or digest; default `ghcr.io/long2know/game-portal:latest`. |
 | `GAME_PORTAL_PULL_POLICY` | `always` by default. Set to `never` only for a verified image already loaded locally. |
 | `GAME_PORTAL_IMAGE` | Local named-volume Compose build; default `game-portal:local`, no registry pull of the application image. |
-| `BUILD_VERSION`, `SOURCE_COMMIT` | Build-time identity (defaults `0.2.0` and `unknown`). Use a full SHA from a clean checkout; `/portal/api/version` and the OCI labels report it. |
+| `BUILD_VERSION`, `SOURCE_COMMIT` | Build-time identity (defaults `0.3.0` and `unknown`). Use a full SHA from a clean checkout; `/portal/api/version` and the OCI labels report it. |
 | `GamePortal__DataDirectory` | Directory holding the SQLite database and key ring. The image defaults to `/data`. |
 | `GamePortal__BehindHttpsProxy` | Defaults to `false`. Set `true` only behind a TLS edge that preserves `Host` and the path and has exclusive access to the HTTP upstream. |
 | `Mahjong__AllowHttpLoopbackOrigin` | Local quickstart only; allows HTTP from a matching loopback browser origin through Docker. Omit in production. |
@@ -33,6 +33,12 @@ its `/data` and portal-mode defaults on the legacy names so existing
 ## Run the published image
 
 Check the [CI summary](https://github.com/long2know/game-portal/actions/workflows/ci.yml) for the desired full source commit. An authenticated `latest` digest does **not** establish public access. Use the [README Docker command](../README.md#run-the-published-image) without login only after the run reports **Verified anonymous pull**. For exact production rollback or promotion, record `ghcr.io/long2know/game-portal@sha256:<manifest-digest>`, not just `latest`. The `sha-<full-commit>` tag identifies the source build; digest pinning identifies exact registry bytes.
+
+The lobby footer shows the running application version and short source revision.
+Its tooltip and the mounted `/api/version` provide the full revision. Use
+**Published images** to compare `sha-<full-commit>` tags; the link does not
+indicate that the running build is published or current. Unstamped builds
+report an unknown revision and omit the link.
 
 GHCR creates a fresh package as private, even for this public repository. **HTTP 401/403 on the anonymous token request** is reported as not anonymously pullable. Only the package owner can make `game-portal` public: in the new package's **Package settings → Danger Zone → Change visibility**, choose **Public** if intended. Then check without signing in (use a clean Docker config) that `latest` pulls and has the tested digest and image ID. Do not grant the new repository access to the old package. If the new package rejects the push, inspect only that new package's Actions access; no personal token is required by these jobs.
 
@@ -288,7 +294,7 @@ Both gates run the shared portal smoke against their built artifacts and recover
 For local use, publish from a clean checkout with .NET SDK 10.0.404 (`net10.0`) and Node 26.13.1 after building the client with `npm --prefix web ci && npm --prefix web run build`:
 
 ```bash
-version=0.2.0
+version=0.3.0
 revision="$(git rev-parse HEAD)"
 publish="artifacts/publish-$revision"
 dotnet restore src/Mahjong.Server/Mahjong.Server.csproj -p:RestoreLockedMode=true

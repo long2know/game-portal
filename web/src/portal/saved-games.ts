@@ -1,5 +1,5 @@
 import "./saved-games.css";
-import { apiCode, mountedJson, portalApi } from "./api";
+import { apiCode, mountedJson } from "./api";
 import type { BotDifficulty, Table } from "./api";
 import { catalog, isBoardId } from "./catalog";
 import type { GameId } from "./catalog";
@@ -46,7 +46,6 @@ function botHost(table: FreshTable, id: string, count: number | null): boolean {
 
 export async function showSaves(mount: string, before: HTMLElement, values: unknown[], local: string | null, unavailable: boolean) {
   const json = mountedJson(mount);
-  const api = portalApi(mount);
   const rows: Row[] = [];
   const confirmations = new Confirmation();
   const notice = el("p", "save-notice");
@@ -92,14 +91,17 @@ export async function showSaves(mount: string, before: HTMLElement, values: unkn
         }
         destination = save;
       } else if (isBoardId(save.game)) {
-        const prior = await api.read(save.tableId);
+        const endpoint = "api/board/tables";
+        const prior = await json<Table>(`${endpoint}/${encodeURIComponent(save.tableId)}`);
         if (!botHost(prior, save.tableId, save.players) || prior.game !== save.game || prior.variant !== save.variant) {
           text(notice, changed);
           return;
         }
         writing = true;
-        const fresh = await api.create(save.game, prior.variant, prior.seats.length, true,
-          save.game === "chess" ? prior.botDifficulty ?? save.botDifficulty : undefined);
+        const fresh = await json<Table>(endpoint, "POST", {
+          game: save.game, variant: prior.variant, players: prior.seats.length, bots: true,
+          botDifficulty: save.game === "chess" ? prior.botDifficulty ?? save.botDifficulty : undefined,
+        });
         if (fresh.game !== save.game || fresh.id === prior.id || !botHost(fresh, fresh.id, save.players)) throw new Error();
         destination = { game: save.game, tableId: fresh.id };
       } else {

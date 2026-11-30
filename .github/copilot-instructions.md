@@ -1,6 +1,8 @@
 # Jade Court
 
-Self-hosted, points-only game portal: no accounts, payments, wagering, or cash value. Read [active decisions](../.squad/decisions.md) and the relevant [game API](../docs/portal-api.md), [Mahjong protocol](../docs/protocol.md), and game-specific rules in `docs/` before changing contracts.
+Self-hosted, points-only game portal: no payments, wagering, or cash value. Optional persistent accounts with verified email addresses are in scope alongside existing cookie-backed guest sessions. Use one-time email codes for account sign-in, and preserve guest play without requiring an email address or registration.
+
+Read [active decisions](../.squad/decisions.md) and the relevant [game API](../docs/portal-api.md), [Mahjong protocol](../docs/protocol.md), and game-specific rules in `docs/` before changing contracts.
 
 ## Build and focused checks
 

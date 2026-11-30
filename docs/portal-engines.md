@@ -12,15 +12,17 @@ Jade Court tracks original rook rights and calculates full position repetitions 
 
 The server passes its operator-only `Portal:StockfishPath` to the chess constructor (Compose environment form: `Portal__StockfishPath=/usr/games/stockfish`). The adapter executes the absolute path directly, with no shell or user-supplied commands. It sends the replay-validated UCI history, caps the engine at one thread and 16 MiB of hash memory, bounds the request to two seconds before process cleanup, and caps stdout and stderr. Only one engine request per host process runs at a time. The returned move must be in the current authoritative managed legal list.
 
-`ChessGame.SelectBotMove(checkpoint, difficulty)` accepts exactly these presets; the existing `IBoardGame` call uses `standard`. Difficulty is not a chess variant or part of the move history.
+`ChessGame.SelectBotMove(checkpoint, difficulty)` accepts exactly these presets; the existing `IBoardGame` call uses `standard`. Difficulty is not a chess variant or part of the move history. The adapter sends `setoption name UCI_LimitStrength value true` and `setoption name UCI_Elo value <target>` before each search. The [pinned Stockfish 16](https://github.com/official-stockfish/Stockfish/blob/sf_16/src/ucioption.cpp) advertises Elo targets from 1320 through 3190.
 
-| Preset | Stockfish UCI skill | Search budget | Deterministic managed fallback |
-| --- | --- | --- | --- |
-| `easy` | 2 | 45 ms | Fourth heuristic-ranked legal move, or the last if fewer are available. |
-| `standard` | Engine default (20 on Stockfish 16) | 100 ms | Existing capture, promotion, centralization, check and castle heuristic. |
-| `hard` | 20 | 400 ms | Considers the 12 highest-ranked legal moves and penalizes the opponent's strongest immediate capture or promotion. |
+| Preset | Displayed Elo target band | Requested `UCI_Elo` | Search budget | Deterministic managed fallback |
+| --- | --- | --- | --- | --- |
+| `easy` | 1,320–1,499 | 1400 | 45 ms | Fourth heuristic-ranked legal move, or the last if fewer are available. |
+| `standard` | 1,500–1,799 | 1650 | 100 ms | Existing capture, promotion, centralization, check and castle heuristic. |
+| `hard` | 1,800–2,200 | 2000 | 400 ms | Considers the 12 highest-ranked legal moves and penalizes the opponent's strongest immediate capture or promotion. |
 
-An unconfigured path uses the matching fallback silently; a configured engine that fails, returns an illegal move, or is busy warns and uses the same fallback. These are bounded strength presets, not Elo ratings, and can pick the same move.
+Each band describes its fixed target, not a measured strength range or a rating from another service. Exact play varies with search time and the engine; bot games do not award player ratings. The managed bot has no Elo target and can pick the same move at different presets.
+
+Chess setup shows a band only when a bounded UCI catalog probe found both strength options and the target within the advertised bounds. Concurrent catalog reads share one probe. Completed UCI capability responses, including an advertised lack of support, are cached for the running host; restart if the configured executable changes. A probe that times out or fails shows no ranges and can be retried on a later catalog read after a two-second cooldown. Each bot turn checks the actual process's options again. An unconfigured path uses the matching managed fallback silently. A configured engine that lacks the options, excludes the requested target, rejects an option, exceeds the bounds, returns an illegal move, or is busy logs a warning and uses the same fallback. It does not silently clamp to a different target or search at full strength.
 
 ### Linux/amd64 release pin
 

@@ -1,14 +1,11 @@
 import type { Guest } from "../protocol";
-import type { portalApi } from "./api";
 import type { onlineLobby } from "./social-entry";
 
-type PortalApi = ReturnType<typeof portalApi>;
-export type ProfileChange = (current: Guest) => Parameters<PortalApi["profile"]>[0];
+export type ProfileChange = (current: Guest) => Partial<Pick<Guest, "displayName" | "preferences">>;
 
 export interface PortalHost {
   main: HTMLElement;
   mount: string;
-  api: PortalApi;
   openGuest: () => Promise<Guest>;
   changeProfile: (change: ProfileChange) => Promise<Guest>;
   forgetGuest: () => void;

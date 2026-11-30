@@ -6,19 +6,19 @@ namespace Mahjong.Server.Seated;
 
 internal static class BackgammonRules
 {
-    public static readonly SeatedRules Game = new("backgammon", 2, 2, Start, View);
+    public static readonly SeatedRules Game = new("backgammon", 2, 2, Start, View, Advance);
 
     public static void Map(WebApplication app) => SeatedApi.Map<BackgammonAction>(app, Game, ReadAction, Act);
 
     private static int Die() => RandomNumberGenerator.GetInt32(1, 7);
 
-    private static SeatedTurn Start(int players, int seat, bool bots, CancellationToken stop) =>
-        Finish(BackgammonGame.Start(Die, stop), seat, bots, stop);
+    private static SeatedTurn Start(int players, int seat, IReadOnlySet<int> humans, CancellationToken stop) =>
+        Advance(BackgammonGame.Start(Die, stop), seat, humans, stop);
 
     private static object View(string checkpoint, int seat, bool playing) =>
         BackgammonGame.View(checkpoint, seat, playing);
 
-    private static SeatedTurn Act(string checkpoint, int seat, bool bots, BackgammonAction action, CancellationToken stop)
+    private static SeatedTurn Act(string checkpoint, int seat, IReadOnlySet<int> humans, BackgammonAction action, CancellationToken stop)
     {
         try { checkpoint = BackgammonGame.Apply(checkpoint, seat, action, Die); }
         catch (BackgammonRejectedException rejected)
@@ -30,12 +30,13 @@ internal static class BackgammonRules
                 _ => "illegal_action"
             });
         }
-        return Finish(checkpoint, seat, bots, stop);
+        return Advance(checkpoint, seat, humans, stop);
     }
 
-    private static SeatedTurn Finish(string checkpoint, int seat, bool bots, CancellationToken stop)
+    private static SeatedTurn Advance(string checkpoint, int seat, IReadOnlySet<int> humans, CancellationToken stop)
     {
-        if (bots) checkpoint = BackgammonGame.PlayBotTurn(checkpoint, 1, Die, stop);
+        var other = 1 - seat;
+        if (!humans.Contains(other)) checkpoint = BackgammonGame.PlayBotTurn(checkpoint, other, Die, stop);
         var view = BackgammonGame.View(checkpoint, seat);
         return new(checkpoint, view, view.Winner.HasValue);
     }

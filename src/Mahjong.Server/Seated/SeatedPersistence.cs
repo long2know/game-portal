@@ -9,7 +9,7 @@ internal sealed class SeatedTableRow
     public required string Status { get; init; }
     public string? InviteCode { get; init; }
     public int Players { get; init; }
-    public bool Bots { get; init; }
+    public bool Bots { get; init; } // Creation mode, not the current roster.
     public long Revision { get; init; }
     public long ExpiresAtTicks { get; init; }
     public string? Checkpoint { get; init; }

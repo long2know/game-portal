@@ -1231,6 +1231,13 @@ async function createMahjong(page: Page, visibility: "public" | "invite", fillBo
   await expect(page.getByRole("heading", { name: "Take a seat." })).toBeVisible();
 }
 
+async function leaveWaitingMahjong(page: Page) {
+  await tap(page, "Leave table");
+  await page.getByRole("dialog", { name: "Leave table?", exact: true })
+    .getByRole("button", { name: "Leave table", exact: true }).tap();
+  await expect(page.getByRole("heading", { name: "Find your fourth." })).toBeVisible();
+}
+
 test.describe("mounted Jade Court Mahjong", () => {
   test.beforeEach(({ baseURL }) => {
     test.skip(!baseURL || !/^\/(?:portal|game-portal)\/$/.test(new URL(baseURL).pathname),
@@ -1301,14 +1308,81 @@ test.describe("mounted Jade Court Mahjong", () => {
     expect(link.hash).toMatch(/^#invite=[\w-]{16}$/);
 
     await tap(page, "Close dialog");
-    await tap(page, "Leave table");
+    await leaveWaitingMahjong(page);
     await tap(page, "Play with friends");
     await rules.selectOption({ label: "Two birds (house rules)" });
     await create.getByRole("button", { name: "Create table" }).tap();
     await expect(waiting.getByText("Two birds (house rules)", { exact: true })).toBeVisible();
     expect(created()).toEqual([defaultPayload, { ...defaultPayload, rulesVersion: "changsha-two-bird-v1" }]);
     expect(latest().room.rulesVersion).toBe("changsha-two-bird-v1");
-    await tap(page, "Leave table");
+    await leaveWaitingMahjong(page);
+  });
+
+  test("a waiting Mahjong host can publish in place and the old link no longer admits players", async ({ page, browser, baseURL }) => {
+    const url = (path: string) => new URL(path, baseURL!).href;
+    const host = watchMahjong(page, baseURL!);
+    const viewport = { width: 320, height: 730 };
+    const other = await browser.newContext({ baseURL, viewport, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });
+    try {
+      await page.setViewportSize(viewport);
+      await page.goto(url("mahjong/"));
+      await createMahjong(page, "invite");
+      await tap(page, "Mark ready");
+      await expect(page.getByRole("button", { name: "Not ready" })).toBeEnabled();
+      const before = host.latest();
+      const guest = await other.newPage();
+      await guest.goto(url("mahjong/"));
+      await expect(guest.getByRole("button", { name: "Play with friends" })).toBeEnabled();
+      const privateRows = await (await guest.request.get(url("api/rooms"))).json() as { rooms: PublicRoom[] };
+      expect(privateRows.rooms.some(row => row.roomId === before.roomId)).toBe(false);
+      await tap(page, "Invite friends");
+      const invite = page.getByRole("dialog", { name: "Invite friends", exact: true });
+      const link = await invite.getByLabel("Invite link").inputValue();
+      await invite.getByRole("button", { name: "Close dialog" }).tap();
+      await expect(invite).toHaveCount(0);
+
+      const makePublic = page.getByRole("button", { name: "Make public", exact: true });
+      await makePublic.tap();
+      const confirm = page.getByRole("dialog", { name: "Make public?", exact: true });
+      const publish = confirm.getByRole("button", { name: "Make public", exact: true });
+      const cancel = confirm.getByRole("button", { name: "Cancel" });
+      await expect(cancel).toBeFocused();
+      await expect(publish).toHaveAccessibleDescription(/old invite link will stop working.*open waiting seat or a claimable bot.*isn’t listed between hands/);
+      await expect(publish).toBeInViewport({ ratio: 1 });
+      expect((await publish.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await fitsPhone(page);
+      await cancel.tap();
+      await expect(makePublic).toBeFocused();
+      expect(host.sent.some(message => message.type === "command" && message.op === "makePublic")).toBe(false);
+      await expect(page.getByText("Invite only", { exact: true })).toBeVisible();
+
+      await makePublic.press("Enter");
+      await publish.tap();
+      await expect(confirm).toHaveCount(0);
+      await expect(page.getByText("Public", { exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Invite friends" })).toHaveCount(0);
+      await expect(makePublic).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Not ready" })).toBeEnabled();
+      expect(host.sent.find(message => message.type === "command" && message.op === "makePublic")).toMatchObject({
+        op: "makePublic", payload: { roomId: before.roomId, expectedRoomRevision: before.roomRevision },
+      });
+      expect(host.latest()).toMatchObject({ roomId: before.roomId, roomRevision: before.roomRevision + 1,
+        gameRevision: before.gameRevision, room: { visibility: "public", seats: before.room.seats }, self: { inviteCode: null } });
+
+      await guest.goto("about:blank");
+      await guest.goto(link);
+      await expect(guest.getByText("Invitation detected. Join when you’re ready.")).toBeVisible();
+      await expect(guest.getByRole("heading", { name: "Take a seat." })).toHaveCount(0);
+      await tap(guest, "Join");
+      await expect(guest.getByText("That table or invitation is no longer available.")).toBeVisible();
+      const row = guest.getByRole("list", { name: "Joinable public tables" }).locator(`[data-key="${before.roomId}"]`);
+      await row.getByRole("button", { name: /^Join public table/ }).tap();
+      await expect(guest.getByRole("heading", { name: "Take a seat." })).toBeVisible();
+      await expect(guest.getByRole("button", { name: "Make public" })).toHaveCount(0);
+      await leaveWaitingMahjong(page);
+      await expect(guest.getByText("You’re the host")).toBeVisible();
+      await expect(guest.getByRole("heading", { name: "Open seat" })).toHaveCount(3);
+    } finally { await other.close(); }
   });
 
   test("a resumed Mahjong bot host can cancel, start a new game in place, or quit without a saved seat", async ({ page, baseURL }) => {
@@ -1504,7 +1578,7 @@ test.describe("mounted Jade Court Mahjong", () => {
     expect(commands.at(-1)?.payload).toEqual({
       visibility: "invite", matchHands: 1, fillBots: true, rulesVersion: "changsha-two-tile-kong-v1",
     });
-    await tap(page, "Leave table");
+    await leaveWaitingMahjong(page);
   });
 
   test("public Mahjong search survives automatic refresh and a retained row sends its current join action", async ({ page, baseURL }) => {
@@ -1631,12 +1705,26 @@ test.describe("mounted Jade Court Mahjong", () => {
       const guest = watchMahjong(peer, baseURL!);
       await page.goto(url("mahjong/"));
       await page.getByLabel("Display name").fill(hostName);
-      await createMahjong(page, "public", true);
+      await createMahjong(page, "invite", true);
       await tap(page, "Mark ready");
       await tap(page, "Start match");
       await tap(page, "Pause");
       await expect(page.getByText("Table paused", { exact: true })).toBeVisible();
+      const beforePublication = host.latest();
+      await tap(page, "Table options");
+      const options = page.getByRole("dialog", { name: "Table options", exact: true });
+      await options.getByRole("button", { name: "Make public", exact: true }).tap();
+      const publish = page.getByRole("dialog", { name: "Make public?", exact: true });
+      await publish.getByRole("button", { name: "Make public", exact: true }).tap();
+      await expect(options.getByText("Public table. It’s listed while a bot is eligible for takeover.")).toBeVisible();
+      await expect(options.getByRole("button", { name: "Make public" })).toHaveCount(0);
+      const command = host.sent.find(message => message.type === "command" && message.op === "makePublic") as Command;
+      expect(command.payload).toEqual({ roomId: beforePublication.roomId, expectedRoomRevision: beforePublication.roomRevision });
+      await tap(page, "Close dialog");
       const paused = host.latest();
+      expect(paused).toMatchObject({ roomId: beforePublication.roomId, roomRevision: beforePublication.roomRevision + 1,
+        gameRevision: beforePublication.gameRevision, room: { paused: true, visibility: "public" }, self: { inviteCode: null } });
+      expect(paused.game).toEqual(beforePublication.game);
       expect(paused.room.seats.map(seat => seat.kind)).toEqual(["human", "bot", "bot", "bot"]);
       expect(paused.room.rulesVersion).toBe("changsha-two-tile-kong-v1");
 
@@ -1783,10 +1871,25 @@ test.describe("mounted Jade Court Mahjong", () => {
       await tap(page, "Pause");
       await expect(peer.getByText("Table paused", { exact: true })).toBeVisible();
       const before = guest.latest();
-      const label = "Leave and let a bot play";
-      await tap(peer, "Settings");
-      await tap(peer, label);
-      await tap(peer, label);
+      const tools = peer.getByRole("button", { name: "Table options" });
+      const options = peer.getByRole("dialog", { name: "Table options", exact: true });
+      const leave = options.getByRole("button", { name: "Leave table", exact: true });
+      await expect(tools).toBeInViewport({ ratio: 1 });
+      await tools.press("Enter");
+      await expect(options.getByRole("button", { name: "Make public" })).toHaveCount(0);
+      await expect(options.getByText("Back to lobby keeps your seat reserved.")).toBeVisible();
+      await leave.tap();
+      const confirm = peer.getByRole("dialog", { name: "Leave table?", exact: true });
+      await expect(confirm.getByRole("button", { name: "Cancel" })).toBeFocused();
+      const release = confirm.getByRole("button", { name: "Leave table", exact: true });
+      await expect(release).toHaveAccessibleDescription(/A bot takes your place.*continue this match.*won’t be reserved/);
+      await expect(release).toBeInViewport({ ratio: 1 });
+      await fitsPhone(peer);
+      await confirm.getByRole("button", { name: "Cancel" }).tap();
+      await expect(leave).toBeFocused();
+      expect(guest.sent.some(message => message.type === "command" && message.op === "leaveRoom")).toBe(false);
+      await leave.tap();
+      await release.tap();
       await expect(peer.getByRole("button", { name: "Play with friends" })).toBeEnabled();
       await expect(peer.getByRole("button", { name: "Resume your table" })).toHaveCount(0);
       expect(guest.sent.at(-1)).toMatchObject({ op: "leaveRoom", payload: {

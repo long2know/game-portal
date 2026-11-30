@@ -1,3 +1,4 @@
+import "./multiplayer.css";
 import type { Guest } from "../../protocol";
 import { ApiError, apiCode, isLive, mountedJson } from "../api";
 import type { Table } from "../api";
@@ -10,7 +11,7 @@ import { expired, field, gameFrame, invitationField, messageFor } from "./shared
 
 type Game = "holdem" | "word-tiles" | "farkle" | "backgammon" | "big-two" | "koi-koi" | "jade-harbors";
 export type MultiplayerTable<P> = Pick<Table, "id" | "revision" | "status" | "seat" | "seats" | "invite" | "endReason" | "endedBySeat">
-  & { position: P | null };
+  & { position: P | null; hostSeat?: number };
 export interface MatchView<P> {
   root: HTMLElement;
   show: (table: MultiplayerTable<P>, enabled: boolean) => void;
@@ -26,6 +27,8 @@ type Options<P, A> = {
 
 export const nameAt = <P>({ seats, seat }: MultiplayerTable<P>, index: number) =>
   index === seat ? "You" : seats.find(item => item.seat === index)?.name || `Seat ${index + 1}`;
+
+const humanCount = <P>(table: MultiplayerTable<P>) => table.seats.filter(seat => seat.occupied && !seat.bot).length;
 
 export class Multiplayer<P, A extends object> {
   private readonly frame;
@@ -43,7 +46,7 @@ export class Multiplayer<P, A extends object> {
   private readonly roster = el("ul", "waiting-roster");
   private readonly waiting = el("section", "feature-panel", el("h2", "", "At this table"), this.roster);
   private readonly leave = button("Leave table", "button secondary", () => this.askLeave());
-  private readonly restart = button("Set up another game", "button primary", () => this.restartSetup());
+  private readonly restart = button("Set up another game", "button primary seated-restart", () => this.restartSetup());
   private readonly retry = button("Reconnect now", "button secondary", () => {
     void (this.current && this.guest ? this.sync() : this.open());
   });
@@ -62,6 +65,9 @@ export class Multiplayer<P, A extends object> {
   constructor(private readonly host: PortalHost, private readonly options: Options<P, A>) {
     this.acceptedId = tableEntry(host.mount, options.game)?.tableId;
     this.frame = gameFrame(options.game, "Jade Court table");
+    const title = el("div", "seated-title");
+    this.frame.heading.before(title);
+    title.append(this.frame.heading, this.leave);
     this.path = `api/${options.endpoint}`;
     this.json = mountedJson(host.mount);
     this.view = options.view(action => void this.command("actions", { action }), () => void this.command("next"));
@@ -97,7 +103,7 @@ export class Multiplayer<P, A extends object> {
     this.setupPanel = options.study ? el("div", "setup", this.setup, options.study) : this.setup;
     this.status.setAttribute("role", "status");
     this.match = el("div", "feature-stack", this.status, this.share.root, this.waiting, this.view.root,
-      el("div", "feature-controls", this.leave, this.restart));
+      this.restart);
     host.main.append(this.frame.root);
     this.frame.root.append(this.setupPanel, this.match, this.retry);
     if (options.guide) this.frame.root.append(options.guide);
@@ -129,29 +135,34 @@ export class Multiplayer<P, A extends object> {
       busy: !!table && isLive(table),
       table: table?.status === "waiting" && this.online && !this.busy && table.invite && openSeat
         ? { game: this.options.game, tableId: table.id } : undefined });
-    this.setupPanel.hidden = !!table;
-    this.match.hidden = !table;
+    this.setupPanel.hidden = !!table || this.leftLocally;
+    this.match.hidden = !table && !this.leftLocally;
     this.match.setAttribute("aria-busy", String(this.busy));
     const unavailable = !this.guest || this.busy || !this.online;
     this.name.disabled = this.players.disabled = unavailable;
     for (const control of this.setupActions) control.disabled = unavailable;
     this.retry.hidden = this.online && !!this.guest || this.busy;
-    if (!table) return;
+    const previouslyFocused = document.activeElement;
+    this.leave.hidden = !table || !isLive(table);
+    this.leave.disabled = unavailable;
+    this.restart.hidden = !!table && isLive(table);
+    if (!table) {
+      this.status.hidden = this.waiting.hidden = this.share.root.hidden = this.view.root.hidden = true;
+      if (previouslyFocused === this.leave) this.frame.heading.focus();
+      return;
+    }
     const { status, seats, seat, position, endedBySeat: closedBy } = table;
     const finished = !isLive(table);
     const waiting = status === "waiting";
-    const previouslyFocused = document.activeElement;
-    text(this.status, status === "closed" ? closedBy === seat || this.leftLocally ? "Table closed. You left the table." :
+    text(this.status, status === "closed" ? closedBy === seat ? "Table closed. You left the table." :
       closedBy != null ? `Table closed. ${nameAt(table, closedBy)} left the table.` :
         table.endReason === "left" ? "Table closed. A player left the table." : "Table closed." :
       !this.online ? "Reconnecting. Your seat is saved." : waiting ? "Waiting for players" : "");
     this.status.hidden = !this.status.textContent;
-    this.leave.hidden = finished;
-    this.leave.disabled = unavailable;
-    this.restart.hidden = !finished;
     this.waiting.hidden = !waiting;
     if (waiting) this.roster.replaceChildren(...seats.map(item => el("li", "", item.occupied
-      ? `${item.name || `Seat ${item.seat + 1}`}${item.seat === seat ? " · You" : item.bot ? " · Bot" : ""}`
+      ? `${item.name || `Seat ${item.seat + 1}`}${item.seat === seat ? " · You" : item.bot ? " · Bot" : ""}` +
+        (item.seat === table.hostSeat ? " · Host" : "")
       : `Open seat ${item.seat + 1}`)));
     this.share.root.hidden = !waiting || !table.invite;
     this.share.invite.hidden = !openSeat;
@@ -170,7 +181,7 @@ export class Multiplayer<P, A extends object> {
 
   private adopt(table: MultiplayerTable<P>): void {
     if (this.current?.id === table.id && this.current.revision > table.revision) return;
-    if (this.current?.status !== table.status) this.confirm.close();
+    if (this.current?.status !== table.status || humanCount(this.current) !== humanCount(table)) this.confirm.close();
     this.current = table;
     this.online = true;
   }
@@ -317,11 +328,13 @@ export class Multiplayer<P, A extends object> {
   private askLeave(): void {
     const table = this.current;
     if (!table || !isLive(table)) return;
-    this.confirm.show("Leave table", "Leaving closes this table for everyone. It can’t be resumed.", this.leave,
-      () => void this.command("leave", {}, table.revision));
+    const message = humanCount(table) === 1 ? "You’re the last player. Leaving closes this table. It can’t be resumed." :
+      table.status === "waiting" ? "Your seat will open for someone else. The invitation will still work." :
+        "A bot will take your seat. The other players will keep playing this game, and you won’t be able to rejoin.";
+    this.confirm.show("Leave table", message, this.leave, () => void this.command("exit", {}, table.revision));
   }
 
-  private async command(action: "actions" | "next" | "leave", content = {}, revision?: number): Promise<void> {
+  private async command(action: "actions" | "next" | "exit", content = {}, revision?: number): Promise<void> {
     const table = this.current;
     if (!table || !isLive(table) || this.busy || !this.online) return;
     this.pause();
@@ -330,23 +343,39 @@ export class Multiplayer<P, A extends object> {
     this.show();
     let check = false;
     try {
-      const next = await this.json<MultiplayerTable<P>>(`${this.tablePath(table.id)}/${action}`, "POST",
-        { revision: revision ?? table.revision, ...content });
-      this.leftLocally = action === "leave" && next.status === "closed";
-      this.adopt(next);
-      if (!isLive(next)) this.frame.heading.focus();
+      const path = `${this.tablePath(table.id)}/${action}`;
+      const expected = revision ?? table.revision;
+      if (action === "exit") {
+        const reply = await this.json<{ revision: number }>(path, "POST", { revision: expected });
+        if (reply?.revision !== expected + 1) throw new ApiError("unavailable");
+        const saved = history.state?.courtTable;
+        if (saved?.mount === this.host.mount && saved.game === this.options.game && saved.tableId === table.id)
+          rememberTable(this.host.mount, this.options.game, null);
+        if (this.acceptedId === table.id) this.acceptedId = undefined;
+        this.current = undefined;
+        this.leftLocally = true;
+        this.frame.say("You left the table.");
+        this.frame.heading.focus();
+      } else {
+        const next = await this.json<MultiplayerTable<P>>(path, "POST", { revision: expected, ...content });
+        this.adopt(next);
+        if (!isLive(next)) this.frame.heading.focus();
+      }
     } catch (error) {
       const problem = apiCode(error);
       check = !problem || ["unavailable", "stale_room", "not_your_turn", "room_not_found"].includes(problem);
       if (expired(error) || check) this.offline(error);
       this.frame.say(messageFor(error, check ? "The table may have changed. Checking for updates…" :
-        this.options.game === "word-tiles" ? "That play wasn’t accepted. Check the word, placement, or tiles and try again." :
-          "That action wasn’t accepted. Check the available table actions."));
+        action === "exit" ? "The table couldn’t be left. Check the current table and try again." :
+          this.options.game === "word-tiles" ? "That play wasn’t accepted. Check the word, placement, or tiles and try again." :
+            "That action wasn’t accepted. Check the available table actions."));
     } finally {
       this.busy = false;
       this.show();
       if (check && await this.sync()) this.frame.say(this.current && isLive(this.current)
         ? "The table is up to date. Check the latest play before trying again." : "");
+      if (action === "exit" && document.activeElement === document.body && !this.leave.hidden && !this.leave.disabled)
+        this.leave.focus();
       this.schedule();
     }
   }

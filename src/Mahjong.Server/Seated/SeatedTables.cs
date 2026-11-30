@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Mahjong.Server.Seated;
 
 internal sealed record SeatedSeat(int Seat, string Name, bool Bot, bool Occupied);
-internal sealed record SeatedTable(string Id, long Revision, string Status, int Seat, SeatedSeat[] Seats,
+internal sealed record SeatedTable(string Id, long Revision, string Status, int Seat, int HostSeat, SeatedSeat[] Seats,
     string? Invite, object? Position,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EndReason);
 
@@ -16,9 +16,10 @@ internal sealed record SeatedTurn(string Checkpoint, object Position, bool Finis
 }
 
 internal sealed record SeatedRules(string Game, int MinPlayers, int MaxPlayers,
-    Func<int, int, bool, CancellationToken, SeatedTurn> Start, Func<string, int, bool, object> View);
+    Func<int, int, IReadOnlySet<int>, CancellationToken, SeatedTurn> Start,
+    Func<string, int, bool, object> View, SeatedCommand Advance);
 
-internal delegate SeatedTurn SeatedCommand(string checkpoint, int seat, bool bots, CancellationToken stop);
+internal delegate SeatedTurn SeatedCommand(string checkpoint, int seat, IReadOnlySet<int> humans, CancellationToken stop);
 
 internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimeProvider time)
 {
@@ -34,13 +35,14 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
     {
         if (players < rules.MinPlayers || players > rules.MaxPlayers)
             throw new PortalFault(400, "invalid_request");
-        var initial = bots ? Compute(true, () => rules.Start(players, 0, true, stop)) : null;
+        var initial = bots ? Compute(true, () => rules.Start(players, 0, new HashSet<int> { 0 }, stop)) : null;
         var utc = time.GetUtcNow();
         await using var db = await factory.CreateDbContextAsync(stop);
         await using var transaction = await db.Database.BeginTransactionAsync(stop);
         var open = OpenTables(db, utc.UtcTicks);
-        if (await open.CountAsync(stop) >= MaxTables || await open.CountAsync(
-                t => t.Members.Any(m => m.GuestId == guest.Id && m.Seat == 0), stop) >= MaxOwnedTables)
+        if (await open.CountAsync(stop) >= MaxTables || await open.CountAsync(t =>
+                t.Members.OrderBy(m => m.JoinedAtTicks).ThenBy(m => m.Seat)
+                    .Select(m => m.GuestId).FirstOrDefault() == guest.Id, stop) >= MaxOwnedTables)
             throw new PortalFault(429, "table_limit");
 
         var table = new SeatedTableRow
@@ -50,7 +52,7 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
             Players = players, Bots = bots, Checkpoint = initial?.Checkpoint,
             ExpiresAtTicks = ExpiresAt(utc, initial?.Status ?? "waiting")
         };
-        var member = NewMember(table.Id, guest.Id, 0, utc);
+        var member = NewMember(table.Id, guest.Id, 0, utc.UtcTicks);
         table.Members.Add(member);
         db.SeatedTables.Add(table);
         await db.SaveChangesAsync(stop);
@@ -84,9 +86,12 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
                 if (!open) throw Missing();
             }
 
-            var seat = table.Members.Count;
-            var initial = open && existing is null && admission?.ReceiptHint != true && seat + 1 == table.Players
-                ? Compute(false, () => rules.Start(table.Players, seat, false, stop)) : null;
+            var seat = open && existing is null
+                ? Enumerable.Range(0, table.Players).First(index => table.Members.All(m => m.Seat != index))
+                : -1;
+            var initial = seat >= 0 && admission?.ReceiptHint != true && table.Members.Count + 1 == table.Players
+                ? Compute(false, () => rules.Start(table.Players, seat, Enumerable.Range(0, table.Players).ToHashSet(), stop))
+                : null;
             var status = initial?.Status ?? "waiting";
             await using var transaction = await db.Database.BeginTransactionAsync(stop);
             var utc = time.GetUtcNow();
@@ -107,7 +112,9 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
             }
             if (!await CommitAsync(db, table, status, initial?.Checkpoint, utc, stop)) continue;
             using var handoff = receipt is null ? null : await admission!.StageAsync(db, receipt, stop);
-            var member = NewMember(table.Id, guest.Id, seat, utc);
+            // A rejoin into a lower seat must not take host, even if the server clock repeats or goes backwards.
+            var joinedAt = Math.Max(utc.UtcTicks, table.Members.Max(m => m.JoinedAtTicks) + 1);
+            var member = NewMember(table.Id, guest.Id, seat, joinedAt);
             db.SeatedMemberships.Add(member);
             await db.SaveChangesAsync(stop);
             await transaction.CommitAsync(stop);
@@ -157,7 +164,8 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
         RequireOpen(table, revision);
         if (table.Status == "waiting") throw new PortalFault(400, "room_not_started");
         var checkpoint = CheckedCheckpoint(table.Checkpoint);
-        var next = Compute(table.Bots, () => command(checkpoint, seat, table.Bots, stop));
+        var humans = table.Members.Select(m => m.Seat).ToHashSet();
+        var next = Compute(humans.Count < table.Players, () => command(checkpoint, seat, humans, stop));
         if (!await CommitAsync(db, table, next.Status, next.Checkpoint, time.GetUtcNow(), stop)) throw Stale();
         return Project(table, seat, revision + 1, next.Status, next.Position);
     }
@@ -178,6 +186,41 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
                 .SetProperty(t => t.ExpiresAtTicks, expires), stop) != 1)
             throw Stale();
         return Project(table, seat, revision + 1, "closed", position, "left");
+    }
+
+    public async Task<long> ExitAsync(SeatedRules rules, Guid guest, string id, long revision, CancellationToken stop)
+    {
+        await using var db = await factory.CreateDbContextAsync(stop);
+        var (table, seat) = await ForMemberAsync(db, rules.Game, guest, id, stop);
+        RequireOpen(table, revision);
+        var remaining = table.Members.Where(m => m.Seat != seat).ToArray();
+        var status = remaining.Length == 0 ? "closed" : table.Status;
+        var checkpoint = table.Checkpoint;
+        if (status == "playing")
+        {
+            var humans = remaining.Select(m => m.Seat).ToHashSet();
+            var next = Compute(true, () => rules.Advance(CheckedCheckpoint(checkpoint), HostSeat(remaining), humans, stop));
+            status = next.Status;
+            checkpoint = next.Checkpoint;
+        }
+
+        await using var transaction = await db.Database.BeginTransactionAsync(stop);
+        var utc = time.GetUtcNow();
+        var expires = ExpiresAt(utc, status);
+        var invite = status == "closed" ? null : table.InviteCode;
+        var endReason = status == "closed" ? "left" : null;
+        if (await AtRevision(db, table, utc).ExecuteUpdateAsync(setters => setters
+                .SetProperty(t => t.Revision, t => t.Revision + 1)
+                .SetProperty(t => t.Status, status)
+                .SetProperty(t => t.Checkpoint, checkpoint)
+                .SetProperty(t => t.InviteCode, invite)
+                .SetProperty(t => t.EndReason, endReason)
+                .SetProperty(t => t.ExpiresAtTicks, expires), stop) != 1
+            || await db.SeatedMemberships.Where(m => m.TableId == id && m.Seat == seat && m.GuestId == guest)
+                .ExecuteDeleteAsync(stop) != 1)
+            throw Stale();
+        await transaction.CommitAsync(stop);
+        return revision + 1;
     }
 
     private static void RequireOpen(SeatedTableRow table, long revision)
@@ -220,8 +263,11 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
         return (table, table.Members.Single(m => m.GuestId == guest).Seat);
     }
 
-    private static SeatedMembershipRow NewMember(string id, Guid guest, int seat, DateTimeOffset utc) =>
-        new() { TableId = id, GuestId = guest, Seat = seat, JoinedAtTicks = utc.UtcTicks };
+    private static SeatedMembershipRow NewMember(string id, Guid guest, int seat, long joinedAt) =>
+        new() { TableId = id, GuestId = guest, Seat = seat, JoinedAtTicks = joinedAt };
+
+    private static int HostSeat(IEnumerable<SeatedMembershipRow> members) =>
+        members.OrderBy(m => m.JoinedAtTicks).ThenBy(m => m.Seat).First().Seat;
 
     private static long ExpiresAt(DateTimeOffset utc, string status) =>
         (utc + (status switch
@@ -251,11 +297,13 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
         string? endReason = null)
     {
         var seats = new SeatedSeat[table.Players];
+        // Waiting tables have holes; every seat without a membership in a dealt game is a bot.
         for (var index = 0; index < seats.Length; index++)
-            seats[index] = table.Bots && index > 0 ? new(index, $"Bot {index}", true, true) : new(index, "", false, false);
+            seats[index] = table.Checkpoint is not null ? new(index, $"Bot {index}", true, true) : new(index, "", false, false);
         foreach (var member in table.Members)
             seats[member.Seat] = new(member.Seat, member.Guest.DisplayName, false, true);
-        return new(table.Id, revision, status, seat, seats, status == "waiting" ? table.InviteCode : null, position, endReason);
+        return new(table.Id, revision, status, seat, HostSeat(table.Members), seats,
+            status == "waiting" ? table.InviteCode : null, position, endReason);
     }
 
     private static PortalFault Missing() => new(404, "room_not_found");

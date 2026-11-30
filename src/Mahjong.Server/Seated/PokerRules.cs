@@ -12,29 +12,29 @@ internal static class PokerRules
     private const int BigBlind = 10;
     private const int MaxBotActions = 256;
 
-    public static readonly SeatedRules Game = new("poker", 2, 6, Start, View);
+    public static readonly SeatedRules Game = new("poker", 2, 6, Start, View, Advance);
 
     public static void Map(WebApplication app) => SeatedApi.Map<HoldemAction>(app, Game, ReadAction, Act, Next);
 
-    private static SeatedTurn Start(int players, int seat, bool bots, CancellationToken stop) =>
-        Finish(HoldemTable.Create(Enumerable.Repeat(StartingChips, players).ToArray(), SmallBlind, BigBlind), seat, bots, stop);
+    private static SeatedTurn Start(int players, int seat, IReadOnlySet<int> humans, CancellationToken stop) =>
+        Finish(HoldemTable.Create(Enumerable.Repeat(StartingChips, players).ToArray(), SmallBlind, BigBlind), seat, humans, stop);
 
-    private static SeatedTurn Act(string checkpoint, int seat, bool bots, HoldemAction action, CancellationToken stop)
+    private static SeatedTurn Act(string checkpoint, int seat, IReadOnlySet<int> humans, HoldemAction action, CancellationToken stop)
     {
         var table = Load(checkpoint);
         var view = table.View(seat);
         if (view.Result is not null) throw new PortalFault(400, "hand_finished");
         try { table.Act(seat, view.Revision, action); }
         catch (HoldemRejectedException ex) { throw Rejected(ex); }
-        return Finish(table, seat, bots, stop);
+        return Finish(table, seat, humans, stop);
     }
 
-    private static SeatedTurn Next(string checkpoint, int seat, bool bots, CancellationToken stop)
+    private static SeatedTurn Next(string checkpoint, int seat, IReadOnlySet<int> humans, CancellationToken stop)
     {
         var table = Load(checkpoint);
         try { table.StartNextHand(table.View(seat).Revision); }
         catch (HoldemRejectedException ex) { throw Rejected(ex); }
-        return Finish(table, seat, bots, stop);
+        return Finish(table, seat, humans, stop);
     }
 
     private static object View(string checkpoint, int seat, bool playing)
@@ -43,23 +43,23 @@ internal static class PokerRules
         return playing ? view : view with { ActingSeat = null, LegalActions = null };
     }
 
-    private static SeatedTurn Finish(HoldemTable table, int seat, bool bots, CancellationToken stop)
+    private static SeatedTurn Advance(string checkpoint, int seat, IReadOnlySet<int> humans, CancellationToken stop) =>
+        Finish(Load(checkpoint), seat, humans, stop);
+
+    private static SeatedTurn Finish(HoldemTable table, int seat, IReadOnlySet<int> humans, CancellationToken stop)
     {
         var view = table.View(seat);
-        if (bots)
+        for (var step = 0; view.ActingSeat is int bot && !humans.Contains(bot); step++)
         {
-            for (var step = 0; view.ActingSeat is > 0 and int bot; step++)
+            stop.ThrowIfCancellationRequested();
+            if (step == MaxBotActions) throw new InvalidDataException("Poker bots exceeded their action budget.");
+            var botView = table.View(bot);
+            try { table.Act(bot, botView.Revision, HoldemBot.Decide(botView)); }
+            catch (Exception ex) when (ex is HoldemRejectedException or ArgumentException)
             {
-                stop.ThrowIfCancellationRequested();
-                if (step == MaxBotActions) throw new InvalidDataException("Poker bots exceeded their action budget.");
-                var botView = table.View(bot);
-                try { table.Act(bot, botView.Revision, HoldemBot.Decide(botView)); }
-                catch (Exception ex) when (ex is HoldemRejectedException or ArgumentException)
-                {
-                    throw new InvalidDataException("The poker bot did not return a legal action.", ex);
-                }
-                view = table.View(seat);
+                throw new InvalidDataException("The poker bot did not return a legal action.", ex);
             }
+            view = table.View(seat);
         }
         using var buffer = new MemoryStream();
         HoldemServerPersistence.WriteCheckpoint(table, buffer);

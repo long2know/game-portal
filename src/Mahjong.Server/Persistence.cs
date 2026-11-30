@@ -21,8 +21,8 @@ internal sealed class GuestRow
 internal sealed class RoomRow
 {
     public required string Id { get; init; }
-    public string? InviteCode { get; init; }
-    public bool IsPublic { get; init; }
+    public string? InviteCode { get; set; }
+    public bool IsPublic { get; set; }
     public int MatchHands { get; init; }
     public bool Waiting { get; set; }
     public int OccupiedSeats { get; set; }

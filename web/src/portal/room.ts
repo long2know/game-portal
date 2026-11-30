@@ -1,6 +1,6 @@
 import type { Guest } from "../protocol";
-import { ApiError, apiCode as code, isLive } from "./api";
-import type { BotDifficulty, GameDefinition, Move, Table, TurnMotion } from "./api";
+import { ApiError, apiCode as code, isLive, mountedJson } from "./api";
+import type { BoardCatalog, BotDifficulty, GameDefinition, Move, MoveReply, Table, TurnMotion } from "./api";
 import { catalog, isBoardId } from "./catalog";
 import type { BoardId } from "./catalog";
 import { el, text } from "./dom";
@@ -13,10 +13,27 @@ import { SetupView, TableView } from "./screens";
 const invalidName = /[\u0000-\u001f\u007f-\u009f]/u;
 const pollDelay = 2500;
 
+function boardApi(mount: string) {
+  const json = mountedJson(mount);
+  const tablePath = (id: string) => `api/board/tables/${encodeURIComponent(id)}`;
+  return {
+    games: (game: BoardId) => json<BoardCatalog>(game === "chess" ? "api/board/games?game=chess" : "api/board/games"),
+    create: (game: string, variant: string, players: number, bots: boolean, botDifficulty?: BotDifficulty) =>
+      json<Table>("api/board/tables", "POST", { game, variant, players, bots, botDifficulty }),
+    join: (invite: string) => json<Table>("api/board/join", "POST", { invite }),
+    resume: (game: string) => json<{ tableId: string | null }>(`api/board/resume?game=${encodeURIComponent(game)}`),
+    read: (id: string, signal?: AbortSignal) => json<Table>(tablePath(id), "GET", undefined, signal),
+    move: (id: string, revision: number, moveId: string) => json<MoveReply>(`${tablePath(id)}/moves`, "POST", { revision, moveId }),
+    exit: (id: string, revision: number) => json<{ revision: number }>(`${tablePath(id)}/exit`, "POST", { revision }),
+    resign: (id: string, revision: number) => json<Table>(`${tablePath(id)}/resign`, "POST", { revision }),
+  };
+}
+
 export class GameRoom {
+  private readonly api: ReturnType<typeof boardApi>;
   private readonly notice = el("p", "room-notice");
   private guest: Guest | null = null;
-  private definitions: GameDefinition[] = [];
+  private boardCatalog: BoardCatalog = { games: [] };
   private current: Table | null = null;
   private invite = readInvite();
   private acceptedId?: string;
@@ -32,6 +49,7 @@ export class GameRoom {
 
   constructor(private game: BoardId, private readonly host: PortalHost) {
     const { main } = host;
+    this.api = boardApi(host.mount);
     this.acceptedId = tableEntry(host.mount, game)?.tableId;
     this.setup = this.makeSetup();
     this.match = this.makeMatch();
@@ -66,7 +84,7 @@ export class GameRoom {
   }
 
   private get definition(): GameDefinition | undefined {
-    return this.definitions.find(definition => definition.id === this.game);
+    return this.boardCatalog.games.find(definition => definition.id === this.game);
   }
 
   private gamePath(game: BoardId): string { return `${this.host.mount}${game}/`; }
@@ -107,12 +125,13 @@ export class GameRoom {
     this.message("");
     this.setup.state(false, true, false, "Opening your guest session…");
     let failed = false;
-    const { api, openGuest } = this.host;
+    const { api } = this;
+    const { openGuest } = this.host;
     try {
-      const [{ games }, guest] = await Promise.all([api.games(), openGuest()]);
-      this.definitions = games;
+      const [boardCatalog, guest] = await Promise.all([api.games(this.game), openGuest()]);
+      this.boardCatalog = boardCatalog;
       this.guest = guest;
-      this.setup.setDefinition(this.definition);
+      this.setup.setDefinition(this.definition, boardCatalog.chessBotLevels);
       this.setup.remember(guest);
       if (this.acceptedId) {
         const table = await api.read(this.acceptedId);
@@ -167,7 +186,8 @@ export class GameRoom {
     const players = Number(this.setup.players.value);
     this.setup.state(true, true, false, this.invite ? "Taking your seat…" : "Setting the table…");
     let ready = true;
-    const { api, changeProfile } = this.host;
+    const { api } = this;
+    const { changeProfile } = this.host;
     try {
       if (name !== this.guest.displayName) this.guest = await changeProfile(() => ({ displayName: name }));
       this.setup.remember(this.guest);
@@ -184,7 +204,7 @@ export class GameRoom {
         this.match.root.replaceWith(match.root);
         this.setup = setup;
         this.match = match;
-        this.setup.setDefinition(this.definition);
+        this.setup.setDefinition(this.definition, this.boardCatalog.chessBotLevels);
         this.setup.remember(this.guest);
       }
       this.adopt(table);
@@ -227,7 +247,10 @@ export class GameRoom {
 
   private anotherGame(): void {
     this.suspend();
-    if (this.acceptedId) rememberTable(this.host.mount, this.game, null);
+    const saved = history.state?.courtTable;
+    if (this.current && saved?.mount === this.host.mount && saved.game === this.game && saved.tableId === this.current.id) {
+      rememberTable(this.host.mount, this.game, null);
+    }
     this.acceptedId = undefined;
     this.current = null;
     this.message("");
@@ -273,7 +296,7 @@ export class GameRoom {
     const epoch = this.motionEpoch;
     this.request = request;
     try {
-      const fresh = await this.host.api.read(id, request.signal);
+      const fresh = await this.api.read(id, request.signal);
       if (request.signal.aborted) return false;
       this.adopt(fresh, this.online && !this.needsBaseline ? epoch : undefined);
       this.needsBaseline = false;
@@ -283,7 +306,7 @@ export class GameRoom {
       const problem = code(error);
       if (problem === "room_not_found" || problem === "not_authenticated") {
         if (problem === "not_authenticated") this.host.forgetGuest();
-        if (this.acceptedId) {
+        if (problem === "not_authenticated" && this.acceptedId) {
           this.suspend();
           this.current = null;
           this.message("Couldn’t open the accepted table. Try again, or ask your friend for their full invite link.");
@@ -321,7 +344,7 @@ export class GameRoom {
     let refresh = false;
     let stale = false;
     try {
-      const { turnMotion, ...next } = await this.host.api.move(table.id, table.revision, move.id);
+      const { turnMotion, ...next } = await this.api.move(table.id, table.revision, move.id);
       this.adopt(next, epoch, turnMotion);
     } catch (error) {
       stale = code(error) === "stale_room" || code(error) === "not_your_turn" || code(error) === "illegal_move";
@@ -341,7 +364,7 @@ export class GameRoom {
     }
   }
 
-  private async end(table: Table, action: "leave" | "resign"): Promise<void> {
+  private async end(table: Table, action: "exit" | "resign"): Promise<void> {
     if (this.current?.id !== table.id || !isLive(this.current) || !this.online || this.busy) return;
     this.suspend();
     this.busy = true;
@@ -350,19 +373,28 @@ export class GameRoom {
     let failed = false;
     let stale = false;
     try {
-      this.adopt(await this.host.api.end(table.id, table.revision, action));
-      this.match.heading.focus();
+      if (action === "exit") {
+        const { revision } = await this.api.exit(table.id, table.revision);
+        if (revision !== table.revision + 1) throw new ApiError("unavailable");
+        this.anotherGame();
+        this.message("You left the table.");
+      } else {
+        this.adopt(await this.api.resign(table.id, table.revision));
+        this.match.heading.focus();
+      }
     } catch (error) {
       failed = true;
       stale = code(error) === "stale_room";
       this.online = false;
-      this.message(stale ? "The table changed. Refreshing before you try again…" :
-        "Couldn’t confirm the table ended. Checking for updates…");
+      this.message(stale ? "The table changed. Refreshing before you try again…" : action === "exit" ?
+        "Couldn’t confirm you left. Checking your seat…" : "Couldn’t confirm your resignation. Checking for updates…");
     } finally {
       this.busy = false;
       this.show();
       if (failed && await this.sync()) {
-        this.message(this.current && isLive(this.current) ? "The table is up to date. Check it before ending the game again." : "");
+        this.message(this.current && isLive(this.current) ? action === "exit" ?
+          "The table is up to date. Check it before trying to leave again." :
+          "The table is up to date. Check it before trying to resign again." : "");
       }
       this.schedule();
     }

@@ -27,8 +27,8 @@ internal sealed class RoomCheckpoint
     public int CheckpointVersion { get; init; } = 1;
     public string RulesVersion { get; init; } = ChangshaEngine.Profile;
     public required string Id { get; init; }
-    public required string Visibility { get; init; }
-    public string? InviteCode { get; init; }
+    public required string Visibility { get; set; }
+    public string? InviteCode { get; set; }
     public int MatchHands { get; init; }
     public int HostSeat { get; set; }
     public string Status { get; set; } = "waiting";
@@ -118,6 +118,8 @@ internal sealed class RoomCheckpoint
     public void Store(RoomRow row)
     {
         row.Checkpoint = JsonSerializer.Serialize(this, Wire.Json);
+        row.IsPublic = Visibility == "public";
+        row.InviteCode = InviteCode;
         row.OccupiedSeats = Seats.Count(seat => !seat.IsOpen);
         row.Waiting = Status == "waiting";
     }

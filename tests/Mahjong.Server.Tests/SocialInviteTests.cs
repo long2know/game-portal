@@ -282,6 +282,40 @@ public sealed class SocialInviteTests
     }
 
     [Fact]
+    public async Task SeatedExitRevokesTheDepartedSendersAuthorityAndAnExactInviteCanFillTheHole()
+    {
+        await using var server = PortalServer();
+        await server.StartAsync();
+        var host = await Guest(server, "Original host");
+        var remaining = await Guest(server, "Remaining player");
+        var recipient = await Guest(server, "Invited player");
+        var api = Api + "/farkle";
+        var waiting = await Post(host, api + "/tables", new { players = 3, bots = false });
+        var id = waiting.Text("id");
+        var path = api + "/tables/" + id;
+        await Post(remaining, api + "/join", new { invite = waiting.Text("invite") });
+
+        await Pulse(recipient, available: true);
+        var previous = await Offer(host, Player(await Pulse(host, busy: true, available: true), "Invited player"), "farkle", id);
+        Fields(await Post(host, path + "/exit", new { revision = 1 }), "revision");
+        await Unavailable(Act(recipient, previous, "accept"));
+        var offer = await Offer(remaining, Player(await Pulse(remaining, busy: true, available: true), "Invited player"),
+            "farkle", id);
+        await Joined(Act(recipient, offer, "accept"), "farkle", id);
+        await Joined(Act(recipient, offer, "accept"), "farkle", id);
+        var joined = await Read(recipient, path);
+        Assert.Equal(0, joined.GetProperty("seat").GetInt32());
+        Assert.Equal(1, joined.GetProperty("hostSeat").GetInt32());
+        Assert.Equal(3, joined.GetProperty("revision").GetInt32());
+        Assert.Equal("waiting", joined.Text("status"));
+        Assert.Equal(2L, await Number(server, "SELECT count(*) FROM SeatedMemberships WHERE TableId = $id", id));
+
+        Fields(await Post(recipient, path + "/exit", new { revision = 3 }), "revision");
+        await Unavailable(Act(recipient, offer, "accept"));
+        Assert.Equal(1L, await Number(server, "SELECT count(*) FROM SeatedMemberships WHERE TableId = $id", id));
+    }
+
+    [Fact]
     public async Task ChessRollbackAndConcurrentRetriesLeaveOneSeatAndReceiptAcrossRestart()
     {
         await using var server = PortalServer();
@@ -515,6 +549,35 @@ public sealed class SocialInviteTests
         }
         await Unavailable(Act(recipient, token, "accept"));
         (await owner.Command("chat", new { roomId, text = "Still the host" })).Ok();
+    }
+
+    [Fact]
+    public async Task PublishingAWaitingMahjongRoomDoesNotInvalidateItsRecipientBoundInvite()
+    {
+        await using var server = PortalServer();
+        await server.StartAsync();
+        var host = await Guest(server, "Original host");
+        var recipient = await Guest(server, "Invited");
+        var outsider = await Guest(server, "Uninvited");
+        using var owner = await host.Connect(Ws);
+        var waiting = await NewRoom(owner);
+        var roomId = waiting.Text("roomId");
+        await Pulse(recipient, available: true);
+        var handle = Player(await Pulse(host, busy: true, available: true), "Invited");
+        var token = await Offer(host, handle, "mahjong", roomId);
+
+        (await owner.Command("makePublic", new { roomId, expectedRoomRevision = waiting.RoomRevision() })).Ok();
+        var published = await owner.Snapshot();
+        Assert.Equal("public", published.At("room", "visibility").GetString());
+        Assert.Equal(waiting.GameRevision(), published.GameRevision());
+        await Pulse(outsider, available: true);
+        await Unavailable(Act(outsider, token, "accept"));
+        await Joined(Act(recipient, token, "accept"), "mahjong", roomId);
+        var joined = await owner.Snapshot(s => s.Chair(1).Text("displayName") == "Invited");
+        Assert.Equal(published.RoomRevision() + 1, joined.RoomRevision());
+        Assert.Equal("public", joined.At("room", "visibility").GetString());
+        Assert.Equal(roomId, (await Post(recipient, Api + "/guest", new { })).Text("resumeRoomId"));
+        await Joined(Act(recipient, token, "accept"), "mahjong", roomId);
     }
 
     [Fact]

@@ -1,7 +1,7 @@
 import "./board-room.css";
 import type { Guest } from "../protocol";
 import { isLive } from "./api";
-import type { BotDifficulty, GameDefinition, Move, Table } from "./api";
+import type { BotDifficulty, ChessBotLevel, GameDefinition, Move, Table } from "./api";
 import { side, sideName, tableau } from "./art";
 import { BoardView } from "./board";
 import { catalog } from "./catalog";
@@ -14,6 +14,7 @@ function field(label: string, input: HTMLInputElement | HTMLSelectElement): HTML
 }
 
 const difficulties: Record<BotDifficulty, string> = { easy: "Easy", standard: "Standard", hard: "Hard" };
+const elo = new Intl.NumberFormat("en-US");
 
 export class SetupView {
   readonly root = el("div", "setup");
@@ -31,6 +32,8 @@ export class SetupView {
   private readonly retry = button("Try again", "button secondary");
   private readonly progress = el("p", "setup-progress");
   private readonly nameHint = el("p", "field-hint", "Optional. Remembered in this browser.");
+  private readonly difficultyHint = el("p", "field-hint");
+  private readonly chessBot: boolean;
   private guestName = "";
 
   constructor(game: BoardId, invitation: boolean, submit: (bots: boolean) => void, retry: () => void) {
@@ -50,21 +53,19 @@ export class SetupView {
     this.retry.hidden = true;
     this.players.addEventListener("change", () => this.setModeLabels());
     const controls = invitation ? [this.join] : [this.bots, this.friends];
-    const chessBot = game === "chess" && !invitation;
-    if (chessBot) {
-      this.difficulty.append(...Object.entries(difficulties).map(([id, label]) => new Option(label, id)));
-      this.difficulty.value = "standard";
-      this.difficulty.setAttribute("aria-describedby", "bot-difficulty-hint");
+    this.chessBot = game === "chess" && !invitation;
+    if (this.chessBot) {
+      this.difficultyHint.id = "bot-difficulty-hint";
+      this.difficulty.setAttribute("aria-describedby", this.difficultyHint.id);
+      this.setBotLevels();
     }
-    const difficultyHint = el("p", "field-hint", "For bot games only.");
-    difficultyHint.id = "bot-difficulty-hint";
     const form = el("form", "setup-form", el("p", "eyebrow", invitation ? "Private invitation" : "New table"),
       el("h2", "", invitation ? "A friend saved you a seat." : "Set the table."),
       el("p", "muted", invitation ? "Join with the name your friends will see." :
         "Start right away against a bot, or get a private link to share."),
       el("div", "profile-field", field("Display name", this.name), this.nameHint),
       ...(invitation ? [] : [this.options]),
-      ...(chessBot ? [field("Bot difficulty", this.difficulty), difficultyHint] : []),
+      ...(this.chessBot ? [field("Bot difficulty", this.difficulty), this.difficultyHint] : []),
       el("div", "setup-actions", ...controls, this.retry), this.progress);
     form.addEventListener("submit", event => {
       event.preventDefault();
@@ -77,13 +78,25 @@ export class SetupView {
     this.state(false, true, false);
   }
 
-  setDefinition(definition?: GameDefinition): void {
+  setDefinition(definition?: GameDefinition, botLevels?: ChessBotLevel[]): void {
     this.variant.replaceChildren(...(definition?.variants ?? []).map(({ id, label }) => new Option(label, id)));
     this.players.replaceChildren(...(definition?.playerCounts ?? []).map(count => new Option(`${count} players`, String(count))));
     this.variantField.hidden = this.variant.options.length < 2;
     this.playerField.hidden = this.players.options.length < 2;
     this.options.hidden = this.variantField.hidden && this.playerField.hidden;
+    if (this.chessBot) this.setBotLevels(botLevels);
     this.setModeLabels();
+  }
+
+  private setBotLevels(levels: ChessBotLevel[] = []): void {
+    const selected = this.difficulty.value || "standard";
+    this.difficulty.replaceChildren(...Object.entries(difficulties).map(([id, label]) => {
+      const level = levels.find(item => item.id === id);
+      return new Option(level ? `${label} — ${elo.format(level.minElo)}–${elo.format(level.maxElo)} Elo` : label, id);
+    }));
+    this.difficulty.value = selected;
+    text(this.difficultyHint, (levels.length ? "Shown Elo ranges are Stockfish targets, not measured strength. " :
+      "No Stockfish Elo targets are shown. ") + "The built-in fallback has no Elo target. Bot matches are unrated.");
   }
 
   remember(guest: Guest): void {
@@ -114,7 +127,8 @@ export class TableView {
   readonly board: BoardView;
   readonly retry = button("Reconnect now", "button secondary");
   readonly confirmation = new Confirmation();
-  private readonly exit = button("", "button secondary");
+  private readonly exit = button("Leave table", "button secondary");
+  private readonly resign = button("Resign", "button secondary");
   private readonly newGame = button("Set up another game", "button primary");
   private readonly turn = el("strong", "turn-text");
   private readonly badge = el("p", "turn-badge", el("span", "turn-light"), this.turn);
@@ -137,7 +151,7 @@ export class TableView {
   private seatKey = "";
 
   constructor(private readonly game: BoardId, private readonly href: string, send: (move: Move) => void,
-    retry: () => void, newGame: () => void, private readonly end: (table: Table, action: "leave" | "resign") => void,
+    retry: () => void, newGame: () => void, private readonly end: (table: Table, action: "exit" | "resign") => void,
     invitePlayers: (opener: HTMLButtonElement) => void) {
     this.heading = el("h1", "", catalog[game].name);
     this.heading.tabIndex = -1;
@@ -153,15 +167,15 @@ export class TableView {
     this.onlineInvite.addEventListener("click", () => invitePlayers(this.onlineInvite));
     const head = el("header", "match-head",
       el("div", "match-title", el("p", "eyebrow", "Jade Court table"), this.heading, this.variant),
-      el("div", "match-state", this.badge, this.note, this.retry));
+      el("div", "match-state", this.badge, this.note, el("div", "match-actions", this.exit, this.resign, this.retry)));
     const rail = el("aside", "match-rail", this.share, this.seatsSummary,
       el("section", "match-card game-notes", el("h2", "", "Game notes"), this.notes,
-        el("div", "board-tools", this.exit, this.newGame)));
+        el("div", "board-tools", this.newGame)));
     this.root.append(el("div", "match-layout", head, this.board.root, this.art, rail), this.confirmation.root);
   }
 
   show(table: Table, variant: string, online: boolean, busy: boolean, reset: boolean): void {
-    const { position, seat, status } = table;
+    const { position, seat, hostSeat, status } = table;
     const mine = status === "playing" && position?.turn === seat;
     const seatName = (id: number) => table.seats.find(item => item.seat === id)?.name || `Seat ${id + 1}`;
     this.root.dataset.state = status;
@@ -181,7 +195,7 @@ export class TableView {
       "Your last board is still here. We’ll check for updates." :
       status === "waiting" ? "The game starts when every seat is filled." :
       status === "finished" ? "Game over" : busy ? "Updating the table…" : mine ? "Make your next move." : "Watch the board for the next move.");
-    const bot = this.game === "chess" && table.seats.some(item => item.bot) ? ` · ${difficulties[table.botDifficulty ?? "standard"]} bot` : "";
+    const bot = table.botDifficulty ? ` · ${difficulties[table.botDifficulty]} bot` : "";
     text(this.variant, `${variant} · ${table.seats.length} players${bot}`);
     text(this.count, `${table.seats.filter(item => item.occupied).length} of ${table.seats.length} seats filled`);
     text(this.last, position?.lastMove ? `Last move: ${position.lastMove.label}` : "No moves yet.");
@@ -191,23 +205,25 @@ export class TableView {
     this.retry.disabled = busy;
     this.seatsSummary.hidden = false;
     const live = isLive(table);
-    if (!live && document.activeElement === this.exit) this.heading.focus();
+    if (!live && (document.activeElement === this.exit || document.activeElement === this.resign)) this.heading.focus();
     this.newGame.hidden = live;
     this.exit.hidden = !live;
-    this.exit.disabled = busy || !online;
-    const resign = status === "playing" && this.game === "chess";
-    const label = resign ? "Resign" : "Leave table";
-    text(this.exit, label);
-    this.exit.onclick = () => this.confirmation.show(label,
-      resign ? "Resigning records a loss, even when it’s not your turn." :
-        "Leaving closes this table for everyone. It can’t be resumed.", this.exit,
-      () => this.end(table, resign ? "resign" : "leave"));
+    this.resign.hidden = status !== "playing" || this.game !== "chess";
+    this.exit.disabled = this.resign.disabled = busy || !online;
+    const others = table.seats.some(item => item.seat !== seat && item.occupied && !item.bot);
+    const departure = !others ? "You’re the only human player. Leaving closes this table, and it can’t be resumed." :
+      status === "waiting" ? "Your seat will open. The other players can still invite someone to fill it." :
+      "A bot will take your seat. The other players can keep playing the same game.";
+    const handoff = others && seat === hostSeat ? " Another player will become the host." : "";
+    this.exit.onclick = () => this.confirmation.show("Leave table", departure + handoff, this.exit, () => this.end(table, "exit"));
+    this.resign.onclick = () => this.confirmation.show("Resign", "Resigning records a loss, even when it’s not your turn.",
+      this.resign, () => this.end(table, "resign"));
     this.board.root.hidden = !position;
     this.art.hidden = !!position;
     this.notes.hidden = !position;
     if (position) this.board.update(position, mine, online && !busy, reset);
 
-    const key = JSON.stringify([table.seats, seat, position?.turn, position?.scores]);
+    const key = JSON.stringify([table.seats, seat, hostSeat, position?.turn, position?.scores]);
     if (key !== this.seatKey) {
       this.seatKey = key;
       const seats = table.seats.map(item => {
@@ -215,6 +231,7 @@ export class TableView {
         if (item.occupied) chip.dataset.side = side(this.game, item.seat);
         const label = [
           item.seat === seat ? "You" : item.bot ? "Bot" : "",
+          item.seat === hostSeat ? "Host" : "",
           item.occupied ? sideName(this.game, item.seat) : `Seat ${item.seat + 1}`,
         ].filter(Boolean).join(" · ");
         const score = position?.scores?.[item.seat];

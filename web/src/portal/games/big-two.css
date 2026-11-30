@@ -77,6 +77,10 @@
   .feature:has(.big-two-layout) .feature-head { margin-block-end: 7px; }
   .feature:has(.big-two-layout) .feature-head h1 { font-size: 1.8rem; margin-block: 0; }
   .feature:has(.big-two-layout:not([hidden])) .feature-head :is(.intro, .eyebrow) { display: none; }
+  .feature:has(.big-two-layout:not([hidden])) .seated-title { position: relative; }
+  .feature:has(.big-two-layout:not([hidden])) .seated-title > .button {
+    position: absolute; inset-inline-end: 0; inset-block-start: 50%; transform: translateY(-50%);
+  }
   .big-two-table {
     --rail-width: 6px;
     grid-template-areas: "seats rail" "centre rail"; grid-template-columns: minmax(0, .8fr) minmax(0, 1.65fr);

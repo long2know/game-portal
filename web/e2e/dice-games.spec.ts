@@ -187,6 +187,121 @@ test.describe("mounted dice tables", () => {
     }
   });
 
+  test("Farkle explicit leave replaces the host with a bot and clears only the confirmed seat", async ({ page, browser, baseURL }) => {
+    const base = baseURL!;
+    await page.setViewportSize({ width: 320, height: 730 });
+    const context = await browser.newContext({ viewport: page.viewportSize()!, isMobile: true, hasTouch: true });
+    try {
+      const peer = await context.newPage();
+      const joined = await invite<Farkle>([page, peer], base, "farkle");
+      const url = tableUrl(base, "farkle", joined);
+      const heading = page.getByRole("heading", { name: "Farkle", exact: true });
+      const leave = button(page, "Leave table");
+      const dialog = page.getByRole("dialog", { name: "Leave table?" });
+      const exits: unknown[] = [];
+      page.on("request", request => { if (request.url() === `${url}/exit`) exits.push(request.postDataJSON()); });
+      await page.getByRole("link", { name: "‹ All games", exact: true }).tap();
+      const continued = receive(page, url, "GET");
+      await button(page, "Continue Farkle").tap();
+      const opening = await payload<Table<Farkle>>(await continued);
+      expect(opening).toMatchObject({ id: joined.id, revision: joined.revision, position: { turn: 0 } });
+      expect(await page.evaluate(() => history.state.courtTable.tableId)).toBe(joined.id);
+      await expect(leave).toBeInViewport();
+      await fitsPhone(page);
+
+      await leave.focus();
+      await page.keyboard.press("Enter");
+      await expect(dialog).toHaveAccessibleDescription(/A bot will take your seat.*keep playing/);
+      await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(leave).toBeFocused();
+      expect(exits).toEqual([]);
+
+      await page.route(`${url}/exit`, async route => {
+        await expect(await page.request.post(`${url}/actions`, {
+          headers: { Origin: new URL(base).origin }, data: { revision: opening.revision, action: { kind: "roll" } },
+        })).toBeOK();
+        await route.continue();
+      }, { times: 1 });
+      await leave.tap();
+      const stale = receive(page, `${url}/exit`, "POST");
+      await dialog.getByRole("button", { name: "Leave table", exact: true }).tap();
+      const conflict = await stale;
+      expect(conflict.status()).toBe(409);
+      expect(await conflict.json()).toEqual({ error: { code: "stale_room" } });
+      await expect(status(page, /table is up to date/)).toBeVisible();
+      expect(await page.evaluate(() => history.state.courtTable.tableId)).toBe(joined.id);
+      const latest = await read<Farkle>(page, url);
+      expect(latest.revision).toBe(opening.revision + 1);
+
+      await leave.tap();
+      const pending = receive(page, `${url}/exit`, "POST");
+      await dialog.getByRole("button", { name: "Leave table", exact: true }).tap();
+      expect(await payload(await pending)).toEqual({ revision: latest.revision + 1 });
+      expect(exits).toEqual([{ revision: joined.revision }, { revision: latest.revision }]);
+      await expect(status(page, "You left the table.")).toBeVisible();
+      await expect(heading).toBeFocused();
+      await expect(page).toHaveURL(new URL("farkle/", base).href);
+      expect(await page.evaluate(() => history.state.courtTable)).toBeNull();
+      expect((await page.request.get(url)).status()).toBe(404);
+
+      await expect(button(peer, "Roll")).toBeEnabled();
+      await expect(peer.getByRole("list", { name: "Recent turns" }).getByText(/Bot 0/)).toBeVisible();
+      const playing = await read<Farkle>(peer, url);
+      expect(playing).toMatchObject({
+        id: joined.id, revision: latest.revision + 1, hostSeat: 1, seat: 1, status: "playing", position: { turn: 1 },
+      });
+      expect(playing.seats[0]).toMatchObject({ bot: true, occupied: true });
+      await reload(peer, url, playing);
+      await button(peer, "Leave table").tap();
+      const last = peer.getByRole("dialog", { name: "Leave table?" });
+      await expect(last).toHaveAccessibleDescription(/last player.*closes this table/);
+      const lastExit = receive(peer, `${url}/exit`, "POST");
+      await last.getByRole("button", { name: "Leave table", exact: true }).tap();
+      expect(await payload(await lastExit)).toEqual({ revision: playing.revision + 1 });
+      await expect(status(peer, "You left the table.")).toBeVisible();
+      await expect(button(peer, "Set up another game")).toBeEnabled();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("leaving a waiting Farkle table keeps the link and moves the host label to the remaining guest", async ({ page, browser, baseURL }) => {
+    const base = baseURL!;
+    const game = api(base, "farkle");
+    const context = await browser.newContext({ viewport: page.viewportSize()!, isMobile: true, hasTouch: true });
+    try {
+      await page.goto(new URL("farkle/", base).href);
+      await page.getByRole("textbox", { name: "Display name" }).fill("Cedar");
+      await page.getByRole("combobox", { name: "Players" }).selectOption("3");
+      const made = receive(page, `${game}/tables`, "POST");
+      await button(page, "Invite friends").tap();
+      const table = await payload<Table<Farkle>>(await made);
+      const url = tableUrl(base, "farkle", table);
+      const link = await page.getByLabel("Invite link", { exact: true }).inputValue();
+      const peer = await context.newPage();
+      await peer.goto(link);
+      await peer.getByRole("textbox", { name: "Display name" }).fill("Pine");
+      const taking = receive(peer, `${game}/join`, "POST");
+      await button(peer, "Join table").tap();
+      const joined = await payload<Table<Farkle>>(await taking);
+      expect(joined).toMatchObject({ status: "waiting", hostSeat: 0, seat: 1 });
+      await expect(page.getByText("Cedar · You · Host", { exact: true })).toBeVisible();
+      await expect(page.getByText("Pine", { exact: true })).toBeVisible();
+      await button(page, "Leave table").tap();
+      const dialog = page.getByRole("dialog", { name: "Leave table?" });
+      await expect(dialog).toHaveAccessibleDescription(/seat will open.*invitation will still work/);
+      const pending = receive(page, `${url}/exit`, "POST");
+      await dialog.getByRole("button", { name: "Leave table", exact: true }).tap();
+      expect(await payload(await pending)).toEqual({ revision: joined.revision + 1 });
+      await expect(peer.getByText("Pine · You · Host", { exact: true })).toBeVisible();
+      await expect(peer.getByText("Open seat 1", { exact: true })).toBeVisible();
+      await expect(peer.getByLabel("Invite link", { exact: true })).toHaveValue(link);
+    } finally {
+      await context.close();
+    }
+  });
+
   test("Backgammon moves real checkers against a bot and restores the board on reload", async ({ page, baseURL }) => {
     let table = await create<Backgammon>(page, baseURL!, "backgammon", true);
     const url = tableUrl(baseURL!, "backgammon", table);

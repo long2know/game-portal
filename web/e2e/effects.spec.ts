@@ -492,6 +492,49 @@ const claimLabels = [
   "Cha: 3 bamboo, 4 bamboo, 5 bamboo", "Cha: 4 bamboo, 5 bamboo, 6 bamboo", "Cha: 5 bamboo, 6 bamboo, 7 bamboo", "Pass",
 ];
 
+for (const [width, height] of [[320, 700], [740, 320]] as const) {
+  test(`portal shared Table options leave the claim rack in reach at ${width}×${height}`, async ({ page, baseURL }) => {
+    const mount = new URL(baseURL!);
+    test.skip(!/^\/(?:game-)?portal\/$/.test(mount.pathname), "Requires the mounted Mahjong client.");
+    await page.setViewportSize({ width, height });
+    const turn = phoneClaimTurn(30);
+    turn.room.rulesVersion = "changsha-two-tile-kong-v1";
+    turn.room.hostSeat = width === 320 ? 1 : 0;
+    turn.room.seats[1].kind = "human";
+    const wire = await open(page, turn, true, true, new URL("mahjong/", mount).href);
+    const inset = width === 740 ? { top: 10, right: 22, bottom: 13, left: 25 } : { top: 8, right: 7, bottom: 9, left: 6 };
+    await page.addStyleTag({ content: `:root { --safe-t: ${inset.top}px; --safe-r: ${inset.right}px;
+      --safe-b: ${inset.bottom}px; --safe-l: ${inset.left}px; }` });
+    const rack = page.locator(".rack");
+    const tools = page.getByRole("button", { name: "Table options" });
+    await expect(tools).toBeEnabled();
+    const before = await rack.boundingBox();
+    const offer = phoneClaim(turn);
+    wire.publish(offer);
+    const choices = page.locator(".choice-list");
+    await expect(choices.getByRole("button")).toHaveCount(6);
+    await tools.tap();
+    await expect(page.getByRole("dialog", { name: "Table options" }).getByRole("button", { name: "Leave table" })).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(tools).toBeFocused();
+    expect(await rack.boundingBox()).toEqual(before);
+    expect(await page.evaluate(() => [document.documentElement.scrollWidth, scrollY])).toEqual([width, 0]);
+    for (const locator of [tools, rack, choices.getByRole("button", { name: "Pass" })]) {
+      const box = (await locator.boundingBox())!;
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+      expect(box.x).toBeGreaterThanOrEqual(inset.left);
+      expect(box.y).toBeGreaterThanOrEqual(inset.top);
+      expect(box.x + box.width).toBeLessThanOrEqual(width - inset.right + .5);
+      expect(box.y + box.height).toBeLessThanOrEqual(height - inset.bottom + .5);
+    }
+    await choices.getByRole("button", { name: "Pass" }).tap();
+    await expect.poll(() => wire.commands[0]).toMatchObject({
+      op: "choose", payload: { roomId: offer.roomId, windowId: offer.game!.window!.windowId,
+        anchorGameRevision: offer.game!.window!.anchorGameRevision, optionId: offer.self.legalOptions.at(-1)!.optionId },
+    });
+  });
+}
+
 for (const [width, height, picked] of [[320, 700, 3], [740, 320, 4], [667, 320, 1], [430, 844, 2]] as const) {
   test(`compact phone claim options are legible and submit the exact tap at ${width}×${height}`, async ({ page }, info) => {
     await page.setViewportSize({ width, height });
@@ -1870,6 +1913,65 @@ test("the finale skips draws and releases all effects on visibility loss, reconn
   await expect(page.getByRole("button", { name: "Play with bots" })).toBeVisible();
   expect(await active.evaluate(node => node.parentElement === null && node.getAnimations({ subtree: true }).length === 0)).toBe(true);
 });
+
+for (const [resultLabel, handNumber] of [["Hand results", 1], ["Match results", 4]] as const) {
+  test(`portal ${resultLabel} can confirm a permanent leave without starting another hand`, async ({ page, baseURL }) => {
+    const mount = new URL(baseURL!);
+    test.skip(!/^\/(?:game-)?portal\/$/.test(mount.pathname), "Requires the mounted Mahjong client.");
+    await page.setViewportSize({ width: 320, height: 700 });
+    const first = frame(75, handNumber);
+    first.room.seats[1].kind = "human";
+    const initial = settled(first, [2]);
+    const wire = await open(page, initial, true, true, new URL("mahjong/", mount).href);
+    const results = page.getByRole("dialog", { name: resultLabel, exact: true });
+    const complete = handNumber === 4;
+    const makePublic = results.getByRole("button", { name: "Make public", exact: true });
+    let current = initial;
+    if (complete) {
+      await expect(makePublic).toHaveCount(0);
+      await expect(results.getByRole("button", { name: "Rematch" })).toBeEnabled();
+    } else {
+      await expect(results.getByRole("button", { name: "Next hand" })).toBeEnabled();
+      await makePublic.tap();
+      const publishDialog = page.getByRole("dialog", { name: "Make public?", exact: true });
+      const publish = publishDialog.getByRole("button", { name: "Make public", exact: true });
+      await expect(publish).toHaveAccessibleDescription(/isn’t listed between hands/);
+      await publish.tap();
+      await expect.poll(() => wire.commands[0]?.payload).toEqual({ roomId: initial.roomId, expectedRoomRevision: initial.roomRevision });
+      const latest = { ...initial, roomRevision: initial.roomRevision + 1 };
+      wire.reject(latest, wire.commands[0], "stale_room");
+      wire.publish(latest);
+      await expect(publishDialog.getByText(/The room changed while you were acting/)).toBeVisible();
+      await expect(publish).toBeEnabled();
+      await publish.tap();
+      await expect.poll(() => wire.commands[1]).toMatchObject({
+        op: "makePublic", payload: { roomId: initial.roomId, expectedRoomRevision: latest.roomRevision },
+      });
+      current = { ...latest, roomRevision: latest.roomRevision + 1, room: { ...latest.room, visibility: "public" } };
+      wire.acknowledge(current, wire.commands[1]);
+      await expect(publish).toBeDisabled();
+      await expect(publishDialog).toBeVisible();
+      wire.publish(current);
+      await expect(results).toBeVisible();
+      await expect(makePublic).toHaveCount(0);
+    }
+
+    await results.getByRole("button", { name: "Leave table", exact: true }).tap();
+    const confirmation = page.getByRole("dialog", { name: "Leave table?", exact: true });
+    const confirm = confirmation.getByRole("button", { name: "Leave table", exact: true });
+    await expect(confirm).toHaveAccessibleDescription(complete ? /Give up your seat/ : /A bot takes your place/);
+    await expect(confirmation.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await confirm.tap();
+    const commandCount = complete ? 1 : 3;
+    await expect.poll(() => wire.commands.length).toBe(commandCount);
+    expect(wire.commands.map(command => command.op)).toEqual(complete ? ["leaveRoom"] : ["makePublic", "makePublic", "leaveRoom"]);
+    expect(wire.commands.at(-1)!.payload).toEqual({ roomId: initial.roomId, expectedRoomRevision: current.roomRevision,
+      ...(complete ? {} : { replaceWithBot: true }) });
+    wire.acknowledge(current, wire.commands.at(-1)!);
+    await expect(page.getByRole("button", { name: "Play with bots" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Resume your table" })).toHaveCount(0);
+  });
+}
 
 test("first sync, gaps, reconnect, duplicate snapshots and rematch obey revision continuity", async ({ page }) => {
   const first = frame(5);

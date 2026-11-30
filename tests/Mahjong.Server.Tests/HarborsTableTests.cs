@@ -346,7 +346,7 @@ public sealed class HarborsTableTests
     {
         Assert.Equal(viewer, Number(table, "seat"));
         Assert.Null(table.Text("invite"));
-        string[] fields = ["id", "revision", "status", "seat", "seats", "invite", "position"];
+        string[] fields = ["id", "revision", "status", "seat", "hostSeat", "seats", "invite", "position"];
         AssertFields(table, table.Text("status") == "closed" ? [.. fields, "endReason"] : fields);
         Assert.All(Rows(table, "seats"), seat => AssertFields(seat, "seat", "name", "bot", "occupied"));
 

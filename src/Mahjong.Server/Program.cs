@@ -102,7 +102,8 @@ builder.Services.AddRateLimiter(rate =>
 });
 
 await using var app = builder.Build();
-var shells = new ClientShells(options.BaseHref, portalEnabled);
+var version = VersionInfo();
+var shells = new ClientShells(options.BaseHref, portalEnabled, version);
 await app.Services.GetRequiredService<Rooms>().InitializeAsync(app.Lifetime.ApplicationStopping);
 
 AppMount.Use(app, options);
@@ -152,7 +153,6 @@ app.MapGet("/health/ready", async (Rooms rooms, HttpContext context) =>
     await rooms.IsReadyAsync(context.RequestAborted)
         ? Results.Json(new { status = "ready" }, Wire.Json)
         : Results.Json(new { status = "notReady" }, Wire.Json, statusCode: 503));
-var version = VersionInfo();
 app.MapGet("/api/version", () => Results.Json(version, Wire.Json));
 app.Map("/api/{**path}", () => HttpApi.Error(404, "invalid_request"));
 app.Map("/health/{**path}", () => HttpApi.Error(404, "invalid_request"));
@@ -172,11 +172,14 @@ static RateLimitPartition<string> PerAddress(HttpContext context, int limit) =>
             PermitLimit = limit, Window = TimeSpan.FromMinutes(1), AutoReplenishment = true, QueueLimit = 0
         });
 
-static object VersionInfo()
+static BuildIdentity VersionInfo()
 {
-    var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()
-        ?.InformationalVersion.Split('+', 2) ?? ["0.2.0"];
+    var assembly = Assembly.GetExecutingAssembly();
+    var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+', 2)
+        ?? [assembly.GetName().Version?.ToString(3) ?? "unknown"];
     var sha = version.Length == 2 && Regex.IsMatch(version[1], "^[a-f0-9]{40}$", RegexOptions.CultureInvariant)
         ? version[1] : "unknown";
-    return new { appVersion = version[0], protocolVersion = Wire.Version, commitSha = sha };
+    return new BuildIdentity(version[0], Wire.Version, sha);
 }
+
+internal sealed record BuildIdentity(string AppVersion, int ProtocolVersion, string CommitSha);

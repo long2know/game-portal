@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using JadeCourt.Chess;
 using JadeCourt.Games;
+using Microsoft.Data.Sqlite;
 
 namespace Mahjong.Server.Tests;
 
@@ -266,6 +267,177 @@ public sealed class BoardTableTests
     }
 
     [Fact]
+    public async Task ChessExitReplacesTheHostInPlaceAndOnlyTheLastHumanClosesTheTable()
+    {
+        await using var server = PortalServer();
+        await server.StartAsync();
+        var host = await Guest(server, "White");
+        var peer = await Guest(server, "Black");
+        var stranger = await Guest(server, "Observer");
+        var definition = Definition(await Catalog(host), "chess");
+        var older = await Create(host, definition, 2, bots: true);
+        var waiting = await Create(host, definition, 2);
+        var id = waiting.Text("id");
+        var path = Api + "/tables/" + id;
+        var invite = new { invite = waiting.Text("invite") };
+        var played = await Ok(peer.Request(HttpMethod.Post, Api + "/join", invite));
+        Assert.Equal(0, played.GetProperty("hostSeat").GetInt32());
+        var chess = new ChessGame();
+        var checkpoint = chess.Start("standard", 2);
+        foreach (var (actor, moveId) in new[] { (host, "e2e4"), (peer, "e7e5") })
+        {
+            played = await Ok(actor.Request(HttpMethod.Post, path + "/moves", new { revision = Revision(played), moveId }));
+            checkpoint = chess.Apply(checkpoint, moveId);
+        }
+
+        var revision = Revision(played);
+        Assert.Equal(0, Position(played).GetProperty("turn").GetInt32());
+        var exitPath = path + "/exit";
+        await Error(await new User(server).Request(HttpMethod.Post, exitPath, new { revision }),
+            HttpStatusCode.Unauthorized, "not_authenticated");
+        await Error(await host.Request(HttpMethod.Post, exitPath, new { revision }, origin: "https://another.example"),
+            HttpStatusCode.Forbidden, "forbidden");
+        await Error(await host.Request(HttpMethod.Post, exitPath, new { revision, seat = 1 }),
+            HttpStatusCode.BadRequest, "invalid_request");
+        await Error(await host.Request(HttpMethod.Post, exitPath, new { revision = revision - 1 }),
+            HttpStatusCode.Conflict, "stale_room");
+        await Error(await stranger.Request(HttpMethod.Post, exitPath, new { revision }),
+            HttpStatusCode.NotFound, "room_not_found");
+        Assert.Equal(id, await Resume(host, "chess"));
+        AssertExit(await Ok(host.Request(HttpMethod.Post, exitPath, new { revision })), revision + 1);
+        await Error(await host.Request(HttpMethod.Get, path), HttpStatusCode.NotFound, "room_not_found");
+        await Error(await host.Request(HttpMethod.Post, exitPath, new { revision = revision + 1 }),
+            HttpStatusCode.NotFound, "room_not_found");
+        await Error(await host.Request(HttpMethod.Post, Api + "/join", invite), HttpStatusCode.NotFound, "room_not_found");
+        Assert.Equal(older.Text("id"), await Resume(host, "chess"));
+        Assert.True(JsonElement.DeepEquals(older, await Ok(host.Request(HttpMethod.Get, Api + "/tables/" + older.Text("id")))));
+        var hostSaves = (await Ok(host.Request(HttpMethod.Get, "/portal/api/saves"))).GetProperty("saves").EnumerateArray();
+        Assert.Equal(older.Text("id"), Assert.Single(hostSaves).Text("tableId"));
+
+        await server.StopAsync();
+        await server.StartAsync();
+        var continued = await Ok(peer.Request(HttpMethod.Get, path));
+        Assert.Equal(id, continued.Text("id"));
+        Assert.Equal(revision + 1, Revision(continued));
+        Assert.Equal(1, continued.GetProperty("seat").GetInt32());
+        Assert.Equal(1, continued.GetProperty("hostSeat").GetInt32());
+        Assert.Equal("Black", continued.GetProperty("seats")[1].Text("name"));
+        Assert.False(continued.GetProperty("seats")[1].GetProperty("bot").GetBoolean());
+        Assert.True(continued.GetProperty("seats")[0].GetProperty("bot").GetBoolean());
+        Assert.True(continued.GetProperty("seats")[0].GetProperty("occupied").GetBoolean());
+        Assert.NotEqual("White", continued.GetProperty("seats")[0].Text("name"));
+        Assert.Equal("standard", continued.Text("botDifficulty"));
+        Assert.Null(continued.Text("invite"));
+        Assert.False(continued.TryGetProperty("result", out _));
+        AssertNoMotion(continued);
+        var peerSave = Assert.Single((await Ok(peer.Request(HttpMethod.Get, "/portal/api/saves")))
+            .GetProperty("saves").EnumerateArray());
+        Assert.Equal(id, peerSave.Text("tableId"));
+        Assert.False(peerSave.GetProperty("canStartFresh").GetBoolean());
+
+        checkpoint = chess.Apply(checkpoint, chess.SelectBotMove(checkpoint));
+        AssertPosition(continued, chess.View(checkpoint));
+        var blackMove = Position(continued).GetProperty("moves")[0].Text("id")!;
+        await Error(await host.Request(HttpMethod.Post, path + "/moves", new { revision = Revision(continued), moveId = blackMove }),
+            HttpStatusCode.NotFound, "room_not_found");
+        var moved = await Ok(peer.Request(HttpMethod.Post, path + "/moves", new { revision = Revision(continued), moveId = blackMove }));
+        var steps = AssertTurnMotion(continued, moved);
+        Assert.Equal(2, steps.Length);
+        Assert.Equal(blackMove, steps[0].At("move", "id").GetString());
+        checkpoint = chess.Apply(checkpoint, blackMove);
+        var botMove = chess.SelectBotMove(checkpoint);
+        Assert.Equal(botMove, steps[1].At("move", "id").GetString());
+        checkpoint = chess.Apply(checkpoint, botMove);
+        AssertPosition(moved, chess.View(checkpoint));
+
+        AssertExit(await Ok(peer.Request(HttpMethod.Post, exitPath, new { revision = Revision(moved) })), Revision(moved) + 1);
+        await Error(await peer.Request(HttpMethod.Get, path), HttpStatusCode.NotFound, "room_not_found");
+        Assert.Null(await Resume(peer, "chess"));
+        Assert.Empty((await Ok(peer.Request(HttpMethod.Get, "/portal/api/saves"))).GetProperty("saves").EnumerateArray());
+
+        await server.StopAsync();
+        await using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(server.DataDirectory, "mahjong.db"), Mode = SqliteOpenMode.ReadOnly, Pooling = false
+        }.ToString());
+        await db.OpenAsync();
+        using var command = db.CreateCommand();
+        command.CommandText = """
+            SELECT EndReason, EndedBySeat, InviteCode, Checkpoint, Revision,
+                (SELECT COUNT(*) FROM BoardMemberships WHERE TableId = $id)
+            FROM BoardTables WHERE Id = $id
+            """;
+        command.Parameters.AddWithValue("$id", id!);
+        using var row = await command.ExecuteReaderAsync();
+        Assert.True(await row.ReadAsync());
+        Assert.Equal("left", row.GetString(0));
+        Assert.Equal(1, row.GetInt32(1));
+        Assert.True(row.IsDBNull(2));
+        Assert.Equal(checkpoint, row.GetString(3));
+        Assert.Empty(chess.View(row.GetString(3)).Winners);
+        Assert.Equal(Revision(moved) + 1, row.GetInt64(4));
+        Assert.Equal(0L, row.GetInt64(5));
+    }
+
+    [Fact]
+    public async Task WaitingExitReopensTheLowestSeatAndKeepsTheSuccessorHostAfterLaterJoins()
+    {
+        await using var server = PortalServer();
+        await server.StartAsync();
+        var host = await Guest(server, "Host");
+        var successor = await Guest(server, "Successor");
+        var newcomer = await Guest(server, "Newcomer");
+        var final = await Guest(server, "Last");
+        var definition = Definition(await Catalog(host), "chinese-checkers");
+        var waiting = await Create(host, definition, 3);
+        var id = waiting.Text("id");
+        var path = Api + "/tables/" + id;
+        var link = new { invite = waiting.Text("invite") };
+        var joined = await Ok(successor.Request(HttpMethod.Post, Api + "/join", link));
+        Assert.Equal(0, joined.GetProperty("hostSeat").GetInt32());
+
+        // A lower-numbered replacement joining while the wall clock is behind must not become host.
+        await server.StopAsync();
+        server.SetClockOffset(-60);
+        await server.StartAsync();
+        AssertExit(await Ok(host.Request(HttpMethod.Post, path + "/exit", new { revision = Revision(joined) })), Revision(joined) + 1);
+        await Error(await host.Request(HttpMethod.Get, path), HttpStatusCode.NotFound, "room_not_found");
+        var hole = await Ok(successor.Request(HttpMethod.Get, path));
+        Assert.Equal("waiting", hole.Text("status"));
+        Assert.Equal(link.invite, hole.Text("invite"));
+        Assert.Equal(1, hole.GetProperty("hostSeat").GetInt32());
+        Assert.Equal(JsonValueKind.Null, Position(hole).ValueKind);
+        Assert.False(hole.GetProperty("seats")[0].GetProperty("occupied").GetBoolean());
+        Assert.False(hole.GetProperty("seats")[0].GetProperty("bot").GetBoolean());
+        var replacement = await Ok(newcomer.Request(HttpMethod.Post, Api + "/join", link));
+        Assert.Equal(0, replacement.GetProperty("seat").GetInt32());
+        Assert.Equal(1, replacement.GetProperty("hostSeat").GetInt32());
+        Assert.Equal(Revision(hole) + 1, Revision(replacement));
+        Assert.Equal("waiting", replacement.Text("status"));
+        var live = await Ok(final.Request(HttpMethod.Post, Api + "/join", link));
+        Assert.Equal("playing", live.Text("status"));
+        Assert.Equal(2, live.GetProperty("seat").GetInt32());
+        Assert.Equal(1, live.GetProperty("hostSeat").GetInt32());
+        Assert.Equal(0, Position(live).GetProperty("turn").GetInt32());
+
+        for (var index = 1; index < 32; index++)
+            await Create(successor, definition, 3);
+        await Error(await successor.Request(HttpMethod.Post, Api + "/tables",
+            new { game = "chinese-checkers", variant = "standard", players = 3, bots = false }),
+            HttpStatusCode.TooManyRequests, "table_limit");
+
+        AssertExit(await Ok(successor.Request(HttpMethod.Post, path + "/exit", new { revision = Revision(live) })), Revision(live) + 1);
+        var afterExit = await Ok(newcomer.Request(HttpMethod.Get, path));
+        Assert.Equal(0, afterExit.GetProperty("hostSeat").GetInt32());
+        Assert.True(afterExit.GetProperty("seats")[1].GetProperty("bot").GetBoolean());
+        Assert.True(JsonElement.DeepEquals(Position(live), Position(afterExit)));
+        var moveId = Position(afterExit).GetProperty("moves")[0].Text("id");
+        var afterReply = await Ok(newcomer.Request(HttpMethod.Post, path + "/moves", new { revision = Revision(afterExit), moveId }));
+        Assert.Equal(2, AssertTurnMotion(afterExit, afterReply).Length);
+        Assert.Equal(2, Position(afterReply).GetProperty("turn").GetInt32());
+    }
+
+    [Fact]
     public async Task ChessResignationOutOfTurnPreservesFinalPositionAndCannotBeReplayedOrReopened()
     {
         await using var server = PortalServer();
@@ -334,6 +506,8 @@ public sealed class BoardTableTests
         played = await Ok(await peer.Request(HttpMethod.Post, path + "/moves", new { revision = Revision(played), moveId = "pass" }));
         Assert.Equal("finished", played.Text("status"));
         await Error(await black.Request(HttpMethod.Post, path + "/leave", new { revision = Revision(played) }),
+            HttpStatusCode.BadRequest, "game_finished");
+        await Error(await black.Request(HttpMethod.Post, path + "/exit", new { revision = Revision(played) }),
             HttpStatusCode.BadRequest, "game_finished");
         var read = await Ok(await peer.Request(HttpMethod.Get, path));
         Assert.Equal(Revision(played), Revision(read));
@@ -412,6 +586,8 @@ public sealed class BoardTableTests
     {
         await using var server = PortalServer();
         await server.StartAsync();
+        var catalogWithoutEngine = await Ok(await new User(server).Request(HttpMethod.Get, Api + "/games?game=chess"));
+        Assert.Empty(catalogWithoutEngine.GetProperty("chessBotLevels").EnumerateArray());
         var guest = await Guest(server, "White");
         var catalog = await Catalog(guest);
         foreach (var (game, bots, difficulty) in new (string, bool, object?)[]
@@ -455,6 +631,59 @@ public sealed class BoardTableTests
             Assert.Equal(preset, committed.Text("botDifficulty"));
             var reply = AssertTurnMotion(read, committed)[1];
             Assert.Equal(fallback.SelectBotMove(beforeBot, preset), reply.At("move", "id").GetString());
+        }
+    }
+
+    [LinuxUciTheory]
+    [InlineData("/portal", 1320, 3190, false)]
+    [InlineData("/game-portal", 1401, 1999, true)]
+    public async Task ChessCatalogOffersOnlyAdvertisedEloTargetsWithoutOpeningAGuest(
+        string mount, int minimum, int maximum, bool standardOnly)
+    {
+        await using var server = new Kestrel().WithSetting("BASE_URL", mount).WithSetting("Portal__Enabled", "true");
+        server.WithSetting("GamePortal__DataDirectory", server.DataDirectory);
+        Directory.CreateDirectory(server.DataDirectory);
+        var engine = Path.Combine(server.DataDirectory, "catalog-uci.sh");
+        await File.WriteAllTextAsync(engine, $$"""
+            #!/bin/sh
+            printf '%s\n' "$$" >> "$0.probes"
+            IFS= read -r line && [ "$line" = uci ] || exit 1
+            printf 'option name UCI_LimitStrength type check default false\n'
+            printf 'option name UCI_Elo type spin default 1650 min {{minimum}} max {{maximum}}\nuciok\n'
+            IFS= read -r line && [ "$line" = quit ]
+            """);
+        if (OperatingSystem.IsLinux())
+            File.SetUnixFileMode(engine, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        server.WithSetting("Portal__StockfishPath", engine);
+        await server.StartAsync();
+
+        var anonymous = new User(server, mount);
+        const string catalogPath = "/api/board/games";
+        var regular = await Ok(await anonymous.Request(HttpMethod.Get, catalogPath));
+        Assert.False(regular.TryGetProperty("chessBotLevels", out _));
+        Assert.False(File.Exists(engine + ".probes"));
+
+        var chessResponse = await anonymous.Request(HttpMethod.Get, catalogPath + "?game=chess");
+        Assert.False(chessResponse.Headers.Contains("Set-Cookie"));
+        var chess = await Ok(chessResponse);
+        Assert.True(JsonElement.DeepEquals(regular.GetProperty("games"), chess.GetProperty("games")));
+        var expected = new[] { ("easy", 1_320, 1_499, 1_400), ("standard", 1_500, 1_799, 1_650), ("hard", 1_800, 2_200, 2_000) };
+        var levels = chess.GetProperty("chessBotLevels").EnumerateArray();
+        Assert.Equal(standardOnly ? expected.Skip(1).Take(1) : expected,
+            levels.Select(level => (level.Text("id"), level.GetProperty("minElo").GetInt32(),
+                level.GetProperty("maxElo").GetInt32(), level.GetProperty("targetElo").GetInt32())));
+
+        var repeated = await Ok(await anonymous.Request(HttpMethod.Get, catalogPath + "?game=chess"));
+        Assert.True(JsonElement.DeepEquals(chess, repeated));
+        Assert.Single(await File.ReadAllLinesAsync(engine + ".probes"));
+    }
+
+    private sealed class LinuxUciTheoryAttribute : TheoryAttribute
+    {
+        public LinuxUciTheoryAttribute()
+        {
+            if (!OperatingSystem.IsLinux())
+                Skip = "Uses a Linux UCI executable fixture.";
         }
     }
 
@@ -521,6 +750,22 @@ public sealed class BoardTableTests
 
     private static void AssertNoMotion(JsonElement response) =>
         Assert.DoesNotContain("turnMotion", response.EnumerateObject().Select(property => property.Name));
+
+    private static void AssertExit(JsonElement response, long revision)
+    {
+        Assert.Equal("revision", Assert.Single(response.EnumerateObject()).Name);
+        Assert.Equal(revision, Revision(response));
+    }
+
+    private static void AssertPosition(JsonElement table, GamePosition expected)
+    {
+        Assert.Equal(expected.Status, table.Text("status"));
+        Assert.Equal(expected.Turn, Position(table).GetProperty("turn").GetInt32());
+        Assert.Equal(expected.LastMove?.Id, Position(table).At("lastMove", "id").GetString());
+        Assert.Equal<(string, int?, string?)>(expected.Cells.Select(cell => (cell.Id, cell.Owner, cell.Piece)),
+            Cells(table).Select(cell => (cell.Text("id"), cell.GetProperty("owner") is { ValueKind: JsonValueKind.Number } owner
+                ? (int?)owner.GetInt32() : null, cell.GetProperty("piece").GetString())));
+    }
 
     private static void AssertClosed(JsonElement table, int seat, long revision)
     {

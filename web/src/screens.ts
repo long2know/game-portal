@@ -2,6 +2,7 @@
 
 import { button, el, icon, reconcile, text, winds } from "./dom";
 import heroTiles from "./hero-tiles.svg?raw";
+import { canMakePublic } from "./mahjong-lifecycle";
 import { rulesProfile } from "./mahjong-profile";
 import type { Guest, PublicRoom, RoomSeat, Seat, Snapshot } from "./protocol";
 
@@ -234,13 +235,15 @@ export class WaitingRoom {
   private readonly shareLink: HTMLButtonElement;
   private readonly shareHint = el("p", "detail", "Copy one link to share with your friends before starting.");
   private readonly onlineInvite?: HTMLButtonElement;
+  private readonly makePublic?: HTMLButtonElement;
   private readonly leave: HTMLButtonElement;
   private state: Snapshot | null = null;
   private enabled = false;
 
   constructor(private readonly hooks: {
     ready: (ready: boolean) => void; bot: (seat: Seat, enabled: boolean) => void; start: () => void;
-    invite: () => void; invitePlayers?: (opener: HTMLButtonElement) => void; leave: () => void;
+    invite: () => void; invitePlayers?: (opener: HTMLButtonElement) => void;
+    makePublic?: (opener: HTMLButtonElement) => void; leave: (opener: HTMLButtonElement) => void;
   }) {
     this.ready = button("Mark ready", "btn primary", () => {
       const seat = this.state?.room.seats.find(item => item.seat === this.state?.self.seat);
@@ -250,8 +253,14 @@ export class WaitingRoom {
     if (hooks.invitePlayers) this.onlineInvite = button("Invite players", "btn secondary",
       () => hooks.invitePlayers!(this.onlineInvite!));
     this.shareLink = button("Invite friends", "btn primary", hooks.invite);
-    this.share = el("div", "row-actions", this.shareLink, ...(this.onlineInvite ? [this.onlineInvite] : []), this.shareHint);
-    this.leave = button("Leave table", "btn subtle", hooks.leave);
+    this.leave = button("Leave table", "btn subtle", () => hooks.leave(this.leave));
+    if (hooks.makePublic) {
+      this.makePublic = button("Make public", "btn secondary", () => hooks.makePublic!(this.makePublic!));
+      this.makePublic.setAttribute("aria-haspopup", "dialog");
+      this.leave.setAttribute("aria-haspopup", "dialog");
+    }
+    this.share = el("div", "row-actions", this.shareLink, ...(this.onlineInvite ? [this.onlineInvite] : []),
+      ...(this.makePublic ? [this.makePublic] : []), this.shareHint);
     const hero = el("div", "room-heading", el("div", "", el("p", "eyebrow", "Waiting room"),
       el("h1", "", "Take a seat."), el("p", "detail", "Four seats are needed to start the match.")), this.leave);
     this.seats.setAttribute("aria-label", "Table seats");
@@ -282,7 +291,12 @@ export class WaitingRoom {
       this.onlineInvite.hidden = !host || full;
       this.onlineInvite.disabled = !enabled;
     }
-    this.share.hidden = this.shareLink.hidden && (!this.onlineInvite || this.onlineInvite.hidden);
+    if (this.makePublic) {
+      this.makePublic.hidden = !canMakePublic(state);
+      this.makePublic.disabled = !enabled;
+    }
+    this.share.hidden = this.shareLink.hidden && (!this.onlineInvite || this.onlineInvite.hidden) &&
+      (!this.makePublic || this.makePublic.hidden);
     this.start.hidden = !host;
     this.start.disabled = !enabled || !allReady;
     this.ready.disabled = !enabled;

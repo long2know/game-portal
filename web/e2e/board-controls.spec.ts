@@ -1,10 +1,78 @@
 import { expect, test } from "@playwright/test";
-import type { Table } from "../src/portal/api";
+import type { Page } from "@playwright/test";
+import type { BoardCatalog, MoveReply, Table } from "../src/portal/api";
 import { fitsPhone, observeMotion, projected, receive, state, tap, urls } from "./portal-support";
+
+const boardOnPage = (page: Page, name: string) => page.getByRole("group", { name: `${name} board`, exact: true });
 
 test.describe("mounted Jade Court table controls", () => {
   test.beforeEach(({ baseURL }) => {
-    test.skip(!baseURL || !/^\/portal\/?$/.test(new URL(baseURL).pathname), "Requires the mounted portal runtime.");
+    test.skip(!baseURL || !/^\/(?:game-)?portal\/?$/.test(new URL(baseURL).pathname), "Requires the mounted portal runtime.");
+  });
+
+  test("Chess shows supported Stockfish targets and uses the selected preset against a real bot", async ({ page, baseURL }) => {
+    const url = urls(baseURL!);
+    const choices = [
+      ["easy", "Easy", "Easy — 1,320–1,499 Elo"],
+      ["standard", "Standard", "Standard — 1,500–1,799 Elo"],
+      ["hard", "Hard", "Hard — 1,800–2,200 Elo"],
+    ] as const;
+    const reads: string[] = [];
+    page.on("request", event => {
+      if (new URL(event.url()).pathname === new URL(url("api/board/games")).pathname) reads.push(event.url());
+    });
+    const path = url("api/board/games?game=chess");
+    const fetched = receive(page, path, "GET");
+    await page.setViewportSize({ width: 320, height: 730 });
+    await page.goto(url("chess/"));
+    const catalog: BoardCatalog = await (await fetched).json();
+    expect(catalog.chessBotLevels).toBeDefined();
+    const supported = new Set(catalog.chessBotLevels?.map(({ id }) => id));
+    if (process.env.JADECOURT_STOCKFISH_TEST_PATH) expect([...supported]).toEqual(choices.map(([id]) => id));
+
+    const difficulty = page.getByRole("combobox", { name: "Bot difficulty", exact: true });
+    await expect(difficulty).toBeEnabled();
+    await expect(difficulty).toHaveValue("standard");
+    await expect(difficulty.locator("option")).toHaveText(choices.map(([id, plain, range]) => supported.has(id) ? range : plain));
+    await expect(difficulty).toHaveAccessibleDescription(
+      supported.size ? /Stockfish targets, not measured strength.*built-in fallback has no Elo target.*Bot matches are unrated/ :
+        /No Stockfish Elo targets are shown.*built-in fallback has no Elo target.*Bot matches are unrated/);
+    await fitsPhone(page);
+
+    await difficulty.selectOption("hard");
+    const created = receive(page, url("api/board/tables"), "POST");
+    await tap(page, "Play a bot");
+    const result = await created;
+    expect(result.request().postDataJSON()).toEqual({ game: "chess", variant: "standard", players: 2, bots: true, botDifficulty: "hard" });
+    const table = await projected(result);
+    expect(table).toMatchObject({ status: "playing", botDifficulty: "hard", position: { turn: 0 } });
+    const replied = receive(page, url(`api/board/tables/${table.id}/moves`), "POST");
+    const board = boardOnPage(page, "Chess");
+    await board.locator('[data-cell="e2"]').tap();
+    await board.locator('[data-cell="e4"]').tap();
+    const committed: MoveReply = await (await replied).json();
+    expect(committed).toMatchObject({ revision: table.revision + 1, botDifficulty: "hard", position: { turn: 0 } });
+    const steps = committed.turnMotion?.steps;
+    expect(steps).toHaveLength(2);
+    expect(steps?.[0].move.id).toBe("e2e4");
+    expect(committed.position?.lastMove?.id).toBe(steps?.[1].move.id);
+    await expect(state(page)).toHaveText("Your turn");
+    expect(reads).toEqual([path]);
+  });
+
+  test("Chess keeps its plain presets when an older catalog has no Elo metadata", async ({ page, baseURL }) => {
+    const url = urls(baseURL!);
+    await page.route(url("api/board/games?game=chess"), async route => {
+      const response = await route.fetch();
+      const { games }: BoardCatalog = await response.json();
+      await route.fulfill({ response, json: { games } });
+    });
+    await page.goto(url("chess/"));
+    const difficulty = page.getByRole("combobox", { name: "Bot difficulty", exact: true });
+    await expect(difficulty).toBeEnabled();
+    await expect(difficulty).toHaveValue("standard");
+    await expect(difficulty.locator("option")).toHaveText(["Easy", "Standard", "Hard"]);
+    await expect(page.getByRole("button", { name: "Play a bot" })).toBeEnabled();
   });
 
   test("a waiting table closes on Leave and cannot be rejoined or resumed", async ({ page, browser, baseURL }) => {
@@ -16,6 +84,10 @@ test.describe("mounted Jade Court table controls", () => {
     const response = await created;
     expect(response.request().postDataJSON()).not.toHaveProperty("botDifficulty");
     const waiting = await projected(response);
+    await page.evaluate(({ mount, tableId }) => history.replaceState({
+      ...history.state, courtTable: { mount, game: "chess", tableId, accepted: true }, retained: "state",
+    }, ""), { mount: new URL(url()).pathname, tableId: waiting.id });
+    await page.reload();
     const invitation = await page.getByRole("textbox", { name: "Invite link" }).inputValue();
     const leave = page.getByRole("button", { name: "Leave table", exact: true });
     expect((await leave.boundingBox())!.height).toBeGreaterThanOrEqual(44);
@@ -27,14 +99,16 @@ test.describe("mounted Jade Court table controls", () => {
     await expect(leave).toBeFocused();
     await expect(state(page)).toHaveText("Waiting for players");
     await leave.tap();
-    const closed = receive(page, url(`api/board/tables/${waiting.id}/leave`), "POST");
+    const closed = receive(page, url(`api/board/tables/${waiting.id}/exit`), "POST");
     await dialog.getByRole("button", { name: "Leave table" }).tap();
     const result = await closed;
     expect(result.request().postDataJSON()).toEqual({ revision: waiting.revision });
-    expect(await projected(result)).toMatchObject({ status: "closed", endedBySeat: waiting.seat, endReason: "left" });
-    await expect(state(page)).toHaveText("Table closed");
+    expect(result.ok()).toBe(true);
+    expect(await result.json()).toEqual({ revision: waiting.revision + 1 });
+    await expect(boardOnPage(page, "Chess")).toHaveCount(0);
     await expect(page.getByText("You left the table.", { exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Chess", exact: true })).toBeFocused();
+    expect(await page.evaluate(() => history.state)).toMatchObject({ courtTable: null, retained: "state" });
     const peer = await browser.newContext();
     try {
       const visitor = await peer.newPage();
@@ -70,8 +144,10 @@ test.describe("mounted Jade Court table controls", () => {
     await fitsPhone(page);
   });
 
-  test("a visiting player’s stale Leave refreshes before closing a live private game", async ({ page, context, browser, baseURL }, info) => {
+  test("a stale host exit refreshes, then hands off the same live board without clearing a different save",
+    async ({ page, context, browser, baseURL }, info) => {
     const url = urls(baseURL!);
+    const motion = await observeMotion(page);
     await page.goto(url("reversi/"));
     await page.getByLabel("Display name").fill("Host");
     const created = receive(page, url("api/board/tables"), "POST");
@@ -81,7 +157,6 @@ test.describe("mounted Jade Court table controls", () => {
     const peer = await browser.newContext({ viewport: { width: 320, height: 730 }, hasTouch: true });
     try {
       const visitor = await peer.newPage();
-      const motion = await observeMotion(visitor);
       await visitor.goto(await page.getByRole("textbox", { name: "Invite link" }).inputValue());
       await visitor.getByLabel("Display name").fill("Visitor");
       const joined = receive(visitor, url("api/board/join"), "POST");
@@ -90,44 +165,65 @@ test.describe("mounted Jade Court table controls", () => {
       await expect(state(page)).toHaveText("Your turn");
       const host = await (await context.request.get(path)).json() as Table;
       const move = host.position!.moves[0];
-      await visitor.route(`${path}/leave`, async route => {
+      const headers = { Origin: new URL(path).origin };
+      await page.route(`${path}/exit`, async route => {
         const changed = await context.request.post(`${path}/moves`, {
-          headers: { Origin: new URL(path).origin },
+          headers,
           data: { revision: host.revision, moveId: move.id },
         });
         expect(changed.ok()).toBe(true);
         await route.continue();
       }, { times: 1 });
       const close = async () => {
-        await tap(visitor, "Leave table");
-        const dialog = visitor.getByRole("dialog", { name: "Leave table?" });
+        await tap(page, "Leave table");
+        const dialog = page.getByRole("dialog", { name: "Leave table?" });
+        await expect(dialog).toHaveAccessibleDescription(/bot will take your seat.*Another player will become the host/);
         await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
         await dialog.getByRole("button", { name: "Leave table" }).tap();
       };
-      const stale = receive(visitor, `${path}/leave`, "POST");
+      const stale = receive(page, `${path}/exit`, "POST");
       await close();
       const rejected = await stale;
       expect(rejected.status()).toBe(409);
       expect(rejected.request().postDataJSON()).toEqual({ revision: table.revision });
-      await expect(visitor.getByText("The table is up to date. Check it before ending the game again.")).toBeVisible();
-      await expect(visitor.getByText(`Last move: ${move.label}`, { exact: true })).toBeVisible();
+      await expect(page.getByText("The table is up to date. Check it before trying to leave again.")).toBeVisible();
+      await expect(page.getByText(`Last move: ${move.label}`, { exact: true })).toBeVisible();
+      await expect(state(page)).toHaveText("Visitor’s turn");
+      await expect(page.getByRole("button", { name: "Leave table", exact: true })).toBeEnabled();
       expect(await motion()).toEqual([]);
-      const ended = receive(visitor, `${path}/leave`, "POST");
+      const saved = await context.request.post(url("api/board/tables"), {
+        headers, data: { game: "reversi", variant: "standard", players: 2, bots: false },
+      });
+      expect(saved.ok()).toBe(true);
+      const other: Table = await saved.json();
+      await page.evaluate(entry => history.replaceState({ ...history.state, courtTable: entry }, ""),
+        { mount: new URL(url()).pathname, game: "reversi", tableId: other.id, accepted: true });
+
+      const ended = receive(page, `${path}/exit`, "POST");
       await close();
       const result = await ended;
       expect(result.request().postDataJSON()).toEqual({ revision: table.revision + 1 });
-      const terminal = await projected(result);
-      expect(terminal).toMatchObject({ status: "closed", endedBySeat: table.seat, endReason: "left" });
-      await expect(state(visitor)).toHaveText("Table closed");
-      await expect(visitor.getByText("You left the table.", { exact: true })).toBeVisible();
-      await expect(page.getByText("Visitor left the table.", { exact: true })).toBeVisible();
-      await expect(visitor.getByRole("button", { name: "Leave table", exact: true })).toHaveCount(0);
+      expect(result.ok()).toBe(true);
+      expect(await result.json()).toEqual({ revision: table.revision + 2 });
+      await expect(page.getByText("You left the table.", { exact: true })).toBeVisible();
+      await expect(boardOnPage(page, "Reversi")).toHaveCount(0);
+      expect(await page.evaluate(() => history.state.courtTable.tableId)).toBe(other.id);
+      await expect(state(visitor)).toHaveText("Your turn");
+      await expect(visitor.getByText(/You · Host/)).toBeVisible();
+      await expect(visitor.getByText(/Bot ·/)).toBeVisible();
+      await expect(visitor.getByText(`Last move: ${move.label}`, { exact: true })).toBeVisible();
+
+      const afterExit = await (await peer.request.get(path)).json() as Table;
+      expect(afterExit).toMatchObject({ id: table.id, hostSeat: 1, seat: 1, status: "playing", invite: null });
+      const replied = receive(visitor, `${path}/moves`, "POST");
+      await boardOnPage(visitor, "Reversi").locator(`[data-cell="${afterExit.position!.moves[0].to}"]`).tap();
+      expect((await replied).ok()).toBe(true);
+      await expect(state(visitor)).toHaveText("Your turn");
       await fitsPhone(visitor);
-      await visitor.screenshot({ path: info.outputPath("leave-visitor-320.png"), fullPage: true });
-      await visitor.reload();
-      await expect(visitor.getByRole("button", { name: "Invite a friend" })).toBeEnabled();
+      await visitor.screenshot({ path: info.outputPath("continued-reversi-320.png"), fullPage: true });
       await page.reload();
-      await expect(page.getByRole("button", { name: "Invite a friend" })).toBeEnabled();
+      await expect(state(page)).toHaveText("Waiting for players");
+      await expect(page.getByRole("textbox", { name: "Invite link" })).toHaveValue(new RegExp(`${other.invite}$`));
     } finally { await peer.close(); }
   });
 
@@ -152,7 +248,7 @@ test.describe("mounted Jade Court table controls", () => {
       await visitor.getByRole("link", { name: "Set up Chess" }).tap();
       expect(await (await resumed).json()).toEqual({ tableId: table.id });
       await expect(state(visitor)).toHaveText("Ivory’s turn");
-      await expect(visitor.getByRole("button", { name: "Leave table", exact: true })).toHaveCount(0);
+      await expect(visitor.getByRole("button", { name: "Leave table", exact: true })).toBeEnabled();
       await tap(visitor, "Resign");
       const dialog = visitor.getByRole("dialog", { name: "Resign?" });
       await expect(dialog).toHaveAccessibleDescription(/records a loss/);

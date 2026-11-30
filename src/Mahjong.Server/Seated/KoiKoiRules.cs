@@ -5,27 +5,27 @@ namespace Mahjong.Server.Seated;
 
 internal static class KoiKoiRules
 {
-    public static readonly SeatedRules Game = new("koi-koi", KoiKoiGame.SeatCount, KoiKoiGame.SeatCount, Start, View);
+    public static readonly SeatedRules Game = new("koi-koi", KoiKoiGame.SeatCount, KoiKoiGame.SeatCount, Start, View, Advance);
 
     public static void Map(WebApplication app) => SeatedApi.Map<KoiKoiAction>(app, Game, ReadAction, Act, Next);
 
-    private static SeatedTurn Start(int players, int seat, bool bots, CancellationToken stop) =>
-        Project(KoiKoiGame.Start(stop: stop), seat, bots, stop);
+    private static SeatedTurn Start(int players, int seat, IReadOnlySet<int> humans, CancellationToken stop) =>
+        Advance(KoiKoiGame.Start(stop: stop), seat, humans, stop);
 
     private static object View(string checkpoint, int seat, bool playing) => KoiKoiGame.View(checkpoint, seat, playing);
 
-    private static SeatedTurn Act(string checkpoint, int seat, bool bots, KoiKoiAction action, CancellationToken stop)
+    private static SeatedTurn Act(string checkpoint, int seat, IReadOnlySet<int> humans, KoiKoiAction action, CancellationToken stop)
     {
         try { checkpoint = KoiKoiGame.Apply(checkpoint, seat, action); }
         catch (KoiKoiRejectedException rejected) { throw Fault(rejected); }
-        return Project(checkpoint, seat, bots, stop);
+        return Advance(checkpoint, seat, humans, stop);
     }
 
-    private static SeatedTurn Next(string checkpoint, int seat, bool bots, CancellationToken stop)
+    private static SeatedTurn Next(string checkpoint, int seat, IReadOnlySet<int> humans, CancellationToken stop)
     {
         try { checkpoint = KoiKoiGame.NextRound(checkpoint, seat); }
         catch (KoiKoiRejectedException rejected) { throw Fault(rejected); }
-        return Project(checkpoint, seat, bots, stop);
+        return Advance(checkpoint, seat, humans, stop);
     }
 
     private static PortalFault Fault(KoiKoiRejectedException rejected) => new(400, rejected.Reason switch
@@ -37,9 +37,10 @@ internal static class KoiKoiRules
         _ => "illegal_action"
     });
 
-    private static SeatedTurn Project(string checkpoint, int seat, bool bots, CancellationToken stop)
+    private static SeatedTurn Advance(string checkpoint, int seat, IReadOnlySet<int> humans, CancellationToken stop)
     {
-        if (bots) checkpoint = KoiKoiGame.PlayBotTurn(checkpoint, 1, stop);
+        var other = 1 - seat;
+        if (!humans.Contains(other)) checkpoint = KoiKoiGame.PlayBotTurn(checkpoint, other, stop);
         var view = KoiKoiGame.View(checkpoint, seat);
         return new(checkpoint, view, view.Phase == "finished");
     }

@@ -11,6 +11,144 @@ namespace Mahjong.Server.Tests;
 public sealed class PublicSeatTests
 {
     [Fact]
+    public async Task WaitingHostCanPublishInPlaceAndTheirOldShareLinkStopsAdmittingGuests()
+    {
+        const string mount = "/game-portal";
+        await using var server = Mounted(mount);
+        await server.StartAsync();
+        var owner = await Guest(server, mount, "Private host");
+        var peer = await Guest(server, mount, "Remaining member");
+        var outsider = await Guest(server, mount, "New player");
+        using var host = await owner.Connect();
+        using var member = await peer.Connect();
+        using var observer = await outsider.Connect();
+        var waiting = await Create(host, "invite", 4, bots: false, ChangshaEngine.TwoTileKongProfile);
+        var roomId = waiting.Text("roomId");
+        var inviteCode = waiting.Private().Text("inviteCode");
+        Assert.False(string.IsNullOrEmpty(inviteCode));
+        Assert.Empty(await List(outsider));
+        NoMetadata(await observer.Command("joinRoom", new { roomId }), "room_not_found");
+        (await member.Command("joinRoom", new { inviteCode })).Ok();
+        waiting = await Ready(host, host, await host.Snapshot());
+        waiting = await Ready(host, member, waiting);
+        var expectedRoomRevision = waiting.RoomRevision();
+        var publish = new { roomId, expectedRoomRevision };
+        await member.Snapshot(s => s.RoomRevision() == expectedRoomRevision);
+
+        NoMetadata(await observer.Command("makePublic", publish), "room_not_found");
+        using (var unattached = await owner.Connect())
+            NoMetadata(await unattached.Command("makePublic", publish), "invalid_state");
+        foreach (var malformed in new object[] { new { roomId }, new { roomId, expectedRoomRevision, visibility = "public" } })
+            NoMetadata(await host.Command("makePublic", malformed), "invalid_request");
+        Assert.Equal("forbidden", (await member.Command("makePublic", publish)).Error());
+        Assert.Null((await member.Snapshot()).Private().Text("inviteCode"));
+        Assert.Equal("stale_room",
+            (await host.Command("makePublic", publish with { expectedRoomRevision = expectedRoomRevision - 1 })).Error());
+        Assert.Equal(inviteCode, (await host.Snapshot()).Private().Text("inviteCode"));
+        Assert.Empty(await List(outsider));
+
+        var requestId = Guid.NewGuid();
+        var ack = await host.Command("makePublic", publish, requestId);
+        ack.Ok();
+        Assert.Equal(expectedRoomRevision + 1, ack.RoomRevision());
+        Assert.Equal(waiting.GameRevision(), ack.GameRevision());
+        var published = await host.Snapshot();
+        Assert.Equal(roomId, published.Text("roomId"));
+        AssertRosterOnly(waiting, published, [0, 0, 0, 0]);
+        Assert.Equal(waiting.At("room", "seats").GetRawText(), published.At("room", "seats").GetRawText());
+        Assert.Equal(waiting.At("room", "nextDealerSeat").GetRawText(), published.At("room", "nextDealerSeat").GetRawText());
+        Assert.Equal("public", published.At("room", "visibility").GetString());
+        Assert.Null(published.Private().Text("inviteCode"));
+        var memberView = await member.Snapshot();
+        Assert.Equal(ack.RoomRevision(), memberView.RoomRevision());
+        Assert.Equal("public", memberView.At("room", "visibility").GetString());
+        Assert.Null(memberView.Private().Text("inviteCode"));
+        AssertRow(Assert.Single(await List(outsider)), roomId, "waiting", "Private host", occupied: 2, bots: 0,
+            rulesVersion: ChangshaEngine.TwoTileKongProfile);
+
+        Assert.Equal(ack.GetRawText(), (await host.Command("makePublic", publish, requestId)).GetRawText());
+        Assert.Equal(ack.RoomRevision(), (await host.Snapshot()).RoomRevision());
+        NoMetadata(await host.Command("makePublic", Revision(published), requestId), "request_conflict");
+        Assert.Equal("invalid_state", (await host.Command("makePublic", Revision(published))).Error());
+        Assert.Equal(ack.RoomRevision(), (await host.Snapshot()).RoomRevision());
+        NoMetadata(await observer.Command("joinRoom", new { inviteCode }), "room_not_found");
+        NoMetadata(await observer.Sync(roomId), "room_not_found");
+        Assert.Null((await outsider.Guest()).Text("resumeRoomId"));
+        await NoSnapshot(observer);
+
+        (await observer.Command("joinRoom", new { roomId })).Ok();
+        var joined = await observer.Snapshot();
+        Assert.Equal(2, Seat(joined));
+        Assert.Null(joined.Private().Text("inviteCode"));
+        (await host.Command("leaveRoom", Revision(joined))).Ok();
+        var transferred = await member.Snapshot(s => s.Chair(0).Text("kind") == "open");
+        Assert.Equal(1, transferred.At("room", "hostSeat").GetInt32());
+        Assert.Equal("waiting", transferred.Status());
+        Assert.Null(transferred.Private().Text("inviteCode"));
+        Assert.Null((await owner.Guest()).Text("resumeRoomId"));
+        Assert.Empty(await Saves(owner));
+        AssertRow(Assert.Single(await List(outsider)), roomId, "waiting", "Remaining member", occupied: 2, bots: 0,
+            rulesVersion: ChangshaEngine.TwoTileKongProfile);
+    }
+
+    [Fact]
+    public async Task LivePublicationKeepsThePausedHandAndEnablesBotAdmissionAcrossRecovery()
+    {
+        const string mount = "/portal";
+        const string profile = ChangshaEngine.TwoTileKongProfile;
+        await using var server = Mounted(mount);
+        await server.StartAsync();
+        var owner = await Guest(server, mount, "Playing host");
+        var outsider = await Guest(server, mount, "Applicant");
+        using var host = await owner.Connect();
+        using var observer = await outsider.Connect();
+        var playing = await StartWithProfile(host, "invite", 4, profile);
+        var roomId = playing.Text("roomId");
+        var inviteCode = playing.Private().Text("inviteCode");
+        var paused = await Pause(host, playing);
+        Assert.Empty(await List(outsider));
+        NoMetadata(await observer.Command("joinRoom", new { roomId, takeBot = true }), "room_not_found");
+
+        var publish = Revision(paused);
+        var requestId = Guid.NewGuid();
+        var lease = host.Lease;
+        var ack = await host.Command("makePublic", publish, requestId);
+        ack.Ok();
+        var published = await host.Snapshot();
+        AssertRosterOnly(paused, published, [0, 0, 0, 0]);
+        Assert.Equal(paused.At("self", "hand").GetRawText(), published.At("self", "hand").GetRawText());
+        Assert.Equal(profile, published.At("room", "rulesVersion").GetString());
+        Assert.Equal("public", published.At("room", "visibility").GetString());
+        Assert.Null(published.Private().Text("inviteCode"));
+        AssertRow(Assert.Single(await List(outsider)), roomId, "playing", "Playing host", occupied: 4, bots: 3, profile);
+        NoMetadata(await observer.Command("joinRoom", new { inviteCode }), "room_not_found");
+        NoMetadata(await observer.Command("joinRoom", new { roomId }), "invalid_state");
+        NoMetadata(await observer.Sync(roomId), "room_not_found");
+
+        await server.StopAsync();
+        await server.StartAsync();
+        using var resumedHost = await owner.Connect();
+        using var resumedObserver = await outsider.Connect();
+        var recovered = await Sync(resumedHost, roomId);
+        Assert.Equal(published.RoomRevision(), recovered.RoomRevision());
+        Assert.Equal(published.GameRevision(), recovered.GameRevision());
+        Assert.Equal(published.GetProperty("room").GetRawText(), recovered.GetProperty("room").GetRawText());
+        Assert.Equal(published.Table().GetRawText(), recovered.Table().GetRawText());
+        Assert.Equal(published.Private().GetRawText(), recovered.Private().GetRawText());
+        Assert.Equal(ack.GetRawText(), (await resumedHost.Command("makePublic", publish, requestId, lease)).GetRawText());
+        Assert.Equal(published.RoomRevision(), (await resumedHost.Snapshot()).RoomRevision());
+        AssertRow(Assert.Single(await List(outsider)), roomId, "playing", "Playing host", occupied: 4, bots: 3, profile);
+        NoMetadata(await resumedObserver.Command("joinRoom", new { inviteCode }), "room_not_found");
+        var admitted = await TakeBot(resumedObserver, roomId);
+        Assert.Equal(1, Seat(admitted));
+        Assert.Equal(published.Table().GetRawText(), admitted.Table().GetRawText());
+        Assert.Equal(published.GameRevision(), admitted.GameRevision());
+        Assert.Empty(TileIds(recovered).Intersect(TileIds(admitted)));
+        Assert.Null(admitted.Private().Text("inviteCode"));
+        Assert.Equal(roomId, (await outsider.Guest()).Text("resumeRoomId"));
+    }
+
+    [Fact]
     public async Task PortalWaitingDiscoveryKeepsTheOldOpenSeatIntentAndAllowsFullBotTakeovers()
     {
         const string mount = "/portal";
@@ -587,6 +725,7 @@ public sealed class PublicSeatTests
         if (!portal)
         {
             NoMetadata(await host.Command("leaveRoom", handoff), "invalid_request");
+            NoMetadata(await host.Command("makePublic", Revision(paused)), "invalid_request");
             NoMetadata(await observer.Command("joinRoom", new { roomId, takeBot = true }), "invalid_request");
             Assert.Empty(await List(outsider));
             Assert.Equal(roomId, (await owner.Guest()).Text("resumeRoomId"));
@@ -617,6 +756,112 @@ public sealed class PublicSeatTests
         Assert.Equal("bot", continued.Chair(0).Text("kind"));
         Assert.Equal(inviteCode, continued.Private().Text("inviteCode"));
         Assert.Equal("invalid_state", (await member.Command("leaveRoom", new Handoff(roomId, left.RoomRevision()))).Error());
+    }
+
+    [Theory]
+    [InlineData(4, "betweenHands")]
+    [InlineData(1, "complete")]
+    public async Task LeavingASettledTablePreservesResultsAndOnlyAnOngoingMatchCanPublish(int hands, string status)
+    {
+            const string mount = "/portal";
+            await using var server = Mounted(mount, delay: 50);
+            await server.StartAsync();
+            var owner = await Guest(server, mount, "Departing host");
+            var peer = await Guest(server, mount, "New host");
+            var outsider = await Guest(server, mount, "Applicant");
+            using var firstHost = await owner.Connect();
+            using var firstMember = await peer.Connect();
+            var roomId = (await Start(firstHost, "invite", hands, firstMember)).Text("roomId");
+            await server.StopAsync();
+            await Seed(server, roomId, DealForTurn(1, 0, seed: 218119), _ => { });
+            await server.StartAsync();
+
+            using var host = await owner.Connect();
+            using var member = await peer.Connect();
+            using var observer = await outsider.Connect();
+            var playing = await Sync(host, roomId);
+            var inviteCode = playing.Private().Text("inviteCode");
+            await Sync(member, roomId);
+            var discard = Assert.Single(playing.At("self", "legalOptions").EnumerateArray(), option =>
+                option.Text("kind") == "discard" && option.GetProperty("faces")[0].GetString() == "b7");
+            (await host.Command("choose", Choice(playing, discard))).Ok();
+            var response = await member.Snapshot(s => s.GameRevision() > playing.GameRevision());
+            var pass = response.At("self", "legalOptions").EnumerateArray().FirstOrDefault(option => option.Text("kind") == "pass");
+            if (pass.ValueKind != JsonValueKind.Undefined) (await member.Command("choose", Choice(response, pass))).Ok();
+            var settled = await host.Snapshot(s => s.Status() == status);
+            var savedScore = TableTotals(settled).ToArray();
+            Assert.NotEqual(0, savedScore[0]);
+            await member.Snapshot(s => s.RoomRevision() == settled.RoomRevision());
+            if (status == "complete")
+            {
+                Assert.Equal("invalid_state", (await host.Command("makePublic", Revision(settled))).Error());
+                Assert.Equal(inviteCode, (await host.Snapshot()).Private().Text("inviteCode"));
+                (await host.Command("leaveRoom", Revision(settled))).Ok();
+                var finished = await member.Snapshot(s => s.Chair(0).Text("kind") == "open");
+                AssertRosterOnly(settled, finished, [0, savedScore[1], savedScore[2], savedScore[3]]);
+                Assert.Equal("complete", finished.Status());
+                Assert.Equal(1, finished.At("room", "hostSeat").GetInt32());
+                Assert.Empty(await Saves(owner));
+                Assert.Empty(await List(outsider));
+                return;
+            }
+
+            (await member.Command("leaveRoom", Revision(settled))).Ok();
+            var reserved = await host.Snapshot(s => !s.Connected(1));
+            Assert.Equal(settled.RoomRevision(), reserved.RoomRevision());
+            Assert.Equal(roomId, (await peer.Guest()).Text("resumeRoomId"));
+
+            var intent = new Handoff(roomId, reserved.RoomRevision());
+            var requestId = Guid.NewGuid();
+            var lease = host.Lease;
+            var left = await host.Command("leaveRoom", intent, requestId);
+            left.Ok();
+            await NoSnapshot(host);
+            Assert.Null((await owner.Guest()).Text("resumeRoomId"));
+            Assert.Empty(await Saves(owner));
+            NoMetadata(await host.Sync(roomId), "room_not_found");
+            var transferred = await Sync(member, roomId);
+            AssertRosterOnly(reserved, transferred, [0, savedScore[1], savedScore[2], savedScore[3]]);
+            Assert.Equal(1, transferred.At("room", "hostSeat").GetInt32());
+            Assert.Equal("bot", transferred.Chair(0).Text("kind"));
+            Assert.Equal(inviteCode, transferred.Private().Text("inviteCode"));
+            Assert.Equal("betweenHands", transferred.Status());
+            NoMetadata(await observer.Command("joinRoom", new { roomId, takeBot = true }), "room_not_found");
+
+            (await member.Command("makePublic", Revision(transferred))).Ok();
+            var published = await member.Snapshot();
+            AssertRosterOnly(transferred, published, [0, savedScore[1], savedScore[2], savedScore[3]]);
+            Assert.Equal(1, published.At("room", "hostSeat").GetInt32());
+            Assert.Equal("public", published.At("room", "visibility").GetString());
+            Assert.Null(published.Private().Text("inviteCode"));
+            Assert.Empty(await List(outsider));
+            NoMetadata(await observer.Command("joinRoom", new { inviteCode }), "room_not_found");
+            NoMetadata(await observer.Command("joinRoom", new { roomId, takeBot = true }), "invalid_state");
+            Assert.Equal("invalid_state",
+                (await member.Command("leaveRoom", new Handoff(roomId, published.RoomRevision()))).Error());
+            await member.Snapshot();
+
+            await server.StopAsync();
+            await server.StartAsync();
+            using var returned = await owner.Connect();
+            using var successor = await peer.Connect();
+            Assert.Equal(left.GetRawText(), (await returned.Command("leaveRoom", intent, requestId, lease)).GetRawText());
+            await NoSnapshot(returned);
+            NoMetadata(await returned.Sync(roomId), "room_not_found");
+            Assert.Empty(await Saves(owner));
+            var recovered = await Sync(successor, roomId);
+            Assert.Equal(published.RoomRevision(), recovered.RoomRevision());
+            Assert.Equal(published.GameRevision(), recovered.GameRevision());
+            Assert.Equal(published.Table().GetRawText(), recovered.Table().GetRawText());
+            (await successor.Command("nextHand", Revision(recovered))).Ok();
+            var next = await successor.Snapshot(s => s.Status() == "playing");
+            Assert.Equal(2, next.At("game", "handNumber").GetInt32());
+            Assert.Equal(settled.At("game", "settlement").GetProperty("nextDealerSeat").GetInt32(),
+                next.At("game", "dealerSeat").GetInt32());
+            Assert.Equal(settled.At("game", "seats").EnumerateArray().Select(seat => seat.GetProperty("total").GetInt32()),
+                next.At("game", "seats").EnumerateArray().Select(seat => seat.GetProperty("total").GetInt32()));
+            Assert.Equal(TableTotals(published), TableTotals(next));
+            AssertRow(Assert.Single(await List(outsider)), roomId, "playing", "New host", occupied: 4, bots: 3);
     }
 
     [Theory]

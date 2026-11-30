@@ -47,6 +47,9 @@ public sealed class BigTwoTableTests
         Assert.Empty((await Read(host, "/api/saves")).GetProperty("saves").EnumerateArray());
         await Error(await host.Request(HttpMethod.Post, path + "/actions", Pass(Revision(after))),
             HttpStatusCode.BadRequest, "game_finished");
+        await Error(await host.Request(HttpMethod.Post, path + "/exit", new { revision = Revision(after) }),
+            HttpStatusCode.BadRequest, "game_finished");
+        Assert.True(JsonElement.DeepEquals(after, await Read(host, path)));
         await Error(await host.Request(HttpMethod.Post, path + "/next", new { revision = Revision(after) }),
             HttpStatusCode.NotFound, "invalid_request");
 
@@ -267,7 +270,7 @@ public sealed class BigTwoTableTests
 
     private static void AssertView(JsonElement table, int seat, int? turn, int? winner = null)
     {
-        string[] fields = ["id", "revision", "status", "seat", "seats", "invite", "position"];
+        string[] fields = ["id", "revision", "status", "seat", "hostSeat", "seats", "invite", "position"];
         AssertFields(table, table.Text("status") == "closed" ? [.. fields, "endReason"] : fields);
         Assert.Null(table.Text("invite"));
         Assert.Equal(seat, table.GetProperty("seat").GetInt32());

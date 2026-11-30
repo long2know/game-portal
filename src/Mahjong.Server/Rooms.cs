@@ -264,7 +264,8 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
     public async Task CommandAsync(Peer peer, Guid requestId, string? lease, string op, JsonElement payload)
     {
         var intent = Wire.ParseIntent(op, payload);
-        if (!options.PortalEnabled && intent is ({ TakeBot: true } or { ReplaceWithBot: true })) intent = null;
+        if (!options.PortalEnabled && intent is ({ TakeBot: true } or { ReplaceWithBot: true } or { Op: "makePublic" }))
+            intent = null;
         var fingerprint = Wire.Fingerprint(op, payload, intent);
         try
         {
@@ -343,7 +344,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
                     if (intent.ReplaceWithBot)
                     {
                         room.RecordRelease(member.GuestId);
-                        game.RefreshBotSchedule(room, utc);
+                        if (room.Status == "playing") game.RefreshBotSchedule(room, utc);
                     }
                     else room.ResetReadiness();
                     room.TouchRevision();
@@ -544,8 +545,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
         };
         var row = new RoomRow
         {
-            Id = created.Id, InviteCode = created.InviteCode, IsPublic = created.Visibility == "public",
-            MatchHands = created.MatchHands, Checkpoint = ""
+            Id = created.Id, MatchHands = created.MatchHands, Checkpoint = ""
         };
         db.Rooms.Add(row);
         db.Memberships.Add(new MembershipRow { GuestId = guestId, RoomId = row.Id, Seat = 0 });
@@ -554,7 +554,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
 
     private string? Mutate(RoomCheckpoint room, int seat, Intent intent, DateTimeOffset utc)
     {
-        var hostOnly = intent.Op is "setBot" or "start" or "setPaused" or "rematch" or "restartMatch"
+        var hostOnly = intent.Op is "setBot" or "start" or "setPaused" or "rematch" or "restartMatch" or "makePublic"
             || intent.Op == "leaveRoom" && intent.Flag;
         if (hostOnly && room.HostSeat != seat) return "forbidden";
         if (intent.Op == "choose") return game.Choose(room, intent, seat, utc);
@@ -595,9 +595,14 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
             case "restartMatch" when IsRestartableBotRoom(room):
                 game.RestartMatch(room, utc);
                 return null;
+            case "makePublic" when room.Visibility == "invite" && room.Status is ("waiting" or "playing" or "betweenHands"):
+                room.Visibility = "public";
+                room.InviteCode = null;
+                room.TouchRevision();
+                return null;
             case "leaveRoom":
                 if (intent.ReplaceWithBot)
-                    return room.Status == "playing" && room.Seats.Any(chair =>
+                    return room.Status is ("playing" or "betweenHands") && room.Seats.Any(chair =>
                         chair.GuestId is { } other && other != room.Seats[seat].GuestId) ? null : "invalid_state";
                 return !intent.Flag || room.Seats.Count(chair => chair.GuestId.HasValue) == 1 ? null : "invalid_state";
             default:

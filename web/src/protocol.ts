@@ -180,6 +180,7 @@ export interface Payloads {
   inspectExposed: WindowBinding;
   nextHand: RoomRevision;
   leaveRoom: RoomRevision & ({ abandon?: boolean; replaceWithBot?: never } | { abandon?: never; replaceWithBot: true });
+  makePublic: RoomRevision;
   rematch: RoomRevision;
   restartMatch: RoomRevision;
   chat: { roomId: string; text: string };

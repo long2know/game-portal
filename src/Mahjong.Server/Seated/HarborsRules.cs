@@ -6,16 +6,16 @@ namespace Mahjong.Server.Seated;
 internal static class HarborsRules
 {
     private const int MaxTargetId = 255;
-    public static readonly SeatedRules Game = new("jade-harbors", HarborsGame.SeatCount, HarborsGame.SeatCount, Start, View);
+    public static readonly SeatedRules Game = new("jade-harbors", HarborsGame.SeatCount, HarborsGame.SeatCount, Start, View, Advance);
 
     public static void Map(WebApplication app) => SeatedApi.Map<HarborsAction>(app, Game, ReadAction, Act);
 
-    private static SeatedTurn Start(int players, int seat, bool bots, CancellationToken stop) =>
-        Finish(HarborsGame.Start(stop: stop), seat, bots, stop);
+    private static SeatedTurn Start(int players, int seat, IReadOnlySet<int> humans, CancellationToken stop) =>
+        Advance(HarborsGame.Start(stop: stop), seat, humans, stop);
 
     private static object View(string checkpoint, int seat, bool playing) => HarborsGame.View(checkpoint, seat, playing);
 
-    private static SeatedTurn Act(string checkpoint, int seat, bool bots, HarborsAction action, CancellationToken stop)
+    private static SeatedTurn Act(string checkpoint, int seat, IReadOnlySet<int> humans, HarborsAction action, CancellationToken stop)
     {
         try { checkpoint = HarborsGame.Apply(checkpoint, seat, action); }
         catch (HarborsRejectedException rejected)
@@ -28,12 +28,12 @@ internal static class HarborsRules
                 _ => throw new InvalidDataException("Unknown Jade Harbors rejection.", rejected)
             });
         }
-        return Finish(checkpoint, seat, bots, stop);
+        return Advance(checkpoint, seat, humans, stop);
     }
 
-    private static SeatedTurn Finish(string checkpoint, int seat, bool bots, CancellationToken stop)
+    private static SeatedTurn Advance(string checkpoint, int seat, IReadOnlySet<int> humans, CancellationToken stop)
     {
-        if (bots) checkpoint = HarborsGame.PlayBotsUntil(checkpoint, seat, stop);
+        if (humans.Count < HarborsGame.SeatCount) checkpoint = HarborsGame.PlayBotsUntil(checkpoint, humans.Contains, stop);
         var view = HarborsGame.View(checkpoint, seat);
         return new(checkpoint, view, view.Phase == "finished");
     }

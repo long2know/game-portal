@@ -76,11 +76,17 @@ public static class HarborsGame
     public static string PlayBotsUntil(string checkpoint, int humanSeat, CancellationToken stop = default)
     {
         RequireSeat(humanSeat);
+        return PlayBotsUntil(checkpoint, seat => seat == humanSeat, stop);
+    }
+
+    public static string PlayBotsUntil(string checkpoint, Predicate<int> isHuman, CancellationToken stop = default)
+    {
+        ArgumentNullException.ThrowIfNull(isHuman);
         var state = Load(checkpoint);
-        for (var step = 0; TurnSeat(state) is int seat && seat != humanSeat; step++)
+        for (var step = 0; TurnSeat(state) is int seat && !isHuman(seat); step++)
         {
             stop.ThrowIfCancellationRequested();
-            if (step >= MaxBotSteps) throw new InvalidDataException("Jade Harbors bots did not return play to the human.");
+            if (step >= MaxBotSteps) throw new InvalidDataException("Jade Harbors bots did not return play to a human.");
             var view = Project(state, seat, true);
             state = Apply(state, seat, HarborsBot.Choose(view));
         }

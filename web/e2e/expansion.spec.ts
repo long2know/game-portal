@@ -1048,6 +1048,9 @@ test.describe("mounted Jade Court expansion", () => {
         await expect(view.getByText("Trick cleared · free lead", { exact: true })).toBeVisible();
         await expect.poll(() => view.evaluate(() => innerWidth)).toBe(740);
         await fits(view);
+        const leave = button(view, "Leave table");
+        await expect(leave).toBeInViewport({ ratio: 1 });
+        await targets(leave);
         await expect(button(view, "Play selected")).toBeInViewport({ ratio: .95 });
         await view.screenshot({ path: info.outputPath("big-two-740x320.png") });
       } finally { await landscape.close(); }

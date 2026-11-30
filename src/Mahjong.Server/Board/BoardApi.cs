@@ -1,4 +1,5 @@
 using System.Text.Json;
+using JadeCourt.Chess;
 using static Mahjong.Server.PortalApi;
 
 namespace Mahjong.Server.Board;
@@ -11,7 +12,14 @@ internal static class BoardApi
     public static void Map(WebApplication app)
     {
         var routes = app.MapGroup("/api/board");
-        routes.MapGet("/games", (BoardRegistry registry) => Json(new { games = registry.Definitions }))
+        routes.MapGet("/games", async (BoardRegistry registry, string? game) =>
+        {
+            var games = registry.Definitions;
+            if (game != "chess" || registry.Find(game) is not ChessGame chess)
+                return Json(new { games });
+            var presets = await chess.SupportedBotPresetsAsync();
+            return Json(new { games, chessBotLevels = presets.Select(level => new { level.Id, level.MinElo, level.MaxElo, level.TargetElo }) });
+        })
             .RequireRateLimiting(Read);
         routes.MapPost("/tables", (HttpContext context, BoardTables tables) => ForGuestAsync(context, true,
             async (guest, stop) =>
@@ -34,6 +42,13 @@ internal static class BoardApi
             })).RequireRateLimiting(Write);
         routes.MapPost("/tables/{id}/leave", (string id, HttpContext context, BoardTables tables) =>
             EndAsync(id, context, tables, resign: false)).RequireRateLimiting(Write);
+        routes.MapPost("/tables/{id}/exit", (string id, HttpContext context, BoardTables tables) => ForGuestAsync(context,
+            true, async (guest, stop) =>
+            {
+                if (!IsKey(id)) return Missing();
+                return await HttpApi.ReadJsonAsync(context, ReadRevision) is { } request
+                    ? Json(new { revision = await tables.ExitAsync(guest.Id, id, request.Revision, stop) }) : Invalid();
+            })).RequireRateLimiting(Write);
         routes.MapPost("/tables/{id}/resign", (string id, HttpContext context, BoardTables tables) =>
             EndAsync(id, context, tables, resign: true)).RequireRateLimiting(Write);
         routes.MapGet("/resume", (HttpContext context, BoardTables tables) => ForGuestAsync(context, false,

@@ -5,6 +5,8 @@ namespace JadeCourt.Chess.Tests;
 
 public sealed class StockfishTests
 {
+    private const string LimitOption = "option name UCI_LimitStrength type check default false";
+    private const string EloOption = "option name UCI_Elo type spin default 1400 min 1400 max 2000";
     private readonly ChessGame builtIn = new();
 
     [Fact]
@@ -71,62 +73,92 @@ public sealed class StockfishTests
     }
 
     [LinuxUciFact]
-    public void AdapterSendsFixedCommandsAndAcceptsOnlyLegalUciIds()
+    public void AdapterSendsEachStrengthTargetAndBoundedSearch()
     {
         var checkpoint = SicilianOpening(builtIn);
-        using var good = new UciExecutable("""
-            IFS= read -r line && [ "$line" = uci ] || exit 11
-            printf 'id name Test Engine\r\nuciok\r\n'
-            IFS= read -r line && [ "$line" = 'setoption name Threads value 1' ] || exit 12
-            IFS= read -r line && [ "$line" = 'setoption name Hash value 16' ] || exit 13
-            IFS= read -r line && [ "$line" = isready ] || exit 14
-            printf 'readyok\n'
-            IFS= read -r line && [ "$line" = 'position startpos moves e2e4 c7c5' ] || exit 15
-            IFS= read -r line && [ "$line" = 'go movetime 100' ] || exit 16
-            printf 'info depth 1\nbestmove a2a3 ponder b8c6\n'
-            IFS= read -r line && [ "$line" = quit ]
-            """);
-        var warnings = new List<string>();
-        Assert.NotEqual("a2a3", builtIn.SelectBotMove(checkpoint));
-        Assert.Equal("a2a3", new ChessGame(good.Path, warnings.Add).SelectBotMove(checkpoint));
-        Assert.Empty(warnings);
+        foreach (var (difficulty, elo, budget) in new[] { ("easy", 1_400, 45), ("standard", 1_650, 100), ("hard", 2_000, 400) })
+        {
+            using var engine = new UciExecutable($$"""
+                IFS= read -r line && [ "$line" = uci ] || exit 11
+                printf 'id name Test Engine\r\n%s\r\n%s\r\nuciok\r\n' '{{LimitOption}}' '{{EloOption}}'
+                IFS= read -r line && [ "$line" = 'setoption name Threads value 1' ] || exit 12
+                IFS= read -r line && [ "$line" = 'setoption name Hash value 16' ] || exit 13
+                IFS= read -r line && [ "$line" = 'setoption name UCI_LimitStrength value true' ] || exit 14
+                IFS= read -r line && [ "$line" = 'setoption name UCI_Elo value {{elo}}' ] || exit 15
+                IFS= read -r line && [ "$line" = isready ] || exit 16
+                printf 'readyok\n'
+                IFS= read -r line && [ "$line" = 'position startpos moves e2e4 c7c5' ] || exit 17
+                IFS= read -r line && [ "$line" = 'go movetime {{budget}}' ] || exit 18
+                printf 'info depth 1\nbestmove a2a3 ponder b8c6\n'
+                IFS= read -r line && [ "$line" = quit ]
+                """);
+            var warnings = new List<string>();
+            var game = new ChessGame(engine.Path, warnings.Add);
+            var move = difficulty == "standard" ? ((IBoardGame)game).SelectBotMove(checkpoint)
+                : game.SelectBotMove(checkpoint, difficulty);
+            Assert.Equal("a2a3", move);
+            Assert.Empty(warnings);
+        }
+    }
 
-        using var illegal = new UciExecutable("""
+    [LinuxUciFact]
+    public void AdapterRejectsAnIllegalUciMoveEvenWithSupportedStrength()
+    {
+        using var illegal = new UciExecutable($$"""
             while IFS= read -r line; do
               case "$line" in
-                uci) printf 'uciok\n' ;;
+                uci) printf '%s\n%s\nuciok\n' '{{LimitOption}}' '{{EloOption}}' ;;
                 isready) printf 'readyok\n' ;;
                 'go movetime 100') printf 'bestmove a1a8\n' ;;
                 quit) exit ;;
               esac
             done
             """);
-        AssertFallback(illegal.Path, checkpoint, "not legal");
+        AssertFallback(illegal.Path, SicilianOpening(builtIn), "not legal");
     }
 
     [LinuxUciFact]
-    public void NewPresetsConfigureStockfishAndSendDistinctBoundedSearches()
+    public void IncompatibleStrengthCapabilitiesWarnAndNeverUseAnUnratedEngineMove()
     {
-        foreach (var (difficulty, skill, budget) in new[] { ("easy", 2, 45), ("hard", 20, 400) })
+        var checkpoint = SicilianOpening(builtIn);
+        Assert.NotEqual("a2a3", builtIn.SelectBotMove(checkpoint));
+        foreach (var (options, reason) in new[]
+        {
+            (EloOption, "did not advertise UCI_LimitStrength"),
+            (LimitOption, "valid UCI_Elo bounds"),
+            ($"{LimitOption}\noption name UCI_Elo type spin min 1800 max 1600", "valid UCI_Elo bounds"),
+            ($"{LimitOption}\noption name UCI_Elo type spin default 1800 min 1651 max 3190", "range does not include 1650"),
+            ($"{LimitOption}\noption name UCI_Elo type spin default 1400 min 1320 max 1649", "range does not include 1650"),
+        })
         {
             using var engine = new UciExecutable($$"""
-                IFS= read -r line && [ "$line" = uci ] || exit 11
-                printf 'uciok\n'
-                IFS= read -r line && [ "$line" = 'setoption name Threads value 1' ] || exit 12
-                IFS= read -r line && [ "$line" = 'setoption name Hash value 16' ] || exit 13
-                IFS= read -r line && [ "$line" = 'setoption name Skill Level value {{skill}}' ] || exit 14
-                IFS= read -r line && [ "$line" = isready ] || exit 15
-                printf 'readyok\n'
-                IFS= read -r line && [ "$line" = 'position startpos moves e2e4 c7c5' ] || exit 16
-                IFS= read -r line && [ "$line" = 'go movetime {{budget}}' ] || exit 17
-                printf 'bestmove a2a3\n'
-                IFS= read -r line && [ "$line" = quit ]
+                while IFS= read -r line; do
+                  case "$line" in
+                    uci) printf '%s\nuciok\n' '{{options}}' ;;
+                    isready) printf 'readyok\n' ;;
+                    'go '*) printf 'bestmove a2a3\n' ;;
+                    quit) exit ;;
+                  esac
+                done
                 """);
-            var warnings = new List<string>();
-            var game = new ChessGame(engine.Path, warnings.Add);
-            Assert.Equal("a2a3", game.SelectBotMove(SicilianOpening(game), difficulty));
-            Assert.Empty(warnings);
+            AssertFallback(engine.Path, checkpoint, reason);
         }
+    }
+
+    [LinuxUciFact]
+    public void EngineRejectingAnAdvertisedOptionUsesManagedFallback()
+    {
+        using var engine = new UciExecutable($$"""
+            while IFS= read -r line; do
+              case "$line" in
+                uci) printf '%s\n%s\nuciok\n' '{{LimitOption}}' '{{EloOption}}' ;;
+                isready) printf 'No such option: UCI_Elo\nreadyok\n' ;;
+                'go '*) printf 'bestmove a2a3\n' ;;
+                quit) exit ;;
+              esac
+            done
+            """);
+        AssertFallback(engine.Path, SicilianOpening(builtIn), "rejected a required UCI option");
     }
 
     [LinuxUciFact]
@@ -134,6 +166,38 @@ public sealed class StockfishTests
     {
         using var closed = new UciExecutable("exit 0");
         AssertFallback(closed.Path, builtIn.Start("standard", 2), "pipe closed", "hard");
+    }
+
+    [LinuxUciFact]
+    public async Task CatalogRetriesTransientProbeFailureAfterCooldownAndSharesTheRetry()
+    {
+        using var engine = new UciExecutable($$"""
+            IFS= read -r line && [ "$line" = uci ] || exit 1
+            if [ ! -f "$0.pid" ]; then
+              printf '%s\n' "$$" >> "$0.pid"
+              exit 0
+            fi
+            printf '%s\n' "$$" >> "$0.pid"
+            while [ ! -f "$0.ready" ]; do sleep 0.01; done
+            printf '%s\n%s\nuciok\n' '{{LimitOption}}' '{{EloOption}}'
+            IFS= read -r line && [ "$line" = quit ]
+            """);
+        var clock = new ProbeClock();
+        var bot = new StockfishBot(engine.Path, warn: null, clock);
+        Assert.Empty(await bot.SupportedPresetsAsync());
+        Assert.Empty(await bot.SupportedPresetsAsync());
+        Assert.Single(await File.ReadAllLinesAsync(engine.Path + ".pid"));
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        var lookups = Enumerable.Range(0, 8).Select(_ => bot.SupportedPresetsAsync()).ToArray();
+        await File.WriteAllTextAsync(engine.Path + ".ready", "");
+        var expected = new[] { ("easy", 1_400), ("standard", 1_650), ("hard", 2_000) };
+        Assert.All(await Task.WhenAll(lookups), levels =>
+            Assert.Equal(expected, levels.Select(level => (level.Id, level.TargetElo))));
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(expected, (await bot.SupportedPresetsAsync()).Select(level => (level.Id, level.TargetElo)));
+        Assert.Equal(2, (await File.ReadAllLinesAsync(engine.Path + ".pid")).Length);
     }
 
     [LinuxUciFact]
@@ -213,6 +277,15 @@ public sealed class StockfishTests
     private static string SicilianOpening(ChessGame game) =>
         game.Apply(game.Apply(game.Start("standard", 2), "e2e4"), "c7c5");
 
+    private sealed class ProbeClock : TimeProvider
+    {
+        private long timestamp;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => timestamp;
+        internal void Advance(TimeSpan elapsed) => timestamp += elapsed.Ticks;
+    }
+
     private sealed class UciExecutable : IDisposable
     {
         internal UciExecutable(string body)
@@ -230,6 +303,7 @@ public sealed class StockfishTests
         {
             File.Delete(Path);
             File.Delete(Path + ".pid");
+            File.Delete(Path + ".ready");
         }
     }
 }

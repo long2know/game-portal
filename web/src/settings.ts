@@ -2,6 +2,7 @@ import { soundtrack } from "./audio";
 import type { AudioChoices, LanternAudio } from "./audio";
 import type { Modal } from "./dialog";
 import { button, el, text } from "./dom";
+import { canHandoff, isOngoing } from "./mahjong-lifecycle";
 import type { Guest, Payloads, Preferences, Snapshot } from "./protocol";
 import { field, nameField, submit, toggle } from "./screens";
 
@@ -108,8 +109,7 @@ export function showSettings({ guest, snapshot, available, portal, audio, modal,
     const state = snapshot();
     return state?.roomId === roomId ? state : null;
   };
-  const canRelease = (state: Snapshot | null) => portal && state?.room.status === "playing" &&
-    state.room.seats.some(seat => seat.kind === "human" && seat.seat !== state.self.seat);
+  const canRelease = (state: Snapshot | null) => portal && canHandoff(state);
   let enabled = available;
   const leaveButton = button("Leave table", "btn subtle", () => {
     const state = room();
@@ -137,7 +137,7 @@ export function showSettings({ guest, snapshot, available, portal, audio, modal,
     if (!enabled || !state || !canRelease(state)) return;
     if (!leave({ roomId: state.roomId, expectedRoomRevision: state.roomRevision, replaceWithBot: true })) update(false);
   });
-  const warning = el("p", "detail", "A bot takes your place in the current hand. The other players keep playing. Your seat won’t be reserved, and you can’t rejoin this hand.");
+  const warning = el("p", "detail");
   warning.id = "seat-handoff-warning";
   confirm.setAttribute("aria-describedby", warning.id);
   const handoffStatus = el("p", "note");
@@ -152,8 +152,8 @@ export function showSettings({ guest, snapshot, available, portal, audio, modal,
   function update(available: boolean): void {
     enabled = available;
     const state = room();
-    const reserve = state?.room.status === "playing" || state?.room.status === "betweenHands";
-    leaveButton.hidden = !state;
+    const reserve = isOngoing(state);
+    leaveButton.hidden = !state || portal && !reserve;
     leaveButton.disabled = !available;
     text(leaveButton, reserve ? "Back to lobby" : "Leave table");
     reserveNote.hidden = !reserve;
@@ -161,6 +161,9 @@ export function showSettings({ guest, snapshot, available, portal, audio, modal,
     handoffActions.hidden = !eligible;
     handoff.disabled = !available;
     confirm.disabled = !available || !eligible;
+    text(warning, state?.room.status === "betweenHands" ?
+      "A bot takes your place for the next hand. The other players keep playing. Your seat won’t be reserved." :
+      "A bot takes your place in the current hand. The other players keep playing. Your seat won’t be reserved, and you can’t rejoin this hand.");
     const pending = releasingSeat();
     cancel.disabled = pending;
     const status = pending ? "Waiting for the table to confirm your handoff…" :

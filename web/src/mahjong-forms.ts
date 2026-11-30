@@ -1,5 +1,6 @@
 import type { Modal } from "./dialog";
-import { button, el, reconcile, wind } from "./dom";
+import { button, el, reconcile, text, wind } from "./dom";
+import { canHandoff, canMakePublic, isOngoing } from "./mahjong-lifecycle";
 import { canManageMatch, classicRules, rulesProfile, rulesProfiles, tableScore, twoTileKongRules } from "./mahjong-profile";
 import { setMelds } from "./melds";
 import type { Action, ChatMessage, Face, Payloads, RulesVersion, Seat, Snapshot } from "./protocol";
@@ -235,8 +236,8 @@ interface TableDialog {
   modal: Modal;
   opener: HTMLButtonElement;
   snapshot: () => Snapshot | null;
-  actions: (controls: HTMLButtonElement[]) => void;
-  command: (action: Action) => void;
+  actions: (update: (available: boolean) => void) => void;
+  command: (action: Action) => boolean;
 }
 
 const matchActions = {
@@ -248,57 +249,147 @@ const matchActions = {
     label: "Quit table",
     warning: "End this match and return to the Mahjong lobby. You won’t be able to resume. To keep an ongoing match, use Back to lobby in Settings instead.",
   },
+  handoff: {
+    label: "Leave table",
+    warning: "A bot takes your place so the other players can continue this match. Your seat won’t be reserved. To keep your seat, use Back to lobby instead.",
+  },
+  leave: {
+    label: "Leave table",
+    warning: "Give up your seat and return to the Mahjong lobby. Your seat won’t be reserved.",
+  },
+  makePublic: {
+    label: "Make public",
+    warning: "Keep the same table and match. The old invite link will stop working. The public list shows the host’s display name when there’s an open waiting seat or a claimable bot. During play, guests can take eligible bot seats. The table isn’t listed between hands.",
+  },
 } as const;
 type MatchAction = keyof typeof matchActions;
 
-export function showTableDialog({ modal, opener, snapshot, actions, command }: TableDialog, results: boolean): void {
+function tableAction(state: Snapshot, change: MatchAction): Action | null {
+  const payload = { roomId: state.roomId, expectedRoomRevision: state.roomRevision };
+  switch (change) {
+    case "restartMatch": return canManageMatch(state) ? { op: "restartMatch", payload } : null;
+    case "quit": return canManageMatch(state) ? { op: "leaveRoom", payload: { ...payload, abandon: true } } : null;
+    case "handoff": return canHandoff(state) ? { op: "leaveRoom", payload: { ...payload, replaceWithBot: true } } : null;
+    case "makePublic": return canMakePublic(state) ? { op: "makePublic", payload } : null;
+    case "leave": return state.room.status === "waiting" || state.room.status === "complete"
+      ? { op: "leaveRoom", payload } : null;
+  }
+}
+
+export function showTableConfirmation({ modal, opener, snapshot, actions, command }: TableDialog, change: MatchAction,
+  back: () => void): void {
+  const state = snapshot();
+  if (!state || !tableAction(state, change)) return;
+  const currentAction = () => {
+    const current = snapshot();
+    return current?.roomId === state.roomId ? tableAction(current, change) : null;
+  };
+  const { label, warning } = matchActions[change];
+  const cancel = button("Cancel", "btn subtle", back);
+  let submitted = false;
+  const confirm = button(change === "restartMatch" ? "Start new game" : label, "btn primary", () => {
+    const action = currentAction();
+    if (!action) return;
+    submitted = true;
+    if (!command(action)) submitted = false;
+  });
+  const detail = el("p", "detail", change === "restartMatch" && state.room.rulesVersion === twoTileKongRules
+    ? warning.replace("bird rules", "table rules")
+    : change === "handoff" && state.room.hostSeat === state.self.seat ? `${warning} Another player becomes the host.` : warning);
+  detail.id = "match-warning";
+  confirm.setAttribute("aria-describedby", detail.id);
+  const unavailable = el("p", "note", "This action is no longer available. Review the current table.");
+  unavailable.setAttribute("role", "status");
+  modal.show("match", `${label}?`, el("div", "form", detail, el("div", "row-actions", cancel, confirm), unavailable), opener);
+  actions(available => {
+    if (!modal.root.open) return;
+    const current = snapshot();
+    if (change === "makePublic" && current?.roomId === state.roomId && current.room.visibility === "public") {
+      back();
+      return;
+    }
+    unavailable.hidden = !!currentAction();
+    confirm.disabled = !available || !unavailable.hidden;
+    cancel.disabled = submitted && !available;
+  });
+  cancel.focus({ preventScroll: true });
+}
+
+export function showTableDialog(dialog: TableDialog, results: boolean, portal: boolean): void {
+  const { modal, opener, snapshot, actions, command } = dialog;
   const state = snapshot();
   const managed = canManageMatch(state);
-  if (!state?.game || (results ? !state.game.settlement : !managed)) return;
+  if (!state?.game || (results ? !state.game.settlement : !(managed || portal && isOngoing(state)))) return;
   const complete = state.room.status === "complete";
-  const send = (op: MatchAction | "nextHand" | "rematch" | "leaveRoom") => {
+  const currentState = () => {
     const current = snapshot();
-    if (current?.roomId !== state.roomId ||
-      ((op === "restartMatch" || op === "quit") && !canManageMatch(current))) return;
-    const payload = { roomId: current.roomId, expectedRoomRevision: current.roomRevision };
-    command(op === "quit" ? { op: "leaveRoom", payload: { ...payload, abandon: true } } : { op, payload });
+    return current?.roomId === state.roomId ? current : null;
   };
+  const send = (op: "nextHand" | "rematch" | "leaveRoom") => {
+    const current = currentState();
+    if (current) command({ op, payload: { roomId: current.roomId, expectedRoomRevision: current.roomRevision } });
+  };
+  const visible = new Map<HTMLButtonElement, (current: Snapshot) => boolean>();
   const controls: HTMLButtonElement[] = [];
-  const nextHand = results && !complete ? button("Next hand", "btn primary", () => send("nextHand")) : null;
-  const title = results ? complete ? "Match results" : "Hand results" : "Table options";
-  const show = () => {
-    modal.show(results ? "results" : "match", title, content, managed ? opener : undefined);
-    actions(nextHand ? [nextHand, ...controls] : controls);
+  const addControl = (control: HTMLButtonElement, when: (current: Snapshot) => boolean) => {
+    visible.set(control, when);
+    controls.push(control);
   };
-  if (managed) {
-    const add = (op: MatchAction) => {
-      const { label, warning } = matchActions[op];
-      const choice = button(label, "btn secondary", () => {
-        const cancel = button("Cancel", "btn subtle", () => {
-          show();
-          choice.focus();
-        });
-        const confirm = button(op === "restartMatch" ? "Start new game" : "Quit table", "btn primary", () => {
-          actions([confirm, cancel]);
-          send(op);
-        });
-        const detail = el("p", "detail", op === "restartMatch" && state.room.rulesVersion === twoTileKongRules
-          ? warning.replace("bird rules", "table rules") : warning);
-        detail.id = "match-warning";
-        confirm.setAttribute("aria-describedby", detail.id);
-        modal.show("match", `${label}?`, el("div", "form", detail, el("div", "row-actions", cancel, confirm)));
-        actions([confirm]);
-        cancel.focus({ preventScroll: true });
+  const nextHand = results && !complete ? button("Next hand", "btn primary", () => send("nextHand")) : null;
+  if (nextHand) visible.set(nextHand, current => current.room.status === "betweenHands");
+  const title = results ? complete ? "Match results" : "Hand results" : "Table options";
+  const detail = el("p", "detail");
+  const reservation = el("p", "note", "Back to lobby keeps your seat reserved.");
+  const show = () => {
+    const current = currentState();
+    if (results && (current?.game?.handNumber !== state.game!.handNumber || !current?.game?.settlement)) {
+      modal.close();
+      return;
+    }
+    modal.show(results ? "results" : "match", title, content, results && !managed ? undefined : opener);
+    actions(available => {
+      const current = currentState();
+      visible.forEach((when, control) => {
+        control.hidden = !current || !when(current);
+        control.disabled = !available || control.hidden;
       });
-      controls.push(choice);
-    };
-    add("restartMatch");
-    add("quit");
-  } else if (complete) {
-    if (state.room.hostSeat === state.self.seat) controls.push(button("Rematch", "btn primary", () => send("rematch")));
-    controls.push(button("Leave table", "btn subtle", () => send("leaveRoom")));
+      reservation.hidden = !portal || !isOngoing(current);
+      if (!results && current) text(detail, !portal
+        ? "Start over with these bots or leave this table permanently."
+        : current.room.status === "complete" ? "The match is complete."
+        : current.room.visibility === "invite" ? "Invite-only table."
+        : current.room.status === "betweenHands" ? "Public table. It isn’t listed between hands."
+        : "Public table. It’s listed while a bot is eligible for takeover.");
+    });
+  };
+  const addConfirm = (change: MatchAction, when = (current: Snapshot) => !!tableAction(current, change)) => {
+    const choice = button(matchActions[change].label, "btn secondary", () => {
+      if (currentState()) showTableConfirmation(dialog, change, () => {
+        show();
+        if (!choice.hidden) choice.focus({ preventScroll: true });
+      });
+    });
+    addControl(choice, when);
+  };
+  if (managed || portal) {
+    addConfirm("restartMatch");
+    addConfirm("quit");
   }
-  const content = results ? resultsContent(state, nextHand, controls, managed) : el("div", "form",
-    el("p", "detail", "Start over with these bots or leave this table permanently."), el("div", "row-actions", ...controls));
+  if (portal && !complete) {
+    addConfirm("handoff");
+    addConfirm("makePublic");
+    const reserve = button("Back to lobby", "btn subtle", () => send("leaveRoom"));
+    reserve.title = "Keep your seat reserved";
+    addControl(reserve, isOngoing);
+  }
+  if (portal || complete && !managed) {
+    const shared = (current: Snapshot) => current.room.status === "complete" && !canManageMatch(current);
+    addControl(button("Rematch", "btn primary", () => send("rematch")),
+      current => shared(current) && current.room.hostSeat === current.self.seat);
+    if (portal) addConfirm("leave", shared);
+    else addControl(button("Leave table", "btn subtle", () => send("leaveRoom")), shared);
+  }
+  const content = results ? resultsContent(state, nextHand, controls, managed)
+    : el("div", "form", detail, reservation, el("div", "row-actions", ...controls));
   show();
 }

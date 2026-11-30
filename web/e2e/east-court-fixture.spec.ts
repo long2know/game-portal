@@ -160,7 +160,7 @@ for (const [game, name] of [["xiangqi", "Xiangqi"], ["gomoku", "Gomoku"]] as con
     const move: Move = { id: "fixture-opaque-id", label: `To ${to}`, from, to };
     const id = "b".repeat(32);
     const initial: Table = {
-      id, game, variant: "standard", revision: 1, status: "playing", seat: 0, invite: null,
+      id, game, variant: "standard", revision: 1, status: "playing", seat: 0, hostSeat: 0, invite: null,
       seats: [{ seat: 0, name: "Guest", occupied: true, bot: false }, { seat: 1, name: "Bot", occupied: true, bot: true }],
       position: { rows, columns, cells, turn: 0, status: "playing", winners: [], detail: null, moves: [move], lastMove: null },
     };

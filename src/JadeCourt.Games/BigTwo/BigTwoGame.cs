@@ -53,8 +53,14 @@ public static class BigTwoGame
     public static string PlayBots(string checkpoint, int humanSeat, CancellationToken stop = default)
     {
         if (!IsSeat(humanSeat)) throw new ArgumentOutOfRangeException(nameof(humanSeat));
+        return PlayBots(checkpoint, seat => seat == humanSeat, stop);
+    }
+
+    public static string PlayBots(string checkpoint, Predicate<int> isHuman, CancellationToken stop = default)
+    {
+        ArgumentNullException.ThrowIfNull(isHuman);
         var state = Load(checkpoint);
-        for (var count = 0; count < SeatCount - 1 && state.TurnSeat is int seat && seat != humanSeat; count++)
+        for (var count = 0; count < SeatCount - 1 && state.TurnSeat is int seat && !isHuman(seat); count++)
         {
             stop.ThrowIfCancellationRequested();
             try { state = Apply(state, seat, SelectBotAction(Project(state, seat, true))); }
@@ -63,8 +69,8 @@ public static class BigTwoGame
                 throw new InvalidDataException("The Big Two bot rejected its own action.", exception);
             }
         }
-        if (state.TurnSeat is int next && next != humanSeat)
-            throw new InvalidDataException("Big Two bot turns did not return to the human seat.");
+        if (state.TurnSeat is int next && !isHuman(next))
+            throw new InvalidDataException("Big Two bot turns did not return to a human seat.");
         return Save(state);
     }
 

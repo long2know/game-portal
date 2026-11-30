@@ -352,7 +352,7 @@ public sealed class KoiKoiTableTests
     {
         Assert.Equal(viewer, Number(table, "seat"));
         Assert.Null(table.Text("invite"));
-        string[] tableFields = ["id", "revision", "status", "seat", "seats", "invite", "position"];
+        string[] tableFields = ["id", "revision", "status", "seat", "hostSeat", "seats", "invite", "position"];
         AssertFields(table, table.Text("status") == "closed" ? [.. tableFields, "endReason"] : tableFields);
         Assert.All(table.GetProperty("seats").EnumerateArray(), seat => AssertFields(seat, "seat", "name", "bot", "occupied"));
         var position = Position(table);

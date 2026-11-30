@@ -8,28 +8,29 @@ internal static class WordsRules
     private const int MaxTurnTiles = 7;
     private const int MaxCoordinate = 14;
     private static readonly WordGame Engine = new();
-    public static readonly SeatedRules Game = new("words", 2, 2, Start, View);
+    public static readonly SeatedRules Game = new("words", 2, 2, Start, View, Advance);
 
     public static void Map(WebApplication app) => SeatedApi.Map<WordAction>(app, Game, ReadAction, Act);
 
-    private static SeatedTurn Start(int players, int seat, bool bots, CancellationToken stop)
-    {
-        var checkpoint = Engine.Start();
-        return new(checkpoint, Engine.View(checkpoint, seat));
-    }
+    private static SeatedTurn Start(int players, int seat, IReadOnlySet<int> humans, CancellationToken stop) =>
+        Advance(Engine.Start(), seat, humans, stop);
 
-    private static SeatedTurn Act(string checkpoint, int seat, bool bots, WordAction action, CancellationToken stop)
+    private static SeatedTurn Act(string checkpoint, int seat, IReadOnlySet<int> humans, WordAction action, CancellationToken stop)
     {
         var before = Engine.View(checkpoint, seat);
         if (before.Turn != seat) throw new PortalFault(400, "not_your_turn");
         try { checkpoint = Engine.Apply(checkpoint, seat, action); }
         catch (InvalidOperationException) { throw new PortalFault(400, "illegal_action"); }
+        return Advance(checkpoint, seat, humans, stop);
+    }
 
+    private static SeatedTurn Advance(string checkpoint, int seat, IReadOnlySet<int> humans, CancellationToken stop)
+    {
         var after = Engine.View(checkpoint, seat);
-        if (bots && after.Turn == 1)
+        if (after.Turn is int bot && !humans.Contains(bot))
         {
             stop.ThrowIfCancellationRequested();
-            try { checkpoint = Engine.Apply(checkpoint, 1, Engine.SelectBotMove(Engine.View(checkpoint, 1))); }
+            try { checkpoint = Engine.Apply(checkpoint, bot, Engine.SelectBotMove(Engine.View(checkpoint, bot))); }
             catch (InvalidOperationException ex) { throw new InvalidDataException("The Words bot rejected its own move.", ex); }
             after = Engine.View(checkpoint, seat);
         }
