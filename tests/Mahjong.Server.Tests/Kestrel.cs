@@ -18,6 +18,7 @@ internal sealed class Kestrel : IAsyncDisposable
     };
     private Process? _process;
     public string DataDirectory { get; } = Path.GetFullPath(Path.Combine("server-test-data", Guid.NewGuid().ToString("N")));
+    internal AccountTestMail? AccountMail { get; set; }
     public Uri Address { get; private set; } = null!;
     public string Origin => Address.GetLeftPart(UriPartial.Authority);
 
@@ -65,7 +66,7 @@ internal sealed class Kestrel : IAsyncDisposable
             if (key is "BASE_URL" or "GAMEPORTAL:DATADIRECTORY" or "GAMEPORTAL:BEHINDHTTPSPROXY" or "GAMEPORTAL:ENABLED"
                 or "MAHJONG:DATADIRECTORY" or "MAHJONG:BEHINDHTTPSPROXY" or "MAHJONG:PUBLICORIGIN"
                 or "MAHJONG:TRUSTEDPROXIES" or "FORWARDEDHEADERS_ENABLED" or "PORTAL:ENABLED" or "PORTAL:STOCKFISHPATH"
-                or "GAMEPORTAL:SMTP" or "PORTAL:SMTP")
+                or "GAMEPORTAL:SMTP" or "PORTAL:SMTP" or "GAMEPORTAL:ACCOUNTS" or "MAHJONG:ALLOWHTTPLOOPBACKORIGIN")
                 start.Environment.Remove(name);
         }
         start.Environment["Mahjong__DataDirectory"] = DataDirectory;
@@ -113,6 +114,7 @@ internal sealed class Kestrel : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await StopAsync();
+        if (AccountMail is not null) await AccountMail.DisposeAsync();
         if (Directory.Exists(DataDirectory)) Directory.Delete(DataDirectory, recursive: true);
     }
 }

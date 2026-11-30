@@ -14,9 +14,9 @@ namespace Mahjong.Server.Tests;
 
 public sealed class PortalSmtpTests
 {
-    private const string Sender = "sender@example.test";
+    internal const string Sender = "sender@example.test";
     private const string Recipient = "recipient@example.test";
-    private const string Token = "fixture-only $token";
+    internal const string Token = "fixture-only $token";
     private const string Prefix = "GamePortal__Smtp__";
     private const string LegacyPrefix = "Portal__Smtp__";
     private const string PortalMode = "GamePortal__Enabled";
@@ -185,24 +185,9 @@ public sealed class PortalSmtpTests
     {
         using var relay = Listen();
         await using var revocations = new LoopbackCrl();
-        using var caKey = ECDsa.Create();
-        var caRequest = new CertificateRequest("CN=Local SMTP test root", caKey, HashAlgorithmName.SHA256);
-        caRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
-        caRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
-        caRequest.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(caRequest.PublicKey, false));
-        var now = DateTimeOffset.UtcNow;
-        using var ca = caRequest.CreateSelfSigned(now.AddDays(-1), now.AddDays(1));
-        revocations.Serve(new CertificateRevocationListBuilder().Build(ca, 1, now.AddHours(1),
-            HashAlgorithmName.SHA256, thisUpdate: now.AddHours(-1)));
-        using var serverKey = ECDsa.Create();
-        var request = new CertificateRequest("CN=Local SMTP test relay", serverKey, HashAlgorithmName.SHA256);
-        var san = new SubjectAlternativeNameBuilder();
-        san.AddIpAddress(response == "wrong-host" ? IPAddress.IPv6Loopback : IPAddress.Loopback);
-        request.CertificateExtensions.Add(san.Build());
-        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, true));
-        request.CertificateExtensions.Add(CertificateRevocationListBuilder.BuildCrlDistributionPointExtension([revocations.Url]));
-        using var publicLeaf = request.Create(ca, now.AddHours(-1), now.AddHours(1), [1]);
-        using var leaf = publicLeaf.CopyWithPrivateKey(serverKey);
+        var (root, serverCertificate) = TestCertificates(revocations, response == "wrong-host");
+        using var ca = root;
+        using var leaf = serverCertificate;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
         var overrides = new Dictionary<string, string?> { [prefix + "Security"] = security };
@@ -346,16 +331,39 @@ public sealed class PortalSmtpTests
         Assert.Equal(SmtpSendResult.Cancelled, await send.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
-    private static TcpListener Listen()
+    internal static (X509Certificate2 Root, X509Certificate2 Leaf) TestCertificates(LoopbackCrl revocations,
+        bool wrongHost = false)
+    {
+        using var caKey = ECDsa.Create();
+        var caRequest = new CertificateRequest("CN=Local SMTP test root", caKey, HashAlgorithmName.SHA256);
+        caRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        caRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+        caRequest.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(caRequest.PublicKey, false));
+        var now = DateTimeOffset.UtcNow;
+        var ca = caRequest.CreateSelfSigned(now.AddDays(-1), now.AddDays(1));
+        revocations.Serve(new CertificateRevocationListBuilder().Build(ca, 1, now.AddHours(1),
+            HashAlgorithmName.SHA256, thisUpdate: now.AddHours(-1)));
+        using var serverKey = ECDsa.Create();
+        var request = new CertificateRequest("CN=Local SMTP test relay", serverKey, HashAlgorithmName.SHA256);
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddIpAddress(wrongHost ? IPAddress.IPv6Loopback : IPAddress.Loopback);
+        request.CertificateExtensions.Add(san.Build());
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, true));
+        request.CertificateExtensions.Add(CertificateRevocationListBuilder.BuildCrlDistributionPointExtension([revocations.Url]));
+        using var publicLeaf = request.Create(ca, now.AddHours(-1), now.AddHours(1), [1]);
+        return (ca, publicLeaf.CopyWithPrivateKey(serverKey));
+    }
+
+    internal static TcpListener Listen()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         return listener;
     }
 
-    private static int Port(TcpListener listener) => ((IPEndPoint)listener.LocalEndpoint).Port;
+    internal static int Port(TcpListener listener) => ((IPEndPoint)listener.LocalEndpoint).Port;
 
-    private static Dictionary<string, string> Settings(int port, string prefix = Prefix) => new()
+    internal static Dictionary<string, string> Settings(int port, string prefix = Prefix) => new()
     {
         [prefix + "Enabled"] = "true",
         [prefix + "Host"] = "127.0.0.1",
@@ -434,7 +442,7 @@ public sealed class PortalSmtpTests
         finally { sandbox.Delete(recursive: true); }
     }
 
-    private sealed class Peer(Stream stream, CancellationToken token) : IDisposable
+    internal sealed class Peer(Stream stream, CancellationToken token) : IDisposable
     {
         private readonly StreamReader _reader = new(stream, Encoding.ASCII, leaveOpen: true);
         private readonly StreamWriter _writer = new(stream, Encoding.ASCII, leaveOpen: true) { NewLine = "\r\n" };
@@ -462,7 +470,7 @@ public sealed class PortalSmtpTests
         }
     }
 
-    private sealed class LoopbackCrl : IAsyncDisposable
+    internal sealed class LoopbackCrl : IAsyncDisposable
     {
         private readonly TcpListener _listener = Listen();
         private readonly CancellationTokenSource _stop = new();
@@ -474,17 +482,20 @@ public sealed class PortalSmtpTests
 
         private async Task Respond(byte[] crl, CancellationToken token)
         {
-            using var socket = await _listener.AcceptTcpClientAsync(token);
-            using var stream = socket.GetStream();
-            using var peer = new Peer(stream, token);
-            Assert.StartsWith("GET /ca.crl ", await peer.Read());
-            while (await peer.Read() is { Length: > 0 }) { }
-            await peer.Reply("HTTP/1.1 200 OK");
-            await peer.Reply("Content-Type: application/pkix-crl");
-            await peer.Reply($"Content-Length: {crl.Length}");
-            await peer.Reply("Connection: close");
-            await peer.Reply("");
-            await stream.WriteAsync(crl, token);
+            while (!token.IsCancellationRequested)
+            {
+                using var socket = await _listener.AcceptTcpClientAsync(token);
+                using var stream = socket.GetStream();
+                using var peer = new Peer(stream, token);
+                Assert.StartsWith("GET /ca.crl ", await peer.Read());
+                while (await peer.Read() is { Length: > 0 }) { }
+                await peer.Reply("HTTP/1.1 200 OK");
+                await peer.Reply("Content-Type: application/pkix-crl");
+                await peer.Reply($"Content-Length: {crl.Length}");
+                await peer.Reply("Connection: close");
+                await peer.Reply("");
+                await stream.WriteAsync(crl, token);
+            }
         }
 
         public async ValueTask DisposeAsync()
