@@ -179,6 +179,7 @@ run_portal_browsers() {
   local spec group browser
   local board_titles='(the phone catalog opens each board setup|: real phone lattice|: places a real bot move|: follows a real chain)'
   local mahjong_titles='mounted Jade Court Mahjong'
+  local holdem_titles='Hold’em'
   local -a specs=("${portal_specs[@]}")
   if [[ ${mount%/} == /game-portal ]]; then
     specs=("$catalog_spec" "$daily_spec" "$nonograms_spec" "$minesweeper_spec" e2e/dice-games.spec.ts e2e/mahjong-audio.spec.ts e2e/lantern-run.spec.ts e2e/social.spec.ts)
@@ -195,6 +196,9 @@ run_portal_browsers() {
         run_portal_browser_group "$browser" "$spec" "$group-boards" --grep "$board_titles" --grep-invert "$mahjong_titles"
         run_portal_browser_group "$browser" "$spec" "$group-mahjong" --grep "$mahjong_titles"
         run_portal_browser_group "$browser" "$spec" "$group-lifecycle" --grep-invert "$board_titles|$mahjong_titles"
+      elif [[ $spec == e2e/expansion.spec.ts ]]; then
+        run_portal_browser_group "$browser" "$spec" "$group-holdem" --grep "$holdem_titles"
+        run_portal_browser_group "$browser" "$spec" "$group-remaining" --grep-invert "$holdem_titles"
       else
         run_portal_browser_group "$browser" "$spec" "$group"
       fi
