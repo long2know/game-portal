@@ -1703,11 +1703,13 @@ test.describe("mounted Jade Court expansion", () => {
         ...(position.legalActions!.raise ? [button(page, "Raise")] : [])];
       await targets(leave, ...actions);
       await fits(page);
-      if (players === 6) await roster.scrollIntoViewIfNeeded();
+      if (players === 6) {
+        await roster.evaluate(list => list.scrollIntoView({ block: "center", behavior: "instant" }));
+      }
       await expect(roster).toBeInViewport({ ratio: 1 });
       await page.screenshot({ path: info.outputPath(`holdem-${players}-seats-320.png`), fullPage: true });
       if (players === 6) {
-        await action.scrollIntoViewIfNeeded();
+        await action.evaluate(control => control.scrollIntoView({ block: "center", behavior: "instant" }));
         await expect(action).toBeInViewport({ ratio: 1 });
         await page.setViewportSize({ width: 740, height: 320 });
         await page.evaluate(() => scrollTo(0, 0));
