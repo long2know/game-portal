@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 using Mahjong.Server.Board;
 using Mahjong.Server.Seated;
 using Microsoft.EntityFrameworkCore;
@@ -6,7 +7,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Mahjong.Server.Social;
 
 internal sealed record SocialPlayer(string Id, string DisplayName);
-internal sealed record SocialInvite(string Id, string Game, string DisplayName, DateTimeOffset ExpiresAtUtc);
+internal sealed record SocialInvite(string Id, string Game, string DisplayName, DateTimeOffset ExpiresAtUtc,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Rated);
 internal sealed record SocialView(bool Available, SocialPlayer[] Players, SocialInvite[] Incoming, SocialInvite[] Outgoing);
 internal sealed record SocialJoined(string Game, string TableId);
 
@@ -43,14 +45,21 @@ internal sealed class SocialService(IDbContextFactory<MahjongDb> factory, Social
                     || (b.BlockerId == g.Id && b.BlockedId == guest)))
             .OrderBy(g => g.Id).Take(MaxRoster).Select(g => new { g.Id, g.DisplayName }).ToArrayAsync(stop);
 
-        var pending = await (from invite in SocialLedger.Pending(db, time.GetUtcNow().UtcTicks)
+        var now = time.GetUtcNow().UtcTicks;
+        var pending = await (from invite in SocialLedger.Pending(db, now)
             where invite.SenderId == guest || invite.RecipientId == guest
             join other in db.Guests on (invite.SenderId == guest ? invite.RecipientId : invite.SenderId) equals other.Id
             orderby invite.ExpiresAtTicks, invite.Id
-            select new { invite.Id, invite.Game, other.DisplayName, invite.ExpiresAtTicks, Incoming = invite.RecipientId == guest })
+            select new
+            {
+                invite.Id, invite.Game, other.DisplayName, invite.ExpiresAtTicks, Incoming = invite.RecipientId == guest,
+                Rated = invite.Game == "chess" && db.BoardTables.Any(t => t.Id == invite.TableId && t.Game == invite.Game
+                    && t.Rated && t.EndReason == null && t.Checkpoint == null && t.ExpiresAtTicks > now
+                    && t.Members.Any(m => m.GuestId == invite.SenderId))
+            })
             .ToArrayAsync(stop);
         var inbox = pending.ToLookup(i => i.Incoming, i => new SocialInvite(i.Id, i.Game,
-            i.DisplayName, new DateTimeOffset(i.ExpiresAtTicks, TimeSpan.Zero)));
+            i.DisplayName, new DateTimeOffset(i.ExpiresAtTicks, TimeSpan.Zero), i.Rated));
         return new(true, players.Select(g => new SocialPlayer(candidates[g.Id], g.DisplayName)).ToArray(),
             inbox[true].ToArray(), inbox[false].ToArray());
     }
@@ -118,7 +127,8 @@ internal sealed class SocialService(IDbContextFactory<MahjongDb> factory, Social
         return open ? 0L : null;
     }
 
-    public async Task<SocialJoined> AcceptAsync(GuestRow guest, string id, CancellationToken stop)
+    public async Task<SocialJoined> AcceptAsync(GuestRow guest, string id, bool acceptRated, bool hasVerifiedSession,
+        CancellationToken stop)
     {
         if (!PortalApi.IsKey(id)) throw SocialLedger.Missing();
         SocialInviteRow hint;
@@ -130,7 +140,7 @@ internal sealed class SocialService(IDbContextFactory<MahjongDb> factory, Social
         var admission = new SocialAcceptance(hint, presence, time);
         var target = admission.Target;
         if (target.Mahjong) await rooms.JoinSocialAsync(admission, stop);
-        else if (target.Board) await board.JoinSocialAsync(guest, admission, stop);
+        else if (target.Board) await board.JoinSocialAsync(guest, admission, acceptRated, hasVerifiedSession, stop);
         else if (target.Seated is { } rules) await seated.JoinSocialAsync(rules, guest, admission, stop);
         else throw SocialLedger.Missing();
         return new(target.Game, target.TableId);

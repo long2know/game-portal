@@ -10,6 +10,7 @@ internal sealed class BoardTableRow
     public string? InviteCode { get; init; }
     public int Players { get; init; }
     public bool Bots { get; init; }
+    public bool Rated { get; init; }
     public string? BotDifficulty { get; init; }
     public long Revision { get; init; }
     public long ExpiresAtTicks { get; init; }
@@ -41,6 +42,7 @@ internal static class BoardPersistence
         builder.Entity<BoardTableRow>(table =>
         {
             table.ToTable("BoardTables");
+            table.Property(t => t.Rated).HasDefaultValue(false);
             table.HasIndex(t => t.InviteCode).IsUnique();
             table.HasIndex(t => t.ExpiresAtTicks);
         });
@@ -51,6 +53,18 @@ internal static class BoardPersistence
             member.HasIndex(m => new { m.GuestId, m.TableId }).IsUnique();
             member.HasOne(m => m.Guest).WithMany().HasForeignKey(m => m.GuestId);
             member.HasOne(m => m.Table).WithMany(t => t.Members).HasForeignKey(m => m.TableId);
+        });
+        builder.Entity<ChessRatingRow>(rating =>
+        {
+            rating.ToTable("ChessRatings");
+            rating.HasKey(r => r.PlayerId);
+            rating.Property(r => r.PlayerId).ValueGeneratedNever();
+            rating.HasOne<GuestRow>().WithMany().HasForeignKey(r => r.PlayerId);
+        });
+        builder.Entity<ChessRatingResultRow>(result =>
+        {
+            result.ToTable("ChessRatingResults");
+            result.HasKey(r => r.TableId);
         });
     }
 }

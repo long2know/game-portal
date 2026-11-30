@@ -1,12 +1,14 @@
 using System.Text.Json;
 using JadeCourt.Chess;
+using Mahjong.Server.Accounts;
 using static Mahjong.Server.PortalApi;
 
 namespace Mahjong.Server.Board;
 
 internal static class BoardApi
 {
-    private sealed record StartRequest(string Game, string Variant, int Players, bool Bots, string? BotDifficulty);
+    private sealed record StartRequest(string Game, string Variant, int Players, bool Bots, string? BotDifficulty, bool Rated);
+    private sealed record JoinRequest(string Invite, bool AcceptRated);
     private sealed record MoveRequest(long Revision, string MoveId);
 
     public static void Map(WebApplication app)
@@ -25,11 +27,15 @@ internal static class BoardApi
             async (guest, stop) =>
                 await HttpApi.ReadJsonAsync(context, ReadStart) is { } request
                     ? Json(await tables.CreateAsync(guest, request.Game, request.Variant, request.Players, request.Bots,
-                        request.BotDifficulty, stop))
+                        request.BotDifficulty, request.Rated, request.Rated && AccountIdentity.HasVerifiedSession(context), stop))
                     : Invalid())).RequireRateLimiting(Write);
         routes.MapPost("/join", (HttpContext context, BoardTables tables) => ForGuestAsync(context, true,
-            async (guest, stop) => await HttpApi.ReadJsonAsync(context, ReadInvite) is { } invite
-                ? Json(await tables.JoinAsync(guest, invite, stop)) : Invalid())).RequireRateLimiting(Write);
+            async (guest, stop) => await HttpApi.ReadJsonAsync(context, ReadJoin) is { } request
+                ? Json(await tables.JoinAsync(guest, request.Invite, request.AcceptRated,
+                    AccountIdentity.HasVerifiedSession(context), stop)) : Invalid())).RequireRateLimiting(Write);
+        routes.MapGet("/chess/rating", (HttpContext context, BoardTables tables) => ForGuestAsync(context, false,
+            async (guest, stop) => Json(await tables.ChessRatingAsync(guest.Id, AccountIdentity.HasVerifiedSession(context), stop))))
+            .RequireRateLimiting(Read);
         routes.MapGet("/tables/{id}", (string id, HttpContext context, BoardTables tables) => ForGuestAsync(context, false,
             async (guest, stop) => IsKey(id) ? Json(await tables.GetAsync(guest.Id, id, stop)) : Missing()))
             .RequireRateLimiting(Read);
@@ -71,10 +77,21 @@ internal static class BoardApi
         var variant = body.Get("variant").AsString();
         var field = body.Get("botDifficulty");
         var difficulty = field.AsString();
-        return Wire.Fields(body, "game", "variant", "players", "bots", "botDifficulty") && Wire.IsLocator(game)
+        var ratedField = body.Get("rated");
+        return Wire.Fields(body, "game", "variant", "players", "bots", "botDifficulty", "rated") && Wire.IsLocator(game)
             && Wire.IsLocator(variant) && (field.ValueKind == JsonValueKind.Undefined || difficulty is not null)
             && body.Get("players").Int(out var players) && body.Get("bots").TryFlag(out var bots)
-            ? new(game!, variant!, players, bots, difficulty) : null;
+            && (ratedField.TryFlag(out var rated) || ratedField.ValueKind == JsonValueKind.Undefined)
+            ? new(game!, variant!, players, bots, difficulty, rated) : null;
+    }
+
+    private static JoinRequest? ReadJoin(JsonElement body)
+    {
+        var invite = body.Get("invite").AsString();
+        var acceptField = body.Get("acceptRated");
+        return Wire.Fields(body, "invite", "acceptRated") && invite is { Length: 32 } && invite.All(char.IsAsciiHexDigit)
+            && (acceptField.TryFlag(out var accepted) || acceptField.ValueKind == JsonValueKind.Undefined)
+            ? new(invite.ToLowerInvariant(), accepted) : null;
     }
 
     private static MoveRequest? ReadMove(JsonElement body)

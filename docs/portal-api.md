@@ -162,13 +162,14 @@ expired dates at UTC rollover; the next write leaves out dates past the
 These endpoints are portal-only. Paths are relative to `BASE_URL` (for example,
 `/portal/api/social/presence`). Each POST requires an existing protected guest cookie,
 the same-origin `Origin` header, and a JSON object of at most 4 KiB. Responses use
-camelCase and `Cache-Control: no-store`. Success is HTTP 200.
+camelCase and `Cache-Control: no-store`. Success is HTTP 200. An accept may also omit
+the body, which does not opt in to a rated game.
 
 | Method and path | Body → result |
 | --- | --- |
 | `POST /api/social/presence` | `{tabId, active, busy, available?}` → `{available, players, incoming, outgoing}` |
 | `POST /api/social/invites` | `{playerId, game, tableId}` → `{id}` |
-| `POST /api/social/invites/{id}/accept` | `{}` → `{game, tableId}` after a committed seat |
+| `POST /api/social/invites/{id}/accept` | `{acceptRated?}` → `{game, tableId}` after a committed seat |
 | `POST /api/social/invites/{id}/decline` | `{}` → `{ok:true}` (recipient only) |
 | `POST /api/social/invites/{id}/revoke` | `{}` → `{ok:true}` (sender only) |
 | `POST /api/social/invites/{id}/block` | `{}` → `{ok:true}` (recipient only) |
@@ -188,7 +189,9 @@ per guest, 512 leased guests per instance, and 32 players per response.
 A player disappearing or the service restarting invalidates its previous handle. `incoming`
 and `outgoing` entries are `{id, game, displayName, expiresAtUtc}`; the name is always the
 other guest's current profile name, and expiry is UTC ISO 8601. These responses never expose
-guest identities, current games, table IDs, or link credentials.
+guest or account identifiers, current games, table IDs, or link credentials. A pending
+invitation to the sender's open rated Chess table also includes `rated: true` for its
+sender and recipient only.
 
 `game` is one of `mahjong`, `chess`, `go`, `reversi`, `checkers`, `chinese-checkers`,
 `xiangqi`, `gomoku`, `holdem`, `word-tiles`, `farkle`, `backgammon`, `big-two`, `koi-koi`, or `jade-harbors`
@@ -205,21 +208,27 @@ a share link, another live Mahjong membership for a Mahjong invite, or a busy re
 returns `already_seated`.
 For 15 seconds after joining, accepting another otherwise valid pending invite returns
 `already_seated` so the recipient can navigate. This handoff window survives a restart.
+An authorized recipient of a rated Chess invitation must be signed in to a verified
+account and send `acceptRated: true` to take the seat. The exact table and both players'
+eligibility are checked when the seat is committed; accepting never falls back to casual play.
 The response identifies only the now-authorized table: use the existing exact member GET
 or authenticated Mahjong WebSocket `sync` to load it. A retry can replay the same result,
 including across restart, for five minutes while the same recipient is still seated at the
 same unexpired table and it has not closed. Later opt-outs or blocks do not invalidate a
-committed receipt, and replay does not add a seat or start a game again. The server prunes
-expired invites and receipts independently of client polling.
+committed receipt. Replay does not require another `acceptRated` and does not add a seat
+or start a game again. The server prunes expired invites and receipts independently of
+client polling.
 
 Opting out immediately cancels all of that guest's pending requests, across tabs.
 Blocking persists for the guests' lifetime, hides the pair in both directions, and
 cancels their pending requests. Neither action undoes a committed join.
 
 Errors are `{error:{code}}`: `invalid_request` (400, including unsupported slugs),
-`not_authenticated` (401), `forbidden` (403, origin), `invite_unavailable` (404, uniform
+`not_authenticated` (401), `forbidden` (403, origin), `account_required` (403, no verified
+session for a rated seat), `invite_unavailable` (404, uniform
 for wrong actors, blocked or opted-out guests, absent/expired tokens or handles, and
-ineligible or closed targets), `already_seated` (409, including busy), and `busy`
+ineligible or closed targets), `already_seated` (409, including busy),
+`rated_confirmation_required` (409, verified recipient has not opted in), and `busy`
 (429, limits or transient contention). No error returns a target or guest identifier.
 
 ## Shared boards
@@ -232,11 +241,12 @@ the same `Origin` accepted by the existing server policy.
 | Method and path | Body and result |
 | --- | --- |
 | `GET /api/board/games` | Public catalog `{games}`; entries include `id`, `name`, `description`, `playerCounts`, and `variants` (`id` and `label`). Chess setup adds `?game=chess` to the same request for `chessBotLevels`. |
-| `POST /api/board/tables` | `{game, variant, players, bots, botDifficulty?}` → a new table with the creator in seat 0. `bots: true` fills every other seat and starts immediately. |
-| `POST /api/board/join` | `{invite}` → take the lowest open seat. The final human to join starts the game. Valid member rejoin is idempotent. |
+| `POST /api/board/tables` | `{game, variant, players, bots, botDifficulty?, rated?}` → a new table with the creator in seat 0. `bots: true` fills every other seat and starts immediately. |
+| `POST /api/board/join` | `{invite, acceptRated?}` → take the lowest open seat. The final human to join starts the game. Valid member rejoin is idempotent. |
 | `GET /api/board/tables/{id}` | Current committed table, only for a seated guest. |
+| `GET /api/board/chess/rating` | `{elo, ratedGames}` for the caller's verified account. No result or rating lookup by player ID. |
 | `POST /api/board/tables/{id}/moves` | `{revision, moveId}` → the committed table, after any bot replies. `moveId` is an opaque ID from `position.moves`. |
-| `POST /api/board/tables/{id}/exit` | `{revision}` → `{revision}` only. The caller leaves a waiting or live table without forfeiting. |
+| `POST /api/board/tables/{id}/exit` | `{revision}` → `{revision}` only. The caller leaves a waiting table or a live casual table without forfeiting. |
 | `POST /api/board/tables/{id}/leave` | Legacy: `{revision}` → closes a waiting table or a live non-Chess table and returns the terminal table. |
 | `POST /api/board/tables/{id}/resign` | `{revision}` → a seated guest forfeits live Chess regardless of turn. |
 | `GET /api/board/resume?game={gameId}` | `{tableId}`: the guest's most recently created or joined unexpired table for the game, skipping closed or resigned tables, or `null`. |
@@ -263,19 +273,42 @@ without showing numbers when the field or a level is absent. The bounds describe
 [Stockfish target bands](portal-engines.md#stockfish-as-an-optional-process), not measured
 strength or player ratings. Bot matches and the managed fallback are unrated.
 
+Chess is casual by default. To create a rated table, sign in with a verified account and
+send `rated: true` with `game: "chess"`, `variant: "standard"`, `players: 2`,
+and `bots: false`, without `botDifficulty`. The choice is fixed for the table; only
+rated table projections include `rated: true`. Taking a new rated seat through an
+authorized share link requires a verified session and `acceptRated: true`, just like
+private invitation acceptance. Two distinct verified players are required to start.
+Already committed members do not need to opt in again to rejoin or resume.
+
+Each account starts at 1,200 Elo and zero rated games. Only a checkmate, engine draw,
+or explicit resignation at a rated table changes this rating and increments the game
+count. With scores of 1, 0, and 0.5 for a win, loss, and draw respectively, the server
+uses the 400-point Elo expectation and K=32, rounding White's delta to the nearest
+integer (ties away from zero). Black receives the negative of that delta. A committed
+rated outcome and later member GET of that table include
+`ratingResult: {cause, winnerSeat, changes: [{seat, before, after, delta}]}`.
+`cause` is `checkmate`, `draw`, or `resignation`, and `winnerSeat` is `null` for draws.
+The ordered changes are White (seat 0) and Black (seat 1); neither includes an account
+or guest identifier. The terminal board, both ratings, and the durable result commit
+together once per table. Ratings survive table expiry and restart. There is no leaderboard.
+
 `/exit` removes the caller's saved membership only on that table. With humans remaining,
-a waiting seat opens without changing the invite; a live seat becomes a bot on the same
-board. If it is a bot's turn, legal bot replies are settled before the revision is committed.
+a waiting seat opens without changing the invite; a live casual seat becomes a bot on
+the same board. If it is a bot's turn, legal bot replies are settled before the revision
+is committed.
 The last human out closes the table and revokes its invite without awarding a win. No
 post-exit table or invite is returned, and a departed guest cannot read the table unless
 they join again through an open waiting-table invite.
 
 Legacy `/leave` records `endReason: "left"` and `endedBySeat` and does not remove any
-memberships. Live Chess rejects legacy `/leave` with `resign_required`. Chess `/resign`
+memberships. Live Chess rejects legacy `/leave` with `resign_required`; live rated Chess
+also rejects `/exit` with the same error rather than substituting a bot. Chess `/resign`
 records `status: "finished"` and `result: {cause: "resignation", loserSeat, winnerSeat}`.
 Both operations revoke the invite, preserve the last public board (if started) without
 legal actions, and leave the terminal table readable by members. Naturally finished games
-cannot be closed, exited, or resigned. Navigating away does not end a table or vacate a seat.
+cannot be closed, exited, or resigned. Navigating away or signing out does not end a
+table or vacate a seat. Waiting cancellation and unfinished expiry never affect ratings.
 
 Revision starts at 0 and advances once per new seat, accepted human move, or ending action.
 A move or exit and its bot replies are committed as one revision; reload using `GET` on any
@@ -294,8 +327,10 @@ read, resume, exit and error responses omit `turnMotion`; it is not saved or rep
 
 Errors use `{error:{code}}`: `invalid_request`, `illegal_move`, `not_your_turn`,
 `room_not_started`, `room_closed`, `resign_required`, and `game_finished` (400); `not_authenticated` (401); `forbidden`
-(403); `room_not_found` (404, also for nonmembers or a full/unknown invite); `stale_room`
-(409); `busy` or `table_limit` (429); and `engine_unavailable` (500). Board requests cap
+(403); `account_required` (403, no verified account session for rated creation, new
+membership, or individual rating); `room_not_found` (404, also for nonmembers or a
+full/unknown invite); `stale_room` and `rated_confirmation_required` (409); `busy` or
+`table_limit` (429); and `engine_unavailable` (500). Board requests cap
 mutation JSON at 4 KiB. Authenticated reads have a separate per-guest quota for polling
 every 2–3 seconds through shared proxies; Mahjong quotas are unchanged.
 

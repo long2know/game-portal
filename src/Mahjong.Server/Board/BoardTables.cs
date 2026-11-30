@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json.Serialization;
 using JadeCourt.Chess;
 using JadeCourt.Games;
+using Mahjong.Server.Accounts;
 using Mahjong.Server.Social;
 using Microsoft.EntityFrameworkCore;
 
@@ -17,7 +18,9 @@ internal sealed record BoardTable(string Id, string Game, string Variant, long R
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? BotDifficulty,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EndReason,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? EndedBySeat,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BoardResult? Result);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BoardResult? Result,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Rated,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ChessRatingResult? RatingResult);
 
 internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardRegistry registry,
     TimeProvider time, ILogger<BoardTables> log)
@@ -32,11 +35,12 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
     private readonly SemaphoreSlim _botWorkers = new(4);
 
     public async Task<BoardTable> CreateAsync(GuestRow guest, string gameId, string variant, int players, bool bots,
-        string? botDifficulty, CancellationToken stop)
+        string? botDifficulty, bool rated, bool hasVerifiedSession, CancellationToken stop)
     {
         var game = FindGame(gameId);
         if (players is < 2 or > MaxPlayers || !game.Definition.PlayerCounts.Contains(players)
             || !game.Definition.Variants.Any(v => v.Id == variant)
+            || (rated && (gameId != "chess" || variant != "standard" || players != 2 || bots || botDifficulty is not null))
             || (botDifficulty is not null && (gameId != "chess" || !bots || ChessBotPreset.Find(botDifficulty) is null)))
             throw new PortalFault(400, "invalid_request");
         var difficulty = Difficulty(gameId, bots, botDifficulty);
@@ -49,6 +53,7 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
 
         await using var db = await factory.CreateDbContextAsync(stop);
         await using var transaction = await db.Database.BeginTransactionAsync(stop);
+        if (rated) await RequireVerifiedPlayerAsync(db, guest.Id, hasVerifiedSession, stop);
         var utc = time.GetUtcNow();
         if (await db.BoardTables.CountAsync(t => t.EndReason == null && t.ExpiresAtTicks > utc.UtcTicks, stop) >= MaxTables
             || await db.BoardMemberships.CountAsync(m => m.GuestId == guest.Id
@@ -59,7 +64,8 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
 
         var table = new BoardTableRow
         {
-            Id = Guid.NewGuid().ToString("N"), Game = gameId, Variant = variant, Players = players, Bots = bots, BotDifficulty = difficulty,
+            Id = Guid.NewGuid().ToString("N"), Game = gameId, Variant = variant, Players = players, Bots = bots,
+            BotDifficulty = difficulty, Rated = rated,
             InviteCode = bots ? null : Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)),
             Checkpoint = initial?.Checkpoint,
             ExpiresAtTicks = ExpiresAt(utc, bots)
@@ -73,13 +79,14 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
         return Project(table, 0, initial?.Position, table.Revision);
     }
 
-    public async Task<BoardTable> JoinAsync(GuestRow guest, string invite, CancellationToken stop) =>
-        (await JoinCoreAsync(guest, invite, null, stop))!;
+    public async Task<BoardTable> JoinAsync(GuestRow guest, string invite, bool acceptRated, bool hasVerifiedSession,
+        CancellationToken stop) => (await JoinCoreAsync(guest, invite, null, acceptRated, hasVerifiedSession, stop))!;
 
-    public async Task JoinSocialAsync(GuestRow guest, SocialAcceptance admission, CancellationToken stop) =>
-        await JoinCoreAsync(guest, null, admission, stop);
+    public async Task JoinSocialAsync(GuestRow guest, SocialAcceptance admission, bool acceptRated, bool hasVerifiedSession,
+        CancellationToken stop) => await JoinCoreAsync(guest, null, admission, acceptRated, hasVerifiedSession, stop);
 
-    private async Task<BoardTable?> JoinCoreAsync(GuestRow guest, string? invite, SocialAcceptance? admission, CancellationToken stop)
+    private async Task<BoardTable?> JoinCoreAsync(GuestRow guest, string? invite, SocialAcceptance? admission,
+        bool acceptRated, bool hasVerifiedSession, CancellationToken stop)
     {
         // Re-evaluate the exact roster after a concurrent join or exit, with a bounded retry count.
         for (var attempt = 0; attempt < MaxPlayers; attempt++)
@@ -94,7 +101,7 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
                 : CanInvite(table, admission.SenderId);
             if (admission is null)
             {
-                if (existing is not null) return Read(table, existing.Seat);
+                if (existing is not null) return await ReadAsync(db, table, existing.Seat, stop);
                 if (!open) throw Missing();
             }
 
@@ -125,6 +132,18 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
                 if (entitled) throw SocialLedger.AlreadySeated();
                 if (!open) throw SocialLedger.Missing();
             }
+            else if (table.Rated && !await AtRevision(db, table, utc)
+                .AnyAsync(t => t.InviteCode == invite && t.Checkpoint == null, stop)) continue;
+
+            if (table.Rated)
+            {
+                await RequireVerifiedPlayerAsync(db, guest.Id, hasVerifiedSession, stop);
+                if (!acceptRated) throw new PortalFault(409, "rated_confirmation_required");
+                if (table.Members.Count != 1 || table.Members[0].GuestId == guest.Id
+                    || !await AccountPersistence.IsVerifiedPlayerAsync(db, table.Members[0].GuestId, stop))
+                    throw (admission is null ? Missing() : SocialLedger.Missing());
+            }
+
             var seat = Enumerable.Range(0, table.Players).First(index => table.Members.All(m => m.Seat != index));
             if (!await CommitAsync(db, table, checkpoint, utc, stop)) continue;
             using var handoff = receipt is null ? null : await admission!.StageAsync(db, receipt, stop);
@@ -158,7 +177,14 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
     {
         await using var db = await factory.CreateDbContextAsync(stop);
         var table = await ForMemberAsync(db, guest, id, stop);
-        return Read(table, table.Members.Single(m => m.GuestId == guest).Seat);
+        return await ReadAsync(db, table, table.Members.Single(m => m.GuestId == guest).Seat, stop);
+    }
+
+    public async Task<ChessRating> ChessRatingAsync(Guid playerId, bool hasVerifiedSession, CancellationToken stop)
+    {
+        await using var db = await factory.CreateDbContextAsync(stop);
+        await RequireVerifiedPlayerAsync(db, playerId, hasVerifiedSession, stop);
+        return await ChessRatings.ForPlayerAsync(db, playerId, stop);
     }
 
     public async Task<string?> ResumeAsync(Guid guest, string game, CancellationToken stop)
@@ -189,8 +215,15 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
         var after = View(game, checkpoint, table.Players);
         var steps = new List<BoardMotionStep> { MotionStep(move, position, after) };
         var next = FinishTurn(game, checkpoint, after, table.Players, HumanSeats(table), table.BotDifficulty, steps, stop);
-        if (!await CommitAsync(db, table, next.Checkpoint, time.GetUtcNow(), stop)) throw Stale();
-        return Project(table, seat, next.Position, table.Revision + 1, new(table.Revision, [.. steps]));
+        var outcome = table.Rated && next.Position.Status == "finished" ? next.Position.Winners switch
+        {
+            [] => new RatedOutcome("draw", null),
+            [0] => new RatedOutcome("checkmate", 0),
+            [1] => new RatedOutcome("checkmate", 1),
+            _ => throw EngineFault(game, "invalid rated Chess result")
+        } : null;
+        var rating = await CommitChangeAsync(db, table, utc => CommitAsync(db, table, next.Checkpoint, utc, stop), outcome, stop);
+        return Project(table, seat, next.Position, table.Revision + 1, new(table.Revision, [.. steps]), rating);
     }
 
     public async Task<long> ExitAsync(Guid guest, string id, long revision, CancellationToken stop)
@@ -209,6 +242,7 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
             var game = FindGame(table.Game);
             var position = View(game, checkpoint, table.Players);
             if (position.Status == "finished") throw new PortalFault(400, "game_finished");
+            if (table.Rated) throw new PortalFault(400, "resign_required");
             if (humans.Count > 0)
                 checkpoint = FinishTurn(game, checkpoint, position, table.Players, humans, table.BotDifficulty, null, stop).Checkpoint;
         }
@@ -243,11 +277,36 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
 
         var reason = resign ? "resignation" : "left";
         var seat = table.Members.Single(m => m.GuestId == guest).Seat;
-        if (!await CommitEndAsync(db, table, reason, seat, time.GetUtcNow(), stop))
-            throw Stale();
+        var outcome = resign && table.Rated ? new RatedOutcome("resignation", 1 - seat) : null;
+        var rating = await CommitChangeAsync(db, table, utc => CommitEndAsync(db, table, reason, seat, utc, stop), outcome, stop);
         table.EndReason = reason;
         table.EndedBySeat = seat;
-        return Project(table, seat, position, table.Revision + 1);
+        return Project(table, seat, position, table.Revision + 1, rating: rating);
+    }
+
+    private sealed record RatedOutcome(string Cause, int? WinnerSeat);
+
+    private async Task<ChessRatingResult?> CommitChangeAsync(MahjongDb db, BoardTableRow table,
+        Func<DateTimeOffset, Task<bool>> commit, RatedOutcome? outcome, CancellationToken stop)
+    {
+        if (outcome is null)
+        {
+            if (!await commit(time.GetUtcNow())) throw Stale();
+            return null;
+        }
+
+        await using var transaction = await db.Database.BeginTransactionAsync(stop);
+        if (!await commit(time.GetUtcNow())) throw Stale();
+        var rating = await ChessRatings.RecordAsync(db, table, outcome.Cause, outcome.WinnerSeat, stop);
+        await transaction.CommitAsync(stop);
+        return rating;
+    }
+
+    private static async Task RequireVerifiedPlayerAsync(MahjongDb db, Guid playerId, bool hasVerifiedSession,
+        CancellationToken stop)
+    {
+        if (!hasVerifiedSession || !await AccountPersistence.IsVerifiedPlayerAsync(db, playerId, stop))
+            throw new PortalFault(403, "account_required");
     }
 
     private static void RequireOpen(BoardTableRow table)
@@ -310,11 +369,16 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
             .SetProperty(t => t.ExpiresAtTicks, expires), stop) == 1;
     }
 
-    private BoardTable Read(BoardTableRow table, int seat) => Project(table, seat,
-        table.Checkpoint is { } checkpoint ? View(FindGame(table.Game), checkpoint, table.Players) : null, table.Revision);
+    private async Task<BoardTable> ReadAsync(MahjongDb db, BoardTableRow table, int seat, CancellationToken stop)
+    {
+        var position = table.Checkpoint is { } checkpoint ? View(FindGame(table.Game), checkpoint, table.Players) : null;
+        var rating = table.Rated && (position?.Status == "finished" || table.EndReason == "resignation")
+            ? await ChessRatings.ForTableAsync(db, table.Id, stop) : null;
+        return Project(table, seat, position, table.Revision, rating: rating);
+    }
 
     private static BoardTable Project(BoardTableRow table, int seat, GamePosition? position, long revision,
-        BoardTurnMotion? motion = null)
+        BoardTurnMotion? motion = null, ChessRatingResult? rating = null)
     {
         var host = table.Members.MinBy(m => (m.JoinedAtTicks, m.Seat))!.Seat;
         var seats = new BoardSeat[table.Players];
@@ -338,7 +402,7 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
         return new(table.Id, table.Game, table.Variant, revision, closed ? "closed" : position?.Status ?? "waiting", seat, host,
             position is null && !closed ? table.InviteCode : null, seats, position, motion,
             Difficulty(table.Game, seats.Any(item => item.Bot), table.BotDifficulty), closed ? table.EndReason : null,
-            closed ? table.EndedBySeat : null, result);
+            closed ? table.EndedBySeat : null, result, table.Rated, rating);
     }
 
     public static string? Difficulty(string game, bool bots, string? configured) =>

@@ -56,7 +56,7 @@ internal sealed class BoardTables : Migration
 [DbContext(typeof(MahjongDb))]
 internal sealed class MahjongDbModelSnapshot : ModelSnapshot
 {
-    protected override void BuildModel(ModelBuilder modelBuilder) => AccountSchema.Build(modelBuilder);
+    protected override void BuildModel(ModelBuilder modelBuilder) => RatedChessSchema.Build(modelBuilder);
 }
 
 internal static class BoardSchema

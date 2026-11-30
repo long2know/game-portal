@@ -1,5 +1,7 @@
 using System.Text.Json;
+using Mahjong.Server.Accounts;
 using Mahjong.Server.Seated;
+using Microsoft.AspNetCore.Http.Features;
 using static Mahjong.Server.PortalApi;
 
 namespace Mahjong.Server.Social;
@@ -27,6 +29,7 @@ internal static class SocialApi
 {
     public const string Rate = "social-write";
     private sealed record Offer(string PlayerId, SocialTarget Target);
+    private sealed record Acceptance(bool AcceptRated);
 
     public static void Map(WebApplication app)
     {
@@ -38,8 +41,9 @@ internal static class SocialApi
             async (guest, stop) => await HttpApi.ReadJsonAsync(context, ReadOffer) is { } offer
                 ? Json(new { id = await social.SendAsync(guest.Id, offer.PlayerId, offer.Target, stop) }) : Invalid()));
         routes.MapPost("/invites/{id}/accept", (string id, HttpContext context, SocialService social) =>
-            ForGuestAsync(context, true, async (guest, stop) => await EmptyAsync(context)
-                ? Json(await social.AcceptAsync(guest, id, stop)) : Invalid()));
+            ForGuestAsync(context, true, async (guest, stop) => await ReadAcceptanceAsync(context) is { } request
+                ? Json(await social.AcceptAsync(guest, id, request.AcceptRated, AccountIdentity.HasVerifiedSession(context), stop))
+                : Invalid()));
         foreach (var action in new[] { "decline", "revoke", "block" })
             routes.MapPost("/invites/{id}/" + action, (string id, HttpContext context, SocialService social) =>
                 ForGuestAsync(context, true, async (guest, stop) =>
@@ -71,6 +75,18 @@ internal static class SocialApi
             return null;
         var target = new SocialTarget(game, tableId);
         return target.Supported ? new(playerId, target) : null;
+    }
+
+    private static Task<Acceptance?> ReadAcceptanceAsync(HttpContext context) =>
+        context.Features.Get<IHttpRequestBodyDetectionFeature>() is { CanHaveBody: false }
+            ? Task.FromResult<Acceptance?>(new(false))
+            : HttpApi.ReadJsonAsync(context, ReadAcceptance);
+
+    private static Acceptance? ReadAcceptance(JsonElement body)
+    {
+        var field = body.Get("acceptRated");
+        return Wire.Fields(body, "acceptRated") && (field.TryFlag(out var accepted) || field.ValueKind == JsonValueKind.Undefined)
+            ? new(accepted) : null;
     }
 
     private static async Task<bool> EmptyAsync(HttpContext context) =>
