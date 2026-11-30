@@ -246,13 +246,14 @@ test.describe("mounted Jade Court portal", () => {
       const created = receive(page, url("api/board/tables"), "POST");
       await tap(page, "Play a bot");
       const initial = await projected(await created);
-      expect(initial).toMatchObject({ game, seat: 0, status: "playing", position: { turn: 0 } });
+      expect(initial).toMatchObject({ game, seat: 0, hostSeat: 0, status: "playing", position: { turn: 0 } });
       const board = boardOn(page, name);
       const position = initial.position!;
       const xiangqi = game === "xiangqi";
       await checkLattice(board, game);
       await fitsPhone(page);
-      await expect(page.locator(".seat-label small")).toHaveText(xiangqi ? ["You · red", "Bot · black"] : ["You · black", "Bot · white"]);
+      await expect(page.locator(".seat-label small")).toHaveText(xiangqi
+        ? ["You · Host · red", "Bot · black"] : ["You · Host · black", "Bot · white"]);
       if (xiangqi) {
         await expect(cellById(board, "a10")).toHaveAccessibleName("a10, black chariot");
         await expect(cellById(board, "a1")).toHaveAccessibleName("a1, red chariot");
