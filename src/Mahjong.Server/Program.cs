@@ -113,7 +113,7 @@ builder.Services.AddRateLimiter(rate =>
 
 await using var app = builder.Build();
 var version = VersionInfo();
-var shells = new ClientShells(options.BaseHref, portalEnabled, version);
+var shells = new ClientShells(options, version);
 await app.Services.GetRequiredService<Rooms>().InitializeAsync(app.Lifetime.ApplicationStopping);
 
 AppMount.Use(app, options);

@@ -1,16 +1,18 @@
 using System.Text.Encodings.Web;
+using Microsoft.AspNetCore.Http.Extensions;
 
 namespace Mahjong.Server;
 
-internal sealed class ClientShells(string baseHref, bool portalEnabled, BuildIdentity build)
+internal sealed class ClientShells(ServerOptions options, BuildIdentity build)
 {
+    private const string ShareImageMarker = "__JADE_COURT_SHARE_IMAGE_URL__";
     private static readonly string[] ShellMethods = [HttpMethods.Get, HttpMethods.Head];
-    private readonly string? _mahjong = Read("index.html", baseHref, portalEnabled);
-    private readonly string? _portal = portalEnabled ? Read("portal.html", baseHref, build: build) : null;
+    private readonly string? _mahjong = Read("index.html", options.BaseHref, options.PortalEnabled);
+    private readonly string? _portal = options.PortalEnabled ? Read("portal.html", options.BaseHref, build: build) : null;
 
     public void Map(WebApplication app)
     {
-        if (portalEnabled)
+        if (options.PortalEnabled)
         {
             app.MapFallback(PortalRoute).WithMetadata(new HttpMethodMetadata(ShellMethods));
             return;
@@ -31,17 +33,30 @@ internal sealed class ClientShells(string baseHref, bool portalEnabled, BuildIde
                 or "/holdem/" or "/solitaire/" or "/sudoku/" or "/word-tiles/" or "/farkle/" or "/backgammon/" or "/lantern-run/"
                 or "/xiangqi/" or "/gomoku/" or "/mahjong-solitaire/" or "/big-two/" or "/daily-court/"
                 or "/koi-koi/" or "/nonograms/" or "/jade-harbors/" or "/minesweeper/" =>
-                Send(context, _portal),
+                PortalShell(context),
             "/mahjong" or "/chess" or "/go" or "/reversi" or "/checkers" or "/chinese-checkers"
                 or "/holdem" or "/solitaire" or "/sudoku" or "/word-tiles" or "/farkle" or "/backgammon" or "/lantern-run"
                 or "/xiangqi" or "/gomoku" or "/mahjong-solitaire" or "/big-two" or "/daily-court"
                 or "/koi-koi" or "/nonograms" or "/jade-harbors" or "/minesweeper" =>
                 // A Location with no fragment lets the browser retain the current fragment.
-                Results.Redirect(baseHref + path[1..] + "/" + context.Request.QueryString.ToUriComponent(),
+                Results.Redirect(options.BaseHref + path[1..] + "/" + context.Request.QueryString.ToUriComponent(),
                     permanent: true, preserveMethod: true),
             _ when path.StartsWith("/mahjong/", StringComparison.Ordinal) => ClientShell(context),
             _ => Results.NotFound()
         };
+    }
+
+    private IResult PortalShell(HttpContext context)
+    {
+        if (_portal is null) return Results.NotFound();
+        var request = context.Request;
+        var scheme = options.BehindHttpsProxy ? "https" : request.Scheme;
+        var origin = options.PublicOrigin;
+        if (origin is null && !ServerOptions.TryOrigin(UriHelper.BuildAbsolute(scheme, request.Host), out origin))
+            return HttpApi.Error(400, "invalid_request");
+
+        var imageUrl = origin.GetLeftPart(UriPartial.Authority) + options.BaseHref + "assets/share-card.png";
+        return Send(context, _portal.Replace(ShareImageMarker, HtmlEncoder.Default.Encode(imageUrl), StringComparison.Ordinal));
     }
 
     private static IResult Send(HttpContext context, string? shell)
@@ -62,8 +77,12 @@ internal sealed class ClientShells(string baseHref, bool portalEnabled, BuildIde
         // Vite's entry URLs must resolve from the mount even on a nested SPA URL.
         var mount = $"data-base=\"{baseHref}\"" + (portalMahjong ? " data-portal-mahjong" : "");
         if (build is not null)
+        {
+            if (!html.Contains(ShareImageMarker, StringComparison.Ordinal))
+                throw new InvalidOperationException($"The built client {fileName} is missing its og:image URL marker.");
             mount += $" data-version=\"{HtmlEncoder.Default.Encode(build.AppVersion)}\""
                 + $" data-revision=\"{HtmlEncoder.Default.Encode(build.CommitSha)}\"";
+        }
         return html.Replace("\"./assets/", $"\"{baseHref}assets/", StringComparison.Ordinal)
             .Replace(marker, mount, StringComparison.Ordinal);
     }

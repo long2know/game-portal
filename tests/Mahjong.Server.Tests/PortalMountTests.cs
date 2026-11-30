@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.WebSockets;
@@ -23,8 +24,16 @@ public sealed class PortalMountTests
         using var http = Http(server);
         var portal = await ReadShell(mount + "/");
         var mahjong = await ReadShell(mount + "/mahjong/");
+        Assert.Contains("<title>Jade Court · Board Games</title>", portal);
+        Assert.Matches(
+            $"""<link rel="icon" type="image/svg\+xml" href="{Regex.Escape(mount)}/assets/jade-court-[\w-]+\.svg">""", portal);
+        var imageUrl = ReadShareImageUrl(portal);
+        Assert.Equal(server.Origin + mount + "/assets/share-card.png", imageUrl.OriginalString);
+        using var image = await http.GetAsync(imageUrl);
+        await AssertShareImage(image);
         Assert.NotEqual(portal, mahjong);
         Assert.Contains("Changsha Mahjong</title>", mahjong);
+        Assert.DoesNotContain("og:image", mahjong);
         Assert.Equal(mahjong, await ReadShell(mount + "/mahjong/play/reconnect"));
         foreach (var game in new[] { "", "mahjong", "chess", "go", "reversi", "checkers", "chinese-checkers",
             "holdem", "solitaire", "sudoku", "word-tiles", "farkle", "backgammon", "lantern-run", "xiangqi", "gomoku",
@@ -35,7 +44,7 @@ public sealed class PortalMountTests
             using var redirect = await http.GetAsync(bare + query + "#invite");
             Assert.Equal(HttpStatusCode.PermanentRedirect, redirect.StatusCode);
             Assert.Equal(bare + "/" + query, redirect.Headers.Location?.OriginalString);
-            Assert.Equal(game == "mahjong" ? mahjong : portal, await ReadShell(bare + "/"));
+            Assert.Equal(game == "mahjong" ? mahjong : portal, await ReadShell(bare + "/" + query));
         }
         foreach (var html in new[] { portal, mahjong })
         {
@@ -58,7 +67,8 @@ public sealed class PortalMountTests
             Assert.Empty(await head.Content.ReadAsByteArrayAsync());
         }
 
-        foreach (var path in new[] { "/", "/mahjong/", mount + "-extra/chess/", mount + "/portal.html", mount + "/index.html",
+        foreach (var path in new[] { "/", "/mahjong/", "/assets/share-card.png",
+            mount + "-extra/chess/", mount + "/portal.html", mount + "/index.html",
             mount + "/Chess/", mount + "/chess/unknown", mount + "/chess-extra/", mount + "/unknown", mount + "/mahjong-extra/",
             mount + "/big-two/unknown", mount + "/big-two-extra/", mount + "/daily-court/unknown", mount + "/api/daily-court",
             mount + "/koi-koi/unknown", mount + "/nonograms/unknown", mount + "/api/nonograms", mount + "/jade-harbors/unknown",
@@ -88,6 +98,41 @@ public sealed class PortalMountTests
         }
     }
 
+    [Theory]
+    [InlineData("127.0.0.1", null, "https://forwarded.example.test:9443")]
+    [InlineData("198.51.100.1", null, "http://" + Authority)]
+    [InlineData(null, null, Edge)]
+    [InlineData(null, "https://public.example.test:9443/", "https://public.example.test:9443")]
+    public async Task SharePreviewUsesTheConfiguredOrEffectivePublicOrigin(
+        string? trustedProxy, string? publicOrigin, string expectedOrigin)
+    {
+        const string mount = "/game-portal";
+        await using var server = new Kestrel().InProduction()
+            .WithSetting("BASE_URL", mount).WithSetting("GamePortal__Enabled", "true");
+        server.WithSetting("GamePortal__DataDirectory", Path.Combine(server.DataDirectory, "portal"));
+        if (trustedProxy is null)
+            server.WithSetting("GamePortal__BehindHttpsProxy", "true");
+        else
+            server.WithSetting("Mahjong__TrustedProxies__0", trustedProxy);
+        if (publicOrigin is not null)
+            server.WithSetting("Mahjong__PublicOrigin", publicOrigin);
+        await server.StartAsync();
+        using var http = Http(server);
+        http.DefaultRequestHeaders.Host = Authority;
+        http.DefaultRequestHeaders.Add("X-Forwarded-Host", "forwarded.example.test:9443");
+        http.DefaultRequestHeaders.Add("X-Forwarded-Proto", trustedProxy is null ? "http" : "https");
+
+        var portal = await http.GetStringAsync(mount + "/");
+        var imageUrl = ReadShareImageUrl(portal);
+        Assert.Equal(expectedOrigin + mount + "/assets/share-card.png", imageUrl.OriginalString);
+        Assert.Equal(portal, await http.GetStringAsync(mount + "/chess/?invite=fixture"));
+        // The proxy forwards the public URL's path to this HTTP loopback server.
+        using var request = new HttpRequestMessage(HttpMethod.Get, imageUrl.PathAndQuery);
+        request.Headers.Host = imageUrl.Authority;
+        using var image = await http.SendAsync(request);
+        await AssertShareImage(image);
+    }
+
     [Fact]
     public async Task CanonicalFalseOverridesLegacyTrueAndServesOnlyStandaloneMahjong()
     {
@@ -97,6 +142,7 @@ public sealed class PortalMountTests
         using var http = Http(server);
         var standalone = await http.GetStringAsync("/mahjong/");
         Assert.Contains("Changsha Mahjong</title>", standalone);
+        Assert.DoesNotContain("og:image", standalone);
         Assert.Equal(standalone, await http.GetStringAsync("/mahjong/jade-harbors/"));
         await BoardTableTests.Error(await http.GetAsync("/mahjong/api/jade-harbors/resume"),
             HttpStatusCode.NotFound, "invalid_request");
@@ -183,6 +229,30 @@ public sealed class PortalMountTests
             request.Headers.Add("X-Forwarded-Prefix", Mount);
             return await http.SendAsync(request);
         }
+    }
+
+    private static Uri ReadShareImageUrl(string html)
+    {
+        var tag = Assert.Single(Regex.Matches(html, """<meta\b[^>]* property="og:image"[^>]*>"""));
+        var content = Assert.Single(Regex.Matches(tag.Value, """ content="([^"]+)"(?=[\s>])""")).Groups[1].Value;
+        Assert.Contains("""<meta property="og:image:type" content="image/png">""", html);
+        Assert.Contains("""<meta property="og:image:width" content="1200">""", html);
+        Assert.Contains("""<meta property="og:image:height" content="630">""", html);
+        Assert.Contains("""<meta property="og:image:alt" content="The Jade Court emblem, an ivory tile with a jade medallion.">""", html);
+        return new Uri(WebUtility.HtmlDecode(content), UriKind.Absolute);
+    }
+
+    private static async Task AssertShareImage(HttpResponseMessage image)
+    {
+        Assert.Equal(HttpStatusCode.OK, image.StatusCode);
+        Assert.Equal("image/png", image.Content.Headers.ContentType?.MediaType);
+        Assert.True(image.Headers.CacheControl?.NoCache);
+        Assert.False(image.Headers.Contains("Set-Cookie"));
+        var bytes = await image.Content.ReadAsByteArrayAsync();
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, bytes[..8]);
+        Assert.Equal("IHDR"u8.ToArray(), bytes[12..16]);
+        Assert.Equal(1200, BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(16, 4)));
+        Assert.Equal(630, BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(20, 4)));
     }
 
     private static HttpClient Http(Kestrel server) => new(
