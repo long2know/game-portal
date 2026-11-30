@@ -470,10 +470,11 @@ const bigTwoGame = 'big-two';
 function checkBigTwoProjection(table) {
   const fields = (value, keys) => assert.deepEqual(Object.keys(value).sort(), keys.split(' '),
     'Big Two exposed an unexpected projection field');
-  fields(table, 'id invite position revision seat seats status');
+  fields(table, 'hostSeat id invite position revision seat seats status');
   assert.equal(table.status, 'playing', 'Big Two bot hand did not stay in play');
   assert(table.invite === null, 'Big Two exposed an invite for a live table');
   assert.equal(table.seat, 0, 'Big Two changed the human seat');
+  assert.equal(table.hostSeat, 0, 'Big Two did not retain the human host');
   for (const seat of table.seats) fields(seat, 'bot name occupied seat');
   assert.deepEqual(table.seats.map(({ occupied, bot, seat }) => [occupied, bot, seat]),
     [[true, false, 0], [true, true, 1], [true, true, 2], [true, true, 3]], 'Big Two did not seat one guest and three bots');
