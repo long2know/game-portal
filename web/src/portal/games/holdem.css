@@ -103,8 +103,12 @@
   .poker-own-lane { inline-size: 100%; align-self: end; padding-block-start: 0; }
   .poker-own { inline-size: 100%; }
   .poker-portrait { inline-size: 2.25rem; }
-  .holdem-layout > .feature-panel { padding: .6rem; gap: .45rem; }
+  .holdem-layout > .feature-panel {
+    grid-template-columns: auto minmax(0, 1fr); align-items: baseline; padding: .6rem; gap: .45rem;
+  }
+  .holdem-layout > .feature-panel > :not(h2, .feature-status) { grid-column: 1 / -1; }
   .holdem-layout > .feature-panel h2 { font-size: 1.32rem; }
+  .holdem-layout .feature-status { text-align: end; }
   .poker-wager { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
   .poker-wager .field { inline-size: 100%; }
   .poker-wager .feature-hint { grid-column: 1 / -1; }
