@@ -3,6 +3,7 @@ import type { AudioChoices, LanternAudio } from "./audio";
 import type { Modal } from "./dialog";
 import { button, el, text } from "./dom";
 import { canHandoff, isOngoing } from "./mahjong-lifecycle";
+import { mahjongHostDraft } from "./next-host";
 import type { Guest, Payloads, Preferences, Snapshot } from "./protocol";
 import { field, nameField, submit, toggle } from "./screens";
 
@@ -121,21 +122,35 @@ export function showSettings({ guest, snapshot, available, portal, audio, modal,
     form.append(reserveNote);
   }
   const handoffLabel = "Leave and let a bot play";
+  let draft: ReturnType<typeof mahjongHostDraft> | undefined;
+  let submitted = false;
   const handoff = button(handoffLabel, "btn secondary", () => {
-    if (!enabled || !canRelease(room())) return;
+    const state = room();
+    if (!enabled || !state || !canRelease(state)) return;
+    draft = mahjongHostDraft(state);
+    warning.after(draft.field);
     show(true);
+    update(enabled);
     cancel.focus();
   });
   const handoffActions = el("div", "row-actions", handoff);
   if (portal && roomId) form.append(handoffActions);
   const cancel = button("Cancel", "btn subtle", () => {
+    draft?.field.remove();
+    draft = undefined;
+    submitted = false;
     show(false);
     (handoffActions.hidden ? leaveButton : handoff).focus();
   });
   const confirm = button(handoffLabel, "btn primary", () => {
     const state = room();
-    if (!enabled || !state || !canRelease(state)) return;
-    if (!leave({ roomId: state.roomId, expectedRoomRevision: state.roomRevision, replaceWithBot: true })) update(false);
+    if (!enabled || !state || !canRelease(state) || !draft?.matches(state)) return;
+    submitted = true;
+    if (!leave({ roomId: state.roomId, expectedRoomRevision: state.roomRevision, replaceWithBot: true,
+      nextHostSeat: draft.alternate() })) {
+      submitted = false;
+      update(false);
+    }
   });
   const warning = el("p", "detail");
   warning.id = "seat-handoff-warning";
@@ -161,15 +176,20 @@ export function showSettings({ guest, snapshot, available, portal, audio, modal,
     handoffActions.hidden = !eligible;
     handoff.disabled = !available;
     confirm.disabled = !available || !eligible;
-    text(warning, state?.room.status === "betweenHands" ?
+    const updated = draft?.update(eligible ? state : null, available, available && submitted);
+    const focusReview = updated && (submitted || document.activeElement === confirm);
+    if (available) submitted = false;
+    const detail = state?.room.status === "betweenHands" ?
       "A bot takes your place for the next hand. The other players keep playing. Your seat won’t be reserved." :
-      "A bot takes your place in the current hand. The other players keep playing. Your seat won’t be reserved, and you can’t rejoin this hand.");
+      "A bot takes your place in the current hand. The other players keep playing. Your seat won’t be reserved, and you can’t rejoin this hand.";
+    text(warning, eligible && draft?.notice ? `${detail} ${draft.notice}` : detail);
     const pending = releasingSeat();
     cancel.disabled = pending;
     const status = pending ? "Waiting for the table to confirm your handoff…" :
       eligible ? "" : "The handoff is no longer available. Return to Settings to review the table.";
     handoffStatus.hidden = !status;
     text(handoffStatus, status);
+    if (focusReview) cancel.focus({ preventScroll: true });
   }
   form.addEventListener("submit", event => {
     event.preventDefault();

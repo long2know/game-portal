@@ -1,4 +1,5 @@
 import "./board-room.css";
+import { tableHostPicker } from "../next-host";
 import type { Guest } from "../protocol";
 import { isLive } from "./api";
 import type { BotDifficulty, ChessBotLevel, ChessRating, GameDefinition, Move, Table } from "./api";
@@ -201,7 +202,7 @@ export class TableView {
   private ratingKey = "";
 
   constructor(private readonly game: BoardId, private readonly href: string, send: (move: Move) => void,
-    retry: () => void, newGame: () => void, private readonly end: (table: Table, action: "exit" | "resign") => void,
+    retry: () => void, newGame: () => void, private readonly end: (table: Table, action: "exit" | "resign", nextHostSeat?: number) => void,
     invitePlayers: (opener: HTMLButtonElement) => void) {
     this.heading = el("h1", "", catalog[game].name);
     this.heading.tabIndex = -1;
@@ -266,10 +267,16 @@ export class TableView {
       status === "waiting" ? "Your seat will open. The other players can still invite someone to fill it." :
       "A bot will take your seat. The other players can keep playing the same game.";
     const handoff = others && seat === hostSeat ? " Another player will become the host." : "";
-    this.exit.onclick = () => ratedLive
-      ? this.confirmation.show("Resign", "Leaving a live rated game records a loss and can change both players’ Human Elo. Cancel to keep playing.",
-        this.exit, () => this.end(table, "resign"))
-      : this.confirmation.show("Leave table", departure + handoff, this.exit, () => this.end(table, "exit"));
+    this.exit.onclick = () => {
+      if (ratedLive) {
+        this.confirmation.show("Resign", "Leaving a live rated game records a loss and can change both players’ Human Elo. Cancel to keep playing.",
+          this.exit, () => this.end(table, "resign"));
+      } else {
+        const picker = tableHostPicker(table);
+        this.confirmation.show("Leave table", departure + (picker ? "" : handoff), this.exit,
+          nextHostSeat => this.end(table, "exit", nextHostSeat), picker);
+      }
+    };
     this.resign.onclick = () => this.confirmation.show("Resign", "Resigning records a loss, even when it’s not your turn.",
       this.resign, () => this.end(table, "resign"));
     this.board.root.hidden = !position;

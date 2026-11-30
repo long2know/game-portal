@@ -26,7 +26,8 @@ function boardApi(mount: string) {
     resume: (game: string) => json<{ tableId: string | null }>(`api/board/resume?game=${encodeURIComponent(game)}`),
     read: (id: string, signal?: AbortSignal) => json<Table>(tablePath(id), "GET", undefined, signal),
     move: (id: string, revision: number, moveId: string) => json<MoveReply>(`${tablePath(id)}/moves`, "POST", { revision, moveId }),
-    exit: (id: string, revision: number) => json<{ revision: number }>(`${tablePath(id)}/exit`, "POST", { revision }),
+    exit: (id: string, revision: number, nextHostSeat?: number) =>
+      json<{ revision: number }>(`${tablePath(id)}/exit`, "POST", { revision, nextHostSeat }),
     resign: (id: string, revision: number) => json<Table>(`${tablePath(id)}/resign`, "POST", { revision }),
   };
 }
@@ -100,7 +101,8 @@ export class GameRoom {
 
   private makeMatch(): TableView {
     return new TableView(this.game, this.gamePath(this.game), move => void this.play(move), () => this.reconnect(),
-      () => this.anotherGame(), (table, action) => void this.end(table, action), opener => this.host.social.open(opener, true));
+      () => this.anotherGame(), (table, action, nextHostSeat) => void this.end(table, action, nextHostSeat),
+      opener => this.host.social.open(opener, true));
   }
 
   private message(value: string): void {
@@ -119,7 +121,7 @@ export class GameRoom {
     if (this.current) {
       const variant = this.definition?.variants.find(item => item.id === this.current!.variant)?.label ?? "Standard";
       this.match.show(this.current, variant, this.online, this.busy, reset);
-    }
+    } else this.match.confirmation.close();
   }
 
   private async open(): Promise<void> {
@@ -260,7 +262,7 @@ export class GameRoom {
     const prior = this.current;
     if (prior?.id === next.id && next.revision < prior.revision) return;
     if (!isLive(next)) this.pause();
-    if (prior?.status !== next.status) this.match.confirmation.close();
+    if (prior?.id !== next.id || prior.status !== next.status) this.match.confirmation.close();
     const changed = prior?.id !== next.id || prior.revision !== next.revision;
     const steps = prior && epoch === this.motionEpoch && !document.hidden &&
       document.documentElement.dataset.reducedMotion !== "true" && !matchMedia(reduceMotion).matches
@@ -396,7 +398,7 @@ export class GameRoom {
     }
   }
 
-  private async end(table: Table, action: "exit" | "resign"): Promise<void> {
+  private async end(table: Table, action: "exit" | "resign", nextHostSeat?: number): Promise<void> {
     if (this.current?.id !== table.id || !isLive(this.current) || !this.online || this.busy) return;
     this.suspend();
     this.busy = true;
@@ -406,7 +408,7 @@ export class GameRoom {
     let stale = false;
     try {
       if (action === "exit") {
-        const { revision } = await this.api.exit(table.id, table.revision);
+        const { revision } = await this.api.exit(table.id, table.revision, nextHostSeat);
         if (revision !== table.revision + 1) throw new ApiError("unavailable");
         this.anotherGame();
         this.message("You left the table.");

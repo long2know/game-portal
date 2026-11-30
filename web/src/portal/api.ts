@@ -83,6 +83,7 @@ export interface Table {
   status: "waiting" | "playing" | "finished" | "closed";
   seat: number;
   hostSeat: number;
+  defaultNextHostSeat?: number;
   invite: string | null;
   seats: Seat[];
   position: Position | null;

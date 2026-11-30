@@ -212,6 +212,8 @@ test.describe("mounted dice tables", () => {
       await leave.focus();
       await page.keyboard.press("Enter");
       await expect(dialog).toHaveAccessibleDescription(/A bot will take your seat.*keep playing/);
+      await expect(dialog).toHaveAccessibleDescription(/Pine will become the host/);
+      await expect(dialog.getByRole("combobox", { name: "Next host" })).toHaveCount(0);
       await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(leave).toBeFocused();
@@ -256,6 +258,7 @@ test.describe("mounted dice tables", () => {
       await button(peer, "Leave table").tap();
       const last = peer.getByRole("dialog", { name: "Leave table?" });
       await expect(last).toHaveAccessibleDescription(/last player.*closes this table/);
+      await expect(last.getByRole("combobox", { name: "Next host" })).toHaveCount(0);
       const lastExit = receive(peer, `${url}/exit`, "POST");
       await last.getByRole("button", { name: "Leave table", exact: true }).tap();
       expect(await payload(await lastExit)).toEqual({ revision: playing.revision + 1 });
@@ -266,39 +269,66 @@ test.describe("mounted dice tables", () => {
     }
   });
 
-  test("leaving a waiting Farkle table keeps the link and moves the host label to the remaining guest", async ({ page, browser, baseURL }) => {
+  test("a waiting Farkle host can pick another successor without breaking the invitation", async ({ page, browser, baseURL }) => {
     const base = baseURL!;
     const game = api(base, "farkle");
-    const context = await browser.newContext({ viewport: page.viewportSize()!, isMobile: true, hasTouch: true });
+    await page.setViewportSize({ width: 320, height: 730 });
+    const peers = await Promise.all([0, 1].map(() => browser.newContext({
+      viewport: page.viewportSize()!, isMobile: true, hasTouch: true,
+    })));
     try {
       await page.goto(new URL("farkle/", base).href);
       await page.getByRole("textbox", { name: "Display name" }).fill("Cedar");
-      await page.getByRole("combobox", { name: "Players" }).selectOption("3");
+      await page.getByRole("combobox", { name: "Players" }).selectOption("4");
       const made = receive(page, `${game}/tables`, "POST");
       await button(page, "Invite friends").tap();
       const table = await payload<Table<Farkle>>(await made);
       const url = tableUrl(base, "farkle", table);
       const link = await page.getByLabel("Invite link", { exact: true }).inputValue();
-      const peer = await context.newPage();
-      await peer.goto(link);
-      await peer.getByRole("textbox", { name: "Display name" }).fill("Pine");
-      const taking = receive(peer, `${game}/join`, "POST");
-      await button(peer, "Join table").tap();
-      const joined = await payload<Table<Farkle>>(await taking);
-      expect(joined).toMatchObject({ status: "waiting", hostSeat: 0, seat: 1 });
+      const [oldest, chosen] = await Promise.all(peers.map(peer => peer.newPage()));
+      const join = async (peer: Page, seat: number) => {
+        await peer.goto(link);
+        await peer.getByRole("textbox", { name: "Display name" }).fill("Pine");
+        const taking = receive(peer, `${game}/join`, "POST");
+        await button(peer, "Join table").tap();
+        const joined = await payload<Table<Farkle>>(await taking);
+        expect(joined).toMatchObject({ status: "waiting", hostSeat: 0, seat });
+        expect(joined).not.toHaveProperty("defaultNextHostSeat");
+        return joined;
+      };
+      await join(oldest, 1);
+      const joined = await join(chosen, 2);
       await expect(page.getByText("Cedar · You · Host", { exact: true })).toBeVisible();
-      await expect(page.getByText("Pine", { exact: true })).toBeVisible();
-      await button(page, "Leave table").tap();
+      await expect(page.getByText("Pine", { exact: true })).toHaveCount(2);
+      const leave = button(page, "Leave table");
       const dialog = page.getByRole("dialog", { name: "Leave table?" });
-      await expect(dialog).toHaveAccessibleDescription(/seat will open.*invitation will still work/);
+      const next = dialog.getByRole("combobox", { name: "Next host", exact: true });
+      const exits: unknown[] = [];
+      page.on("request", request => { if (request.url() === `${url}/exit`) exits.push(request.postDataJSON()); });
+      await leave.tap();
+      await expect(dialog).toHaveAccessibleDescription(/seat will open.*invitation will still work.*Pine \(seat 2\) will become the host/);
+      await expect(next.locator("option")).toHaveText(["Pine (seat 2)", "Pine (seat 3)"]);
+      await expect(next).toHaveValue("1");
+      expect((await next.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await fitsPhone(page);
+      await next.selectOption("2");
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).tap();
+      await expect(leave).toBeFocused();
+      expect(exits).toEqual([]);
+      await leave.tap();
+      await expect(next).toHaveValue("1");
+      await next.selectOption("2");
       const pending = receive(page, `${url}/exit`, "POST");
       await dialog.getByRole("button", { name: "Leave table", exact: true }).tap();
       expect(await payload(await pending)).toEqual({ revision: joined.revision + 1 });
-      await expect(peer.getByText("Pine · You · Host", { exact: true })).toBeVisible();
-      await expect(peer.getByText("Open seat 1", { exact: true })).toBeVisible();
-      await expect(peer.getByLabel("Invite link", { exact: true })).toHaveValue(link);
+      expect(exits).toEqual([{ revision: joined.revision, nextHostSeat: 2 }]);
+      await expect(chosen.getByText("Pine · You · Host", { exact: true })).toBeVisible();
+      await expect(chosen.getByText("Open seat 1", { exact: true })).toBeVisible();
+      await expect(chosen.getByLabel("Invite link", { exact: true })).toHaveValue(link);
+      expect(await read<Farkle>(oldest, url)).toMatchObject({ id: table.id, hostSeat: 2, status: "waiting" });
+      expect((await page.request.get(url)).status()).toBe(404);
     } finally {
-      await context.close();
+      await Promise.all(peers.map(peer => peer.close()));
     }
   });
 

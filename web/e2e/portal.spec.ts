@@ -1659,6 +1659,71 @@ test.describe("mounted Jade Court Mahjong", () => {
     await expect.poll(() => joins[3]?.payload).toEqual({ roomId: row.roomId });
   });
 
+  test("a waiting Mahjong host reviews a changed roster before leaving with another successor", async ({ page, browser, baseURL }) => {
+    const url = (path: string) => new URL(path, baseURL!).href;
+    const host = watchMahjong(page, baseURL!);
+    const contexts = await Promise.all([0, 1].map(() => browser.newContext({
+      viewport: page.viewportSize()!, isMobile: true, hasTouch: true,
+    })));
+    const leaves = () => host.sent.filter(message => message.type === "command" && message.op === "leaveRoom");
+    try {
+      await page.goto(url("mahjong/"));
+      await page.getByLabel("Display name").fill("Cedar");
+      await createMahjong(page, "invite");
+      const { roomId, self: { inviteCode } } = host.latest();
+      const join = async (index: number, name: string) => {
+        const peer = await contexts[index].newPage();
+        const guest = watchMahjong(peer, baseURL!);
+        await peer.goto(url("mahjong/"));
+        await peer.getByLabel("Display name").fill(name);
+        await peer.getByLabel("Invitation", { exact: true }).fill(inviteCode!);
+        await tap(peer, "Join");
+        await expect(peer.getByRole("heading", { name: "Take a seat." })).toBeVisible();
+        expect(guest.latest().self).not.toHaveProperty("defaultNextHostSeat");
+        return guest;
+      };
+      await join(0, "Pine");
+      const chosen = await join(1, "Maple");
+      await expect.poll(() => host.latest().room.seats[2].displayName).toBe("Maple");
+      expect(host.latest().self.defaultNextHostSeat).toBe(1);
+      expect(host.latest().room).not.toHaveProperty("defaultNextHostSeat");
+      const revision = host.latest().roomRevision;
+
+      await tap(page, "Leave table");
+      const dialog = page.getByRole("dialog", { name: "Leave table?", exact: true });
+      const next = dialog.getByRole("combobox", { name: "Next host" });
+      const confirm = dialog.getByRole("button", { name: "Leave table", exact: true });
+      await expect(confirm).toHaveAccessibleDescription(/seat won’t be reserved.*Pine will become the host/);
+      await expect(next.locator("option")).toHaveText(["Pine", "Maple"]);
+      await expect(next).toHaveValue("1");
+      await next.selectOption("2");
+
+      const renamed = await contexts[1].request.patch(url("api/profile"), {
+        headers: { Origin: new URL(baseURL!).origin }, data: { displayName: "Cypress" },
+      });
+      await expect(renamed).toBeOK();
+      await expect(next.locator("option")).toHaveText(["Pine", "Cypress"]);
+      await expect(next).toHaveValue("1");
+      await expect(dialog.getByRole("status").filter({ hasText: "Review the current host handoff" })).toBeVisible();
+      expect(leaves()).toEqual([]);
+      const shown = host.latest();
+      expect(shown.roomRevision).toBe(revision + 1);
+      await next.selectOption("2");
+      await confirm.tap();
+      await expect(page.getByRole("heading", { name: "Find your fourth." })).toBeVisible();
+      expect(leaves().map(({ payload }) => payload)).toEqual([
+        { roomId, expectedRoomRevision: shown.roomRevision, nextHostSeat: 2 },
+      ]);
+      await expect.poll(() => chosen.latest().room.hostSeat).toBe(2);
+      expect(chosen.latest()).toMatchObject({
+        roomId, roomRevision: shown.roomRevision + 1, room: { status: "waiting", visibility: "invite" },
+        self: { seat: 2, inviteCode },
+      });
+      expect(chosen.latest().room.seats.map(seat => seat.kind)).toEqual(["open", "human", "human", "open"]);
+      await expect(page.getByRole("button", { name: "Resume your table" })).toHaveCount(0);
+    } finally { await Promise.all(contexts.map(context => context.close())); }
+  });
+
   test("public Mahjong bot claim and confirmed handoff keep the same hand and transfer the host", async ({ page, browser, baseURL }) => {
     const url = (path: string) => new URL(path, baseURL!).href;
     const host = watchMahjong(page, baseURL!);
@@ -1764,6 +1829,16 @@ test.describe("mounted Jade Court Mahjong", () => {
       expect(guest.latest()).toMatchObject({ roomId: paused.roomId, self: { seat: 1 },
         game: { window: { windowId: paused.game!.window!.windowId } } });
 
+      await tap(page, "Table options");
+      await options.getByRole("button", { name: "Leave table", exact: true }).tap();
+      const tableHandoff = page.getByRole("dialog", { name: "Leave table?", exact: true });
+      await expect(tableHandoff.getByRole("button", { name: "Leave table", exact: true }))
+        .toHaveAccessibleDescription(/A bot takes your place.*Test Guest will become the host/);
+      await expect(tableHandoff.getByRole("combobox", { name: "Next host" })).toHaveCount(0);
+      await tableHandoff.getByRole("button", { name: "Cancel", exact: true }).tap();
+      await expect(options.getByRole("button", { name: "Leave table", exact: true })).toBeFocused();
+      await tap(page, "Close dialog");
+
       const label = "Leave and let a bot play";
       const settings = page.getByRole("dialog", { name: "Settings", exact: true });
       const confirmation = page.getByRole("dialog", { name: `${label}?`, exact: true });
@@ -1778,6 +1853,8 @@ test.describe("mounted Jade Court Mahjong", () => {
       await expect(cancel).toBeInViewport({ ratio: 1 });
       await expect(confirm).toBeInViewport({ ratio: 1 });
       await expect(confirm).toHaveAccessibleDescription(/other players keep playing.*won’t be reserved.*can’t rejoin this hand/);
+      await expect(confirm).toHaveAccessibleDescription(/Test Guest will become the host/);
+      await expect(confirmation.getByRole("combobox", { name: "Next host" })).toHaveCount(0);
       expect((await confirm.boundingBox())!.height).toBeGreaterThanOrEqual(44);
       await fitsPhone(page);
       await cancel.tap();
@@ -1798,8 +1875,11 @@ test.describe("mounted Jade Court Mahjong", () => {
       const renamed = await peer.request.patch(url("api/profile"), { headers: { Origin: origin }, data: { displayName: nextHostName } });
       expect(renamed.ok()).toBe(true);
       await expect.poll(() => host.latest().roomRevision).toBe(beforeStale.roomRevision + 1);
+      await expect(confirm).toHaveAccessibleDescription(/Test Guest will become the host/);
       sendStale!();
       await expect(confirmation.getByText(/The room changed while you were acting/)).toBeVisible();
+      await expect(confirmation.getByText("Review the current host handoff before leaving.")).toBeVisible();
+      await expect(confirm).toHaveAccessibleDescription(new RegExp(`${nextHostName} will become the host`));
       await expect(confirm).toBeEnabled();
       const before = host.latest();
       await confirm.tap();
@@ -1882,8 +1962,10 @@ test.describe("mounted Jade Court Mahjong", () => {
       await leave.tap();
       const confirm = peer.getByRole("dialog", { name: "Leave table?", exact: true });
       await expect(confirm.getByRole("button", { name: "Cancel" })).toBeFocused();
+      await expect(confirm.getByRole("combobox", { name: "Next host" })).toHaveCount(0);
       const release = confirm.getByRole("button", { name: "Leave table", exact: true });
       await expect(release).toHaveAccessibleDescription(/A bot takes your place.*continue this match.*won’t be reserved/);
+      await expect(release).not.toHaveAccessibleDescription(/becomes? the host/);
       await expect(release).toBeInViewport({ ratio: 1 });
       await fitsPhone(peer);
       await confirm.getByRole("button", { name: "Cancel" }).tap();

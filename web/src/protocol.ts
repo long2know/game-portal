@@ -77,6 +77,7 @@ export interface Option {
 
 export interface Self {
   seat: Seat;
+  defaultNextHostSeat?: number;
   inviteCode: string | null;
   hand: Tile[];
   drawnTileId: string | null;
@@ -179,7 +180,10 @@ export interface Payloads {
   choose: WindowBinding & { optionId: string };
   inspectExposed: WindowBinding;
   nextHand: RoomRevision;
-  leaveRoom: RoomRevision & ({ abandon?: boolean; replaceWithBot?: never } | { abandon?: never; replaceWithBot: true });
+  leaveRoom: RoomRevision & (
+    { abandon: true; replaceWithBot?: never; nextHostSeat?: never } |
+    { abandon?: false; replaceWithBot?: true; nextHostSeat?: number }
+  );
   makePublic: RoomRevision;
   rematch: RoomRevision;
   restartMatch: RoomRevision;

@@ -1,3 +1,4 @@
+import type { HostPicker } from "../next-host";
 import { button, el, text } from "./dom";
 
 let nextConfirmation = 0;
@@ -9,10 +10,12 @@ export class Confirmation {
   private readonly cancel = button("Cancel", "button secondary", () => this.close());
   private readonly proceed = button("", "button primary", () => {
     const action = this.action;
+    const nextHostSeat = this.picker?.alternate();
     this.close();
-    action?.();
+    action?.(nextHostSeat);
   });
-  private action?: () => void;
+  private action?: (nextHostSeat?: number) => void;
+  private picker?: HostPicker;
   private opener?: HTMLElement;
 
   constructor() {
@@ -25,11 +28,14 @@ export class Confirmation {
     this.root.append(this.title, this.description, el("div", "setup-actions", this.cancel, this.proceed));
   }
 
-  show(label: string, description: string, opener: HTMLElement, action: () => void): void {
+  show(label: string, description: string, opener: HTMLElement, action: (nextHostSeat?: number) => void, picker?: HostPicker): void {
     this.opener = opener;
     this.action = action;
+    this.picker?.field?.remove();
+    this.picker = picker;
     text(this.title, `${label}?`);
-    text(this.description, description);
+    text(this.description, picker ? `${description} ${picker.notice}` : description);
+    if (picker?.field) this.description.after(picker.field);
     text(this.proceed, label);
     this.root.showModal();
     this.cancel.focus();
@@ -45,5 +51,7 @@ export class Confirmation {
     this.opener?.focus();
     this.opener = undefined;
     this.action = undefined;
+    this.picker?.field?.remove();
+    this.picker = undefined;
   }
 }

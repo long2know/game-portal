@@ -1,4 +1,5 @@
 import "./multiplayer.css";
+import { tableHostPicker } from "../../next-host";
 import type { Guest } from "../../protocol";
 import { ApiError, apiCode, isLive, mountedJson } from "../api";
 import type { Table } from "../api";
@@ -10,7 +11,8 @@ import { rememberTable, tableEntry } from "../invite-handoff";
 import { expired, field, gameFrame, invitationField, messageFor } from "./shared";
 
 type Game = "holdem" | "word-tiles" | "farkle" | "backgammon" | "big-two" | "koi-koi" | "jade-harbors";
-export type MultiplayerTable<P> = Pick<Table, "id" | "revision" | "status" | "seat" | "seats" | "invite" | "endReason" | "endedBySeat">
+export type MultiplayerTable<P> = Pick<Table, "id" | "revision" | "status" | "seat" | "seats" | "invite" | "endReason" |
+  "endedBySeat" | "defaultNextHostSeat">
   & { position: P | null; hostSeat?: number };
 export interface MatchView<P> {
   root: HTMLElement;
@@ -187,7 +189,8 @@ export class Multiplayer<P, A extends object> {
 
   private adopt(table: MultiplayerTable<P>): void {
     if (this.current?.id === table.id && this.current.revision > table.revision) return;
-    if (this.current?.status !== table.status || humanCount(this.current) !== humanCount(table)) this.confirm.close();
+    if (this.current?.id !== table.id || this.current.status !== table.status ||
+      humanCount(this.current) !== humanCount(table)) this.confirm.close();
     this.current = table;
     this.online = true;
   }
@@ -337,12 +340,12 @@ export class Multiplayer<P, A extends object> {
     const message = humanCount(table) === 1 ? "You’re the last player. Leaving closes this table. It can’t be resumed." :
       table.status === "waiting" ? "Your seat will open for someone else. The invitation will still work." :
         "A bot will take your seat. The other players will keep playing this game, and you won’t be able to rejoin.";
-    this.confirm.show("Leave table", message, this.leave, () => void this.command("exit", {}, table.revision));
+    this.confirm.show("Leave table", message, this.leave,
+      nextHostSeat => void this.command("exit", { nextHostSeat }, table), tableHostPicker(table));
   }
 
-  private async command(action: "actions" | "next" | "exit", content = {}, revision?: number): Promise<void> {
-    const table = this.current;
-    if (!table || !isLive(table) || this.busy || !this.online) return;
+  private async command(action: "actions" | "next" | "exit", content = {}, table = this.current): Promise<void> {
+    if (!table || this.current?.id !== table.id || !isLive(this.current) || this.busy || !this.online) return;
     this.pause();
     this.busy = true;
     this.frame.say("");
@@ -350,10 +353,10 @@ export class Multiplayer<P, A extends object> {
     let check = false;
     try {
       const path = `${this.tablePath(table.id)}/${action}`;
-      const expected = revision ?? table.revision;
+      const body = { revision: table.revision, ...content };
       if (action === "exit") {
-        const reply = await this.json<{ revision: number }>(path, "POST", { revision: expected });
-        if (reply?.revision !== expected + 1) throw new ApiError("unavailable");
+        const reply = await this.json<{ revision: number }>(path, "POST", body);
+        if (reply?.revision !== table.revision + 1) throw new ApiError("unavailable");
         const saved = history.state?.courtTable;
         if (saved?.mount === this.host.mount && saved.game === this.options.game && saved.tableId === table.id)
           rememberTable(this.host.mount, this.options.game, null);
@@ -363,7 +366,7 @@ export class Multiplayer<P, A extends object> {
         this.frame.say("You left the table.");
         this.frame.heading.focus();
       } else {
-        const next = await this.json<MultiplayerTable<P>>(path, "POST", { revision: expected, ...content });
+        const next = await this.json<MultiplayerTable<P>>(path, "POST", body);
         this.adopt(next);
         if (!isLive(next)) this.frame.heading.focus();
       }

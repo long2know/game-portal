@@ -218,6 +218,7 @@ test.describe("mounted Jade Court table controls", () => {
     await leave.tap();
     const dialog = page.getByRole("dialog", { name: "Leave table?" });
     await expect(dialog).toHaveAccessibleDescription(/can’t be resumed/);
+    await expect(dialog.getByRole("combobox", { name: "Next host" })).toHaveCount(0);
     await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(leave).toBeFocused();
@@ -301,7 +302,8 @@ test.describe("mounted Jade Court table controls", () => {
       const close = async () => {
         await tap(page, "Leave table");
         const dialog = page.getByRole("dialog", { name: "Leave table?" });
-        await expect(dialog).toHaveAccessibleDescription(/bot will take your seat.*Another player will become the host/);
+        await expect(dialog).toHaveAccessibleDescription(/bot will take your seat.*Visitor will become the host/);
+        await expect(dialog.getByRole("combobox", { name: "Next host" })).toHaveCount(0);
         await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
         await dialog.getByRole("button", { name: "Leave table" }).tap();
       };

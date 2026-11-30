@@ -3,6 +3,7 @@ import { button, el, reconcile, text, wind } from "./dom";
 import { canHandoff, canMakePublic, isOngoing } from "./mahjong-lifecycle";
 import { canManageMatch, classicRules, rulesProfile, rulesProfiles, tableScore, twoTileKongRules } from "./mahjong-profile";
 import { setMelds } from "./melds";
+import { mahjongHostDraft } from "./next-host";
 import type { Action, ChatMessage, Face, Payloads, RulesVersion, Seat, Snapshot } from "./protocol";
 import { field, submit, toggle } from "./screens";
 import { tileLabel } from "./tile";
@@ -264,15 +265,15 @@ const matchActions = {
 } as const;
 type MatchAction = keyof typeof matchActions;
 
-function tableAction(state: Snapshot, change: MatchAction): Action | null {
+function tableAction(state: Snapshot, change: MatchAction, nextHostSeat?: number): Action | null {
   const payload = { roomId: state.roomId, expectedRoomRevision: state.roomRevision };
   switch (change) {
     case "restartMatch": return canManageMatch(state) ? { op: "restartMatch", payload } : null;
     case "quit": return canManageMatch(state) ? { op: "leaveRoom", payload: { ...payload, abandon: true } } : null;
-    case "handoff": return canHandoff(state) ? { op: "leaveRoom", payload: { ...payload, replaceWithBot: true } } : null;
+    case "handoff": return canHandoff(state) ? { op: "leaveRoom", payload: { ...payload, replaceWithBot: true, nextHostSeat } } : null;
     case "makePublic": return canMakePublic(state) ? { op: "makePublic", payload } : null;
     case "leave": return state.room.status === "waiting" || state.room.status === "complete"
-      ? { op: "leaveRoom", payload } : null;
+      ? { op: "leaveRoom", payload: { ...payload, nextHostSeat } } : null;
   }
 }
 
@@ -280,37 +281,48 @@ export function showTableConfirmation({ modal, opener, snapshot, actions, comman
   back: () => void): void {
   const state = snapshot();
   if (!state || !tableAction(state, change)) return;
-  const currentAction = () => {
+  const currentState = () => {
     const current = snapshot();
-    return current?.roomId === state.roomId ? tableAction(current, change) : null;
+    return current?.roomId === state.roomId ? current : null;
   };
+  const draft = change === "leave" || change === "handoff" ? mahjongHostDraft(state) : undefined;
   const { label, warning } = matchActions[change];
+  const description = (current: Snapshot) => draft?.notice ? `${warning} ${draft.notice}` :
+    change === "handoff" && current.room.hostSeat === current.self.seat ? `${warning} Another player becomes the host.` :
+      change === "restartMatch" && state.room.rulesVersion === twoTileKongRules ? warning.replace("bird rules", "table rules") : warning;
   const cancel = button("Cancel", "btn subtle", back);
   let submitted = false;
   const confirm = button(change === "restartMatch" ? "Start new game" : label, "btn primary", () => {
-    const action = currentAction();
+    const current = currentState();
+    if (!current || draft && !draft.matches(current)) return;
+    const action = tableAction(current, change, draft?.alternate());
     if (!action) return;
     submitted = true;
     if (!command(action)) submitted = false;
   });
-  const detail = el("p", "detail", change === "restartMatch" && state.room.rulesVersion === twoTileKongRules
-    ? warning.replace("bird rules", "table rules")
-    : change === "handoff" && state.room.hostSeat === state.self.seat ? `${warning} Another player becomes the host.` : warning);
+  const detail = el("p", "detail", description(state));
   detail.id = "match-warning";
   confirm.setAttribute("aria-describedby", detail.id);
   const unavailable = el("p", "note", "This action is no longer available. Review the current table.");
   unavailable.setAttribute("role", "status");
-  modal.show("match", `${label}?`, el("div", "form", detail, el("div", "row-actions", cancel, confirm), unavailable), opener);
+  modal.show("match", `${label}?`, el("div", "form", detail, ...(draft ? [draft.field] : []),
+    el("div", "row-actions", cancel, confirm), unavailable), opener);
   actions(available => {
     if (!modal.root.open) return;
-    const current = snapshot();
-    if (change === "makePublic" && current?.roomId === state.roomId && current.room.visibility === "public") {
+    const current = currentState();
+    if (change === "makePublic" && current?.room.visibility === "public") {
       back();
       return;
     }
-    unavailable.hidden = !!currentAction();
+    const applicable = current && tableAction(current, change) ? current : null;
+    const updated = draft?.update(applicable, available, available && submitted);
+    const focusReview = updated && (submitted || document.activeElement === confirm);
+    if (draft) text(detail, applicable ? description(applicable) : warning);
+    if (draft && available) submitted = false;
+    unavailable.hidden = !!applicable;
     confirm.disabled = !available || !unavailable.hidden;
     cancel.disabled = submitted && !available;
+    if (focusReview) cancel.focus({ preventScroll: true });
   });
   cancel.focus({ preventScroll: true });
 }

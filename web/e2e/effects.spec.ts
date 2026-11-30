@@ -1919,12 +1919,18 @@ for (const [resultLabel, handNumber] of [["Hand results", 1], ["Match results", 
     const mount = new URL(baseURL!);
     test.skip(!/^\/(?:game-)?portal\/$/.test(mount.pathname), "Requires the mounted Mahjong client.");
     await page.setViewportSize({ width: 320, height: 700 });
+    const complete = handNumber === 4;
     const first = frame(75, handNumber);
     first.room.seats[1].kind = "human";
+    if (complete) {
+      first.self.defaultNextHostSeat = 1;
+      first.room.seats[1].displayName = "Pine";
+      first.room.seats[2].kind = "human";
+      first.room.seats[2].displayName = "Maple";
+    }
     const initial = settled(first, [2]);
     const wire = await open(page, initial, true, true, new URL("mahjong/", mount).href);
     const results = page.getByRole("dialog", { name: resultLabel, exact: true });
-    const complete = handNumber === 4;
     const makePublic = results.getByRole("button", { name: "Make public", exact: true });
     let current = initial;
     if (complete) {
@@ -1959,14 +1965,20 @@ for (const [resultLabel, handNumber] of [["Hand results", 1], ["Match results", 
     await results.getByRole("button", { name: "Leave table", exact: true }).tap();
     const confirmation = page.getByRole("dialog", { name: "Leave table?", exact: true });
     const confirm = confirmation.getByRole("button", { name: "Leave table", exact: true });
-    await expect(confirm).toHaveAccessibleDescription(complete ? /Give up your seat/ : /A bot takes your place/);
+    const next = confirmation.getByRole("combobox", { name: "Next host" });
+    await expect(confirm).toHaveAccessibleDescription(complete
+      ? /Give up your seat.*Pine will become the host/ : /A bot takes your place.*Another player becomes the host/);
     await expect(confirmation.getByRole("button", { name: "Cancel" })).toBeFocused();
+    if (complete) {
+      await expect(next).toHaveValue("1");
+      await next.selectOption({ label: "Maple" });
+    } else await expect(next).toHaveCount(0);
     await confirm.tap();
     const commandCount = complete ? 1 : 3;
     await expect.poll(() => wire.commands.length).toBe(commandCount);
     expect(wire.commands.map(command => command.op)).toEqual(complete ? ["leaveRoom"] : ["makePublic", "makePublic", "leaveRoom"]);
     expect(wire.commands.at(-1)!.payload).toEqual({ roomId: initial.roomId, expectedRoomRevision: current.roomRevision,
-      ...(complete ? {} : { replaceWithBot: true }) });
+      ...(complete ? { nextHostSeat: 2 } : { replaceWithBot: true }) });
     wire.acknowledge(current, wire.commands.at(-1)!);
     await expect(page.getByRole("button", { name: "Play with bots" })).toBeEnabled();
     await expect(page.getByRole("button", { name: "Resume your table" })).toHaveCount(0);
