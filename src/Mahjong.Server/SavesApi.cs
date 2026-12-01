@@ -18,7 +18,8 @@ internal static class SavesApi
         [BackgammonRules.Game.Game] = "backgammon",
         [BigTwoRules.Game.Game] = "big-two",
         [KoiKoiRules.Game.Game] = "koi-koi",
-        [HarborsRules.Game.Game] = "jade-harbors"
+        [HarborsRules.Game.Game] = "jade-harbors",
+        [ConquestRules.Game.Game] = "conquest"
     };
     private static readonly string[] SeatedGames = [.. SeatedSlugs.Keys];
 

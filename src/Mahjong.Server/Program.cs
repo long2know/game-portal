@@ -156,6 +156,7 @@ if (portalEnabled)
     BigTwoRules.Map(app);
     KoiKoiRules.Map(app);
     HarborsRules.Map(app);
+    ConquestRules.Map(app);
     SoloApi.Map(app);
     SavesApi.Map(app);
     SocialApi.Map(app);

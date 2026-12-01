@@ -16,7 +16,7 @@ const { origin, pathname } = app;
 const mount = pathname.slice(0, -1);
 const extraClientRoutes = [
   'holdem', 'solitaire', 'sudoku', 'word-tiles', 'farkle', 'backgammon', 'lantern-run', 'mahjong-solitaire', 'big-two',
-  'daily-court', 'koi-koi', 'nonograms', 'jade-harbors', 'minesweeper',
+  'daily-court', 'koi-koi', 'nonograms', 'jade-harbors', 'minesweeper', 'conquest',
 ];
 const newBoards = { xiangqi: 'standard', gomoku: 'freestyle' };
 assert(['http:', 'https:'].includes(app.protocol) && ['/portal', '/game-portal'].includes(mount)
@@ -71,7 +71,7 @@ async function checkApplication() {
   assert.deepEqual((await json('health/live')).value, { status: 'live' });
   assert.deepEqual((await json('api/version')).value, { appVersion, protocolVersion: 1, commitSha });
   const missing = ['no-such-board/', 'farkle/not-a-table/', 'backgammon/not-a-table/', 'lantern-run/private-table/',
-    'daily-court/private-table/', 'jade-harbors/private-table/', 'minesweeper/private-table/',
+    'daily-court/private-table/', 'jade-harbors/private-table/', 'minesweeper/private-table/', 'conquest/private-table/',
     'api/daily-court', 'api/minesweeper', 'assets/infra-smoke-missing.js'];
   if (app.protocol === 'http:') missing.push('/api/version', '/mahjong/');
   for (const path of missing) {
@@ -258,7 +258,7 @@ async function playNewBoards({ host, visitor, outsider }) {
   return boards;
 }
 
-async function checkNewSaves({ host, visitor, outsider }, boards, { bigTwo, harbors }) {
+async function checkNewSaves({ host, visitor, outsider }, boards, { bigTwo, harbors, conquest }) {
   const target = (game, tableId, variant, players) => ({
     game, tableId, variant, players, botDifficulty: null, canStartFresh: true,
   });
@@ -267,16 +267,16 @@ async function checkNewSaves({ host, visitor, outsider }, boards, { bigTwo, harb
     target('jade-harbors', harbors.id, null, 3),
     ...Object.keys(boards).map(game => target(game, boards[game].id, boards[game].variant, 2)),
   ].sort((a, b) => a.game.localeCompare(b.game));
-  const games = new Set([...expected.map(save => save.game), 'mahjong-solitaire']);
+  const visitorSave = target('conquest', conquest.id, null, 2);
+  const games = new Set([...expected.map(save => save.game), visitorSave.game, 'mahjong-solitaire']);
   const newSaves = async cookie => {
     const { saves } = await jsonValue('api/saves', { cookie });
     assert(Array.isArray(saves), 'GET /api/saves did not return a save list');
     return saves.filter(save => games.has(save.game));
   };
   assert(isDeepStrictEqual(await newSaves(host), expected), 'GET /api/saves did not return just the new bot table targets');
-  for (const cookie of [visitor, outsider]) {
-    assert.equal((await newSaves(cookie)).length, 0, 'GET /api/saves exposed another guest’s new table or a closed table');
-  }
+  assert.deepEqual(await newSaves(visitor), [visitorSave], 'GET /api/saves did not scope the Conquest save to its own guest');
+  assert.equal((await newSaves(outsider)).length, 0, 'GET /api/saves exposed another guest’s new table or a closed table');
 }
 
 const games = await checkApplication();

@@ -679,6 +679,45 @@ async function seedSolo(call, { host, visitor }) {
   return played;
 }
 
+const conquestGame = 'conquest';
+
+async function seedConquest(call, { visitor, outsider }) {
+  const table = await createTable(call, conquestGame, visitor, true, 2);
+  assert.deepEqual([table.status, table.seat, table.invite], ['playing', 0, null],
+    'Conquest did not start a private bot table');
+  assert.deepEqual(table.seats.map(seat => [seat.occupied, seat.bot]), [[true, false], [true, true]],
+    'Conquest did not seat one guest and one bot');
+  const { phase, territories, legalActions } = table.position;
+  assert.equal(phase, 'deploy');
+  assert.equal(territories.length, 24, 'Conquest did not return its map');
+  const map = new Map(territories.map(territory => [territory.id, territory]));
+  const deployment = legalActions.deploy.find(({ to }) =>
+    map.get(to).neighbors.some(neighbor => map.get(neighbor).seat !== table.seat));
+  assert(deployment, 'Conquest did not offer reinforcement on a frontier');
+  const { to, max } = deployment;
+  const deployed = await act(call, conquestGame, table, visitor, { kind: 'deploy', to, count: max });
+  assert.equal(deployed.position.territories.find(territory => territory.id === to).troops, map.get(to).troops + max,
+    'Conquest did not deploy the requested reinforcements');
+  const attack = deployed.position.legalActions.attacks.find(move => move.from === to);
+  assert(attack, 'Conquest did not offer an attack from the reinforced territory');
+  const rolled = await act(call, conquestGame, deployed, visitor,
+    { kind: 'attack', from: attack.from, to: attack.to, count: attack.max });
+  const battles = rolled.position.recentBattles;
+  assert.equal(battles.length, 1, 'Conquest did not commit exactly one battle');
+  const { from, to: target, attackerSeat, attackDice, defenseDice } = battles[0];
+  assert.deepEqual([from, target, attackerSeat, attackDice.length], [attack.from, attack.to, table.seat, attack.max],
+    'Conquest committed the wrong attack');
+  assert(defenseDice.length >= 1 && defenseDice.length <= 3
+    && [...attackDice, ...defenseDice].every(die => Number.isInteger(die) && die >= 1 && die <= 6),
+    'Conquest did not return valid server dice');
+  inspectProjection(rolled, new Set([...storageFields, 'seed', 'randomkey', 'attackcursor', 'futuredice', 'guestid']),
+    'Conquest');
+  assert.deepEqual(await readSeat(call, conquestGame, rolled, visitor), rolled,
+    'Conquest member read did not return the committed battle');
+  await call(tablePath(conquestGame, rolled), { cookie: outsider, status: 404, error: 'room_not_found' });
+  return rolled;
+}
+
 export async function playExpansion(call, guests) {
   const poker = await seedPoker(call, guests);
   const words = await seedWords(call, guests);
@@ -687,11 +726,13 @@ export async function playExpansion(call, guests) {
   const backgammon = await seedBackgammon(call, guests);
   const bigTwo = await seedBigTwo(call, guests);
   const harbors = await seedHarbors(call, guests);
+  const conquest = await seedConquest(call, guests);
   console.log('Played private Hold’em and Jade Letters with different guests and bots; drew one Solitaire card and marked a unique Sudoku.');
   console.log('Played Farkle and Backgammon against bots and invited guests; rejected client dice and unauthorized or stale writes.');
   console.log('Played a legal Big Two turn with three bots and verified the guest-only hand.');
   console.log('Completed Jade Harbors setup with two bots and verified a server roll, guest holdings, and public totals.');
-  return { poker, words, solo, farkle, backgammon, bigTwo, harbors };
+  console.log('Played Conquest with a bot and verified the committed deployment and server-rolled battle.');
+  return { poker, words, solo, farkle, backgammon, bigTwo, harbors, conquest };
 }
 
 export async function resumeExpansion(call, { host, visitor, outsider }, state) {
@@ -717,7 +758,7 @@ export async function resumeExpansion(call, { host, visitor, outsider }, state) 
     assert.deepEqual(await call(`api/solo/${game}`, { cookie: visitor }), { table: null },
       `${game} revealed restored progress to another guest`);
   }
-  const { bigTwo, harbors } = state;
+  const { bigTwo, harbors, conquest } = state;
   const { tableId } = await call(`api/${bigTwoGame}/resume`, { cookie: host });
   assert(tableId === bigTwo.id, 'Big Two did not offer the restored bot table');
   assert(isDeepStrictEqual(await readSeat(call, bigTwoGame, bigTwo, host), bigTwo),
@@ -730,4 +771,10 @@ export async function resumeExpansion(call, { host, visitor, outsider }, state) 
     'Jade Harbors did not restore the exact position, dice pair, and viewer holdings');
   await call(tablePath(harborsGame, harbors), { cookie: outsider, status: 404, error: 'room_not_found' });
   console.log('Restored Jade Harbors with the original guest, exact board, and committed dice pair.');
+  assert.deepEqual(await call(`api/${conquestGame}/resume`, { cookie: visitor }), { tableId: conquest.id },
+    'Conquest did not offer the restored bot table');
+  assert.deepEqual(await readSeat(call, conquestGame, conquest, visitor), conquest,
+    'Conquest did not restore the exact board, legal actions, and committed dice');
+  await call(tablePath(conquestGame, conquest), { cookie: outsider, status: 404, error: 'room_not_found' });
+  console.log('Restored Conquest with the original guest, exact board, and committed battle.');
 }

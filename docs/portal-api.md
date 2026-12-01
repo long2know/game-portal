@@ -7,7 +7,7 @@ Set `GamePortal__Enabled=true` to enable the game APIs and portal shell (the nat
 `/portal/chinese-checkers/`, `/portal/holdem/`, `/portal/solitaire/`, `/portal/sudoku/`,
 `/portal/word-tiles/`, `/portal/farkle/`, `/portal/backgammon/`, `/portal/lantern-run/`,
 `/portal/xiangqi/`, `/portal/gomoku/`, `/portal/mahjong-solitaire/`, `/portal/big-two/`,
-`/portal/koi-koi/`, `/portal/nonograms/`, `/portal/jade-harbors/`, `/portal/minesweeper/`,
+`/portal/koi-koi/`, `/portal/nonograms/`, `/portal/jade-harbors/`, `/portal/minesweeper/`, `/portal/conquest/`,
 and the Daily Court feature at `/portal/daily-court/`. `/portal/mahjong/` and
 its nested SPA routes serve the existing Changsha Mahjong client. The bare routes return
 a 308 with the query intact. Browsers retain the original fragment because the redirect
@@ -107,7 +107,7 @@ WebSocket `sync`; the list does not authorize a new membership or any write.
 | Game | Target and setup fields | When `canStartFresh` is true |
 | --- | --- | --- |
 | Shared boards | Catalog game ID, `tableId`, `variant`, `players`, and `botDifficulty` only for bot Chess (`standard` by default). | The guest owns the bot table. Creating another with those options preserves the prior table. |
-| Seated games | Catalog slug (`holdem`, `word-tiles`, `farkle`, `backgammon`, `big-two`, `koi-koi`, or `jade-harbors`), `tableId` and `players`. | The guest owns the bot table. Create another for the same player count; the prior table is unchanged. |
+| Seated games | Catalog slug (`holdem`, `word-tiles`, `farkle`, `backgammon`, `big-two`, `koi-koi`, `jade-harbors`, or `conquest`), `tableId` and `players`. | The guest owns the bot table. Create another for the same player count; the prior table is unchanged. |
 | Solitaire and Sudoku | `solitaire` or `sudoku` and the saved `variant`; `tableId` is `null`. | The guest has a save. Starting that variant through the existing endpoint replaces it. |
 | Changsha Mahjong | `mahjong` and the durable member's `tableId` (room ID); other setup fields are `null`. | The member is the room host with exactly three bots, and the room is `playing`, `betweenHands`, or `complete`. Restart in place only after normal WebSocket attachment, using `restartMatch` with the current room revision. |
 
@@ -194,7 +194,7 @@ invitation to the sender's open rated Chess table also includes `rated: true` fo
 sender and recipient only.
 
 `game` is one of `mahjong`, `chess`, `go`, `reversi`, `checkers`, `chinese-checkers`,
-`xiangqi`, `gomoku`, `holdem`, `word-tiles`, `farkle`, `backgammon`, `big-two`, `koi-koi`, or `jade-harbors`
+`xiangqi`, `gomoku`, `holdem`, `word-tiles`, `farkle`, `backgammon`, `big-two`, `koi-koi`, `jade-harbors`, or `conquest`
 (the existing HTTP paths for Hold'em and Word Tiles are still `/api/poker` and `/api/words`). Send uses the sender's own
 waiting table ID: the sender must be seated, or be the current host for Mahjong, and
 there must be an open human seat. Sending does not reserve a seat. An identical pending
@@ -360,9 +360,9 @@ toward those limits.
 
 ## Seated table exits
 
-Hold’em, Jade Letters, Farkle, Backgammon, Big Two, Koi-Koi, and Jade Harbors
+Hold’em, Jade Letters, Farkle, Backgammon, Big Two, Koi-Koi, Jade Harbors, and Conquest
 support `POST /api/{game}/tables/{id}/exit`, where `{game}` is the API path
-(`poker`, `words`, `farkle`, `backgammon`, `big-two`, `koi-koi`, or `jade-harbors`).
+(`poker`, `words`, `farkle`, `backgammon`, `big-two`, `koi-koi`, `jade-harbors`, or `conquest`).
 Send `{revision, nextHostSeat?}`. Success returns only the new `{revision}`.
 The caller loses membership and can no longer resume or read that table.
 
@@ -652,6 +652,81 @@ Closed and finished tables remain member-only, with `turnSeat: null` and no lega
 options. A tie at the turn limit is `finished` with `winnerSeat: null`. Closing
 preserves the last dealt position if there was one. Guest IDs,
 the private versioned checkpoint and future dice are never returned.
+
+## Conquest
+
+Conquest uses one [24-territory map](conquest-rules.md) for 2–6 seats. `conquest/` and
+`/api/conquest` are portal-only and relative to either configured mount. The
+usual seated guest identity, same-origin writes, 4 KiB body limit, quotas, and
+table lifetimes apply.
+
+| Method and path | Body and result |
+| --- | --- |
+| `POST /api/conquest/tables` | `{players, bots}`, with integer `players` in `2..6`. With `bots: true`, one guest and the rest bots start immediately. Otherwise play begins when all seats join through the share link or a [private invite](#private-player-invites) with `game: "conquest"`. |
+| `POST /api/conquest/join` | `{invite}` seats the guest in the waiting table. Existing members reusing the invite receive their current view without adding a seat or starting again. |
+| `GET /api/conquest/tables/{id}` | A member's own view of the committed table. |
+| `GET /api/conquest/resume` | `{tableId}` for the caller's newest unexpired waiting or playing table, or `null`. The same table is eligible for Continue in `/api/saves`. |
+| `POST /api/conquest/tables/{id}/actions` | `{revision, action}` with an exact action shape from below. |
+| `POST /api/conquest/tables/{id}/exit` | `{revision, nextHostSeat?}` → `{revision}`. See [seated table exits](#seated-table-exits) for bot replacement and host handoff. The last human out closes the table without advancing the game. |
+| `POST /api/conquest/tables/{id}/leave` | `{revision}` closes the whole waiting or playing table and returns the table with `endReason: "left"`. |
+
+Table responses use `{id, revision, status, seat, hostSeat, seats, invite, position,
+endReason?, defaultNextHostSeat?}` with `{seat, name, bot, occupied}` rows. A waiting
+table has `position: null` and an invite; after play starts `invite` is `null`.
+Use only the **outer** `revision` for writes. A successful action commits the
+human move and any bot replies at the next revision. Reload after `stale_room`
+(409); stale actions cannot reroll committed dice. There is no `/next` endpoint.
+
+| Action | Meaning |
+| --- | --- |
+| `{kind: "deploy", to, count}` | Place reinforcements at a listed territory. |
+| `{kind: "attack", from, to, count}` | Roll `count` attack dice for a listed source and target. The server rolls all dice. |
+| `{kind: "occupy", count}` | Move `count` troops into the captured territory in the pending occupation. |
+| `{kind: "endAttack"}` | End the attack phase. |
+| `{kind: "fortify", from, to, count}` | Move `count` troops along a listed friendly connection and end the turn. |
+| `{kind: "endTurn"}` | End the turn without fortifying. |
+
+Territory IDs are decimal JSON integers `0..23`. `count` must be a positive JSON
+integer up to 2165; the rules enforce the smaller `max` for the current option
+(including at most three attack dice). Maxima are inclusive. Unknown, extra,
+duplicate, missing, or malformed fields, including supplied dice, outcome, seed,
+or an inner revision, return `invalid_request` (400). A well-shaped action
+outside the rules returns `illegal_action`, an out-of-turn write `not_your_turn`,
+and a write to a waiting, closed, or finished table `room_not_started`,
+`room_closed`, or `game_finished` (400). A nonmember gets `room_not_found` (404).
+
+For a started table, `position` is:
+
+```ts
+type Position = {
+    phase: "deploy" | "attack" | "occupy" | "fortify" | "finished";
+    turnSeat: number | null;
+    turn: number;
+    winnerSeat: number | null;
+    endReason: "conquest" | "turnLimit" | null;
+    regions: {id: number; name: string; bonus: number}[];
+    territories: {id: number; name: string; region: number; x: number; y: number;
+        seat: number; troops: number; neighbors: number[]}[];
+    seats: {seat: number; territories: number; troops: number; eliminated: boolean}[];
+    reinforcements: number;
+    recentBattles: {turn: number; from: number; to: number; attackerSeat: number; defenderSeat: number;
+        attackDice: number[]; defenseDice: number[]; attackerLosses: number; defenderLosses: number; captured: boolean}[];
+    legalActions: {deploy: {to: number; max: number}[]; attacks: {from: number; to: number; max: number}[];
+        occupy: {from: number; to: number; max: number} | null; fortifies: {from: number; to: number; max: number}[];
+        canEndAttack: boolean; canEndTurn: boolean};
+};
+```
+
+Seats are zero-based and turns are numbered from 1 to 120. `recentBattles` gives
+at most 16 committed battles, oldest first. Each side rolls one to three dice;
+the public faces `1..6` are sorted highest first for each side.
+The active member of a playing table receives legal options. Other members,
+and closed or finished tables, receive empty lists, `occupy: null`, and false
+flags. Closed and finished tables also have `turnSeat: null`. An engine outcome
+sets table status and position phase to `finished`; its reason is in
+`position.endReason`. Closing a table preserves the last committed board if
+there was one. Checkpoints, seeds, future dice, and raw guest IDs are never
+returned.
 
 ## Solo saves
 

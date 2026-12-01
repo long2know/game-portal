@@ -20,6 +20,7 @@ internal sealed record SocialTarget(string Game, string TableId)
         "big-two" => BigTwoRules.Game,
         "koi-koi" => KoiKoiRules.Game,
         "jade-harbors" => HarborsRules.Game,
+        "conquest" => ConquestRules.Game,
         _ => null
     };
     public bool Supported => Mahjong || Board || Seated is not null;
