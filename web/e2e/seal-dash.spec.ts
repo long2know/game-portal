@@ -248,7 +248,7 @@ test.describe("mounted Seal Dash", () => {
     await expect(progress(page)).toHaveAttribute("value", heldProgress!);
     await action(page, "Continue").click();
     const elapsed = await playKeys(page, kiteJumps, "ArrowUp", 600);
-    await page.clock.runFor(3340 - elapsed);
+    await page.clock.runFor(3370 - elapsed);
     await expect(game(page)).toHaveAttribute("data-mode", "ship");
     await expect(game(page).getByText("Flight · Hold to climb, release to dive.")).toBeVisible();
     const pad = action(page, "Hold to climb");
@@ -269,7 +269,8 @@ test.describe("mounted Seal Dash", () => {
         await page.mouse.move(x, y + 100);
       }
       await expect(pad).toHaveAttribute("data-held", "");
-      await page.clock.runFor(350);
+      // Aim through the middle of the first shutter despite RAF sampling at either edge of the hold.
+      await page.clock.runFor(384);
       if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       else await page.mouse.up();
     } finally {
