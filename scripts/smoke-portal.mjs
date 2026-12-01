@@ -15,7 +15,7 @@ const app = new URL(url);
 const { origin, pathname } = app;
 const mount = pathname.slice(0, -1);
 const extraClientRoutes = [
-  'holdem', 'solitaire', 'sudoku', 'word-tiles', 'farkle', 'backgammon', 'lantern-run', 'mahjong-solitaire', 'big-two',
+  'holdem', 'solitaire', 'sudoku', 'word-tiles', 'farkle', 'backgammon', 'lantern-run', 'seal-dash', 'mahjong-solitaire', 'big-two',
   'daily-court', 'koi-koi', 'nonograms', 'jade-harbors', 'minesweeper', 'conquest',
 ];
 const newBoards = { xiangqi: 'standard', gomoku: 'freestyle' };
@@ -72,7 +72,7 @@ async function checkApplication() {
   assert.deepEqual((await json('api/version')).value, { appVersion, protocolVersion: 1, commitSha });
   const missing = ['no-such-board/', 'farkle/not-a-table/', 'backgammon/not-a-table/', 'lantern-run/private-table/',
     'daily-court/private-table/', 'jade-harbors/private-table/', 'minesweeper/private-table/', 'conquest/private-table/',
-    'api/daily-court', 'api/minesweeper', 'assets/infra-smoke-missing.js'];
+    'seal-dash/private-table/', 'api/daily-court', 'api/minesweeper', 'api/seal-dash', 'assets/infra-smoke-missing.js'];
   if (app.protocol === 'http:') missing.push('/api/version', '/mahjong/');
   for (const path of missing) {
     const response = await fetchApp(path);

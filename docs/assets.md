@@ -18,6 +18,7 @@
 | Mahjong spoken calls | Original, offline [formant-synthesized clips](../web/src/calls/) for the portal's Mahjong child. Two timbres use standard Mandarin; a third option says “Cha” in English instead of Mandarin 吃. See provenance and limitations below. |
 | Portal lobby and playing surfaces | The [Go table study](../web/src/portal/court-study.svg), [catalog vignettes](../web/src/portal/catalog-marks.svg), [board lattices](../web/src/portal/board.ts), [piece motion](../web/src/portal/motion.ts), [timber grain](../web/src/portal/veneer.svg) and [matte materials](../web/src/portal/styles.css) were created for Jade Court. Two CC0 Mahjong faces in the catalog are taken from the playable sheet as described below. Mahjong and the portal use separate entry bundles and share the original favicon. |
 | Lantern Run | Original [Canvas artwork and animation](../web/src/portal/games/lantern-scene.ts): terracotta kiln houses, jade canal roofs, sandstone paths, hazard signs and the reed-hatted courier. The sky and canal use flat gouache-like pigment bands and dry brush lines, painted into the backdrop on resize. The linen, roof and plaster swatches are painted once per renderer. No external images, fonts or audio. The [catalog vignette](../web/src/portal/catalog-marks.svg#lantern-run) is the only runner artwork in the cold lobby; the Canvas renderer and styles load on the game route. |
+| Seal Dash | Original [Canvas ink and gouache](../web/src/portal/games/seal-dash-scene.ts): a carved seal, folding kite, mineral ridges, paper grain and copper shutters. Only the small [vignette](../web/src/portal/catalog-marks.svg#seal-dash) loads in the cold catalog sheet; the scene and its styles load on the game route. No external images, fonts or audio. The [OpenGD notice](../scripts/licenses/OpenGD-NOTICE.txt) covers the gameplay adaptation, not the original courses or art. |
 | Portal chess pieces | [Colin M. L. Burnett’s cburnett set](https://github.com/lichess-org/lila/tree/b071608bc4ce71b31cda36ffa493100e3dc3580f/public/piece/cburnett), twelve original drawings from the pinned `lichess-org/lila` tree. Its [COPYING.md](https://github.com/lichess-org/lila/blob/b071608bc4ce71b31cda36ffa493100e3dc3580f/COPYING.md) expressly licenses this directory GPLv2+; this distribution uses [GPLv3](../LICENSE). See the [shipped notice](../scripts/licenses/cburnett-NOTICE.txt) for the original blob IDs, license evidence and changes. |
 | Hold’em and Solitaire cards | [Native rank/suit indices and traditional pips](../web/src/portal/games/cards.ts), original [engraved backs](../web/src/portal/games/card-back.svg), and twelve editable [SVG-cards court illustrations](../web/src/portal/assets/bellot) by David Bellot and contributors, distributed under [LGPL 2.1](../scripts/licenses/Bellot-Courts-LGPL-2.1.txt). No card fonts are bundled. |
 | Xiangqi and Gomoku | Original hand-drawn [apricot timber and river](../web/src/portal/assets/xiangqi-board.svg), [carved Xiangqi characters](../web/src/portal/assets/xiangqi-seals.svg), [Gomoku timber](../web/src/portal/assets/gomoku-board.svg) and [painted slate and shell stones](../web/src/portal/assets/gomoku-stones.svg). The shared renderer draws each lattice under the actual hit targets; the illustrated [catalog vignettes](../web/src/portal/catalog-marks.svg) are separate. |
@@ -103,6 +104,13 @@ The budgets below include the served HTML at each mount. Board-lattice,
 square and move-mark styles load with the board renderer (including Daily
 Xiangqi), not on the lobby. The catalog marks use the existing sheet;
 the game modules and playable art are not requested there.
+
+| Seal Dash catalog build, including HTML from the native Release host | Gzip bytes | Limit |
+|---|---:|---:|
+| `/portal/` | 24,514 | 24,576 |
+| `/game-portal/` | 24,515 | 24,576 |
+| `/portal/mahjong/` | 28,007 | 32,768 |
+| `/game-portal/mahjong/` | 28,011 | 32,768 |
 
 | Minesweeper catalog build, including served HTML | Gzip bytes | Limit |
 |---|---:|---:|

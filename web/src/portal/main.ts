@@ -3,7 +3,7 @@ import { icon } from "../dom";
 import type { Guest } from "../protocol";
 import { trackAccountSession } from "./account-entry";
 import { apiCode, mountedJson } from "./api";
-import { catalog, isBoardId } from "./catalog";
+import { catalog, isBoardId, isLocalGameId } from "./catalog";
 import type { ExpansionId } from "./catalog";
 import { button, el, link } from "./dom";
 import type { PortalHost, ProfileChange } from "./host";
@@ -29,16 +29,9 @@ const expansions = {
 } satisfies Record<ExpansionId, () => Promise<{ mount(host: PortalHost): void }>>;
 const expansionId = route as ExpansionId;
 const expansion = Object.hasOwn(expansions, route) ? expansions[expansionId] : undefined;
-const localGames = {
-  "mahjong-solitaire": () => import("./games/mahjong-solitaire"),
-  nonograms: () => import("./games/nonograms"),
-  minesweeper: () => import("./games/minesweeper"),
-};
-const localId = route as keyof typeof localGames;
-const localGame = Object.hasOwn(localGames, localId) ? localGames[localId] : undefined;
-const localPuzzle = !!localGame || route === "daily-court";
+const localRoute = route === "daily-court" || isLocalGameId(route) ? route : null;
 const json = mountedJson(mount);
-const accountSession = trackAccountSession(mount, !localPuzzle && route !== "lantern-run");
+const accountSession = trackAccountSession(mount, !localRoute && route !== "lantern-run");
 let guest: Guest | undefined;
 let opening: Promise<Guest> | undefined;
 let profileWrites: Promise<unknown> = Promise.resolve();
@@ -74,7 +67,7 @@ function changeProfile(change: ProfileChange, refresh = false): Promise<Guest> {
   return write;
 }
 
-const music = localPuzzle ? null : new MusicControl(mount, enabled => changeProfile(({ preferences }) => ({
+const music = localRoute ? null : new MusicControl(mount, enabled => changeProfile(({ preferences }) => ({
   preferences: { ...preferences, music: enabled },
 }), true));
 const brand = link("", mount, "brand");
@@ -93,8 +86,8 @@ function openAccount(opener: HTMLButtonElement = account, returnToLobby = false)
     showAccount(mount, opener, account, rememberGuest, signedIn => accountSession.reload(signedIn && returnToLobby ? "lobby" : "account"));
   }, () => { account.textContent = "Retry account"; });
 }
-const nav = el("nav", "site-nav", ...(music ? [music.button] : []), ...(localPuzzle ? [] : [socialButton]), account,
-  localPuzzle || isBoardId(route) || expansion || route === "lantern-run"
+const nav = el("nav", "site-nav", ...(music ? [music.button] : []), ...(localRoute ? [] : [socialButton]), account,
+  localRoute || isBoardId(route) || expansion || route === "lantern-run"
   ? link("‹ All games", mount, "button")
   : mahjong);
 nav.setAttribute("aria-label", "Court navigation");
@@ -135,10 +128,9 @@ async function openGame(name: string, render: () => Promise<unknown>): Promise<v
   progress.remove();
 }
 
-if (route === "daily-court") {
-  void openGame("Daily Court", async () => (await import("./daily-court")).mountDailyCourt(main, mount));
-} else if (localGame) {
-  void openGame(catalog[localId].name, async () => (await localGame()).mount({ main, mount }));
+if (localRoute) {
+  void openGame(localRoute === "daily-court" ? "Daily Court" : catalog[localRoute].name,
+    async () => (await import("./games/local-games")).mountLocal(localRoute, { main, mount }));
 } else {
   const onlineGame = isInviteGame(route);
   const localOnly = !onlineGame && route !== "solitaire" && route !== "sudoku";
@@ -156,4 +148,4 @@ if (route === "daily-court") {
   music?.restorePending();
   if (accountSession.returnPanel === "lobby") social.open(socialButton);
 }
-if (accountSession.returnPanel === "account") openAccount();
+if (accountSession.returnPanel === "account" && route !== "seal-dash") openAccount();

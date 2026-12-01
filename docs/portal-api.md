@@ -5,7 +5,7 @@ Set `GamePortal__Enabled=true` to enable the game APIs and portal shell (the nat
 `BASE_URL=/portal`, the base for assets, HTTP and WebSocket URLs is `/portal/`, including on
 `/portal/chess/`, `/portal/go/`, `/portal/reversi/`, `/portal/checkers/`,
 `/portal/chinese-checkers/`, `/portal/holdem/`, `/portal/solitaire/`, `/portal/sudoku/`,
-`/portal/word-tiles/`, `/portal/farkle/`, `/portal/backgammon/`, `/portal/lantern-run/`,
+`/portal/word-tiles/`, `/portal/farkle/`, `/portal/backgammon/`, `/portal/lantern-run/`, `/portal/seal-dash/`,
 `/portal/xiangqi/`, `/portal/gomoku/`, `/portal/mahjong-solitaire/`, `/portal/big-two/`,
 `/portal/koi-koi/`, `/portal/nonograms/`, `/portal/jade-harbors/`, `/portal/minesweeper/`, `/portal/conquest/`,
 and the Daily Court feature at `/portal/daily-court/`. `/portal/mahjong/` and
@@ -19,6 +19,10 @@ Lantern Run has no game API, multiplayer rooms, or invite links. It runs in the 
 and stores only the local best finished score, separately for each mount such as `/portal/`
 or `/game-portal/`. If local storage is unavailable the best lasts until the page is closed
 or reloaded.
+
+Seal Dash loads only same-origin static assets. It does not initialize guest,
+account, social, or music requests for gameplay and has no API, private URLs,
+server saves, or leaderboard. Its best progress per course is browser- and mount-local.
 
 Ink Grids (`nonograms/`) also runs in the browser, with no game API, rooms, or invites.
 Minesweeper (`minesweeper/`) loads only same-origin static assets, including a
@@ -117,8 +121,8 @@ game's resume endpoint. Expired and explicitly ended board tables are skipped;
 naturally finished board tables remain when resumable. Seated games only include
 unexpired waiting and playing tables. A shared seat, including a disconnected
 Mahjong reservation, can be listed without offering a fresh start. Mahjong waiting
-rooms never offer a fresh start. Browser-local Mahjong Solitaire, Lantern Run, Ink Grids,
-and Minesweeper have no server saves. Minesweeper is not listed on Continue playing.
+rooms never offer a fresh start. Browser-local Mahjong Solitaire, Lantern Run, Seal Dash,
+Ink Grids, and Minesweeper have no server saves. Seal Dash and Minesweeper are not listed on Continue playing.
 
 The lobby's **Continue playing** shelf opens the listed seat, not whichever table
 happens to be newest at navigation time. No table ID or invite credential is added

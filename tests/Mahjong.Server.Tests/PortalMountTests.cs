@@ -36,7 +36,7 @@ public sealed class PortalMountTests
         Assert.DoesNotContain("og:image", mahjong);
         Assert.Equal(mahjong, await ReadShell(mount + "/mahjong/play/reconnect"));
         foreach (var game in new[] { "", "mahjong", "chess", "go", "reversi", "checkers", "chinese-checkers",
-            "holdem", "solitaire", "sudoku", "word-tiles", "farkle", "backgammon", "lantern-run", "xiangqi", "gomoku",
+            "holdem", "solitaire", "sudoku", "word-tiles", "farkle", "backgammon", "lantern-run", "seal-dash", "xiangqi", "gomoku",
             "mahjong-solitaire", "big-two", "daily-court", "koi-koi", "nonograms", "jade-harbors", "minesweeper", "conquest" })
         {
             var bare = game.Length == 0 ? mount : mount + "/" + game;
@@ -60,7 +60,7 @@ public sealed class PortalMountTests
                 Assert.NotEmpty(await response.Content.ReadAsByteArrayAsync());
             }
         }
-        foreach (var path in new[] { "/big-two/", "/daily-court/", "/koi-koi/", "/nonograms/", "/jade-harbors/", "/minesweeper/",
+        foreach (var path in new[] { "/big-two/", "/daily-court/", "/koi-koi/", "/nonograms/", "/jade-harbors/", "/minesweeper/", "/seal-dash/",
             "/conquest/" })
         {
             using var head = await http.SendAsync(new HttpRequestMessage(HttpMethod.Head, mount + path));
@@ -77,6 +77,7 @@ public sealed class PortalMountTests
             mount + "/windward-ledger?from=bookmark", mount + "/windward-ledger/", mount + "/windward-ledger/unknown",
             mount + "/windward-ledger-extra/", "/windward-ledger/", "/api/solo/windward-ledger",
             mount + "/minesweeper/private-table/", mount + "/minesweeper-extra/", mount + "/api/minesweeper", "/minesweeper/",
+            mount + "/seal-dash/private-table/", mount + "/seal-dash-extra/", mount + "/api/seal-dash", "/seal-dash/",
             mount + "/conquest/private-table/", mount + "/conquest-extra/", "/conquest/", "/api/conquest/resume" })
         {
             using var missing = await http.GetAsync(path);

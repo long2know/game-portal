@@ -187,9 +187,25 @@ replaying on a poll, reload or with reduced motion. Those fixture snapshots do
 not qualify the scoring engine or server admission.
 
 The [catalog spec](../web/e2e/catalog.spec.ts) asserts the order and painted marks
-of all nineteen destinations. It also opens `nonograms/` as **Ink Grids** with a
+of all twenty-three destinations. It also opens `nonograms/` as **Ink Grids** with a
 remembered music preference and verifies no music controls, guest or social
 requests.
+
+## Seal Dash
+
+The [Seal Dash spec](../web/e2e/seal-dash.spec.ts) replays both courses at
+different display rates and checks that the optional ring needs a fresh
+press. On the real mounted shell it checks deferred local assets, phone
+geometry, keyboard retry and completion, pointer hold/release, pause on tab
+hide, and validated browser-only records. The catalog spec also enforces the
+24 KiB gzip gate with the new vignette. Published browser smoke selects Seal
+Dash at both portal mounts.
+
+```sh
+BASE_URL=http://127.0.0.1:8912/portal/ npm --prefix web run test:e2e -- \
+  e2e/seal-dash.spec.ts e2e/catalog.spec.ts --project=chromium --project=webkit \
+  --grep 'Seal Dash|original courses|optional airborne ring|holding jump|lobby presents twenty-three real destinations'
+```
 
 ## Asset and feedback budget
 

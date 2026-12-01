@@ -1,0 +1,22 @@
+OpenGD gameplay reference — Copyright (C) 2023 OpenGD Team
+
+Source: Open-GD/OpenGD at 2a0e30793d86247ad5839a26a8f0ee586f9e84dd:
+https://github.com/Open-GD/OpenGD/blob/2a0e30793d86247ad5839a26a8f0ee586f9e84dd/Source/PlayerObject.cpp
+https://github.com/Open-GD/OpenGD/blob/2a0e30793d86247ad5839a26a8f0ee586f9e84dd/Source/PlayerObject.h
+https://github.com/Open-GD/OpenGD/blob/2a0e30793d86247ad5839a26a8f0ee586f9e84dd/Source/PlayLayer.cpp
+
+The pinned .cpp files declare GNU GPL version 3 or (at your option) any
+later version. The adapted gameplay in Seal Dash is licensed under
+GPL-3.0-or-later. See the distribution's root LICENSE for the full GPL v3
+text and https://www.gnu.org/licenses/ for GNU licenses.
+
+Changed 2026-11-30 by Jade Court contributors: adapted the grounded hold
+jump and changing ship thrust from PlayerObject and the press/release
+gameplay, with a new TypeScript simulation, fixed timestep, down-positive
+coordinates, tuned motion, simplified collision and one fresh-press ring.
+The editable corresponding implementation is
+web/src/portal/games/seal-dash-course.ts in the Jade Court source tree.
+
+Only the gameplay adaptation is from OpenGD. The routes, courses, Canvas
+art, vignette and interface are original to Jade Court. No upstream
+levels, artwork, audio, binaries or proprietary game resources ship here.

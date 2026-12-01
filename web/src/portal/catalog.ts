@@ -1,8 +1,10 @@
 export const boardIds = ["chess", "go", "reversi", "checkers", "chinese-checkers", "xiangqi", "gomoku"] as const;
 const expansionIds = ["holdem", "solitaire", "sudoku", "word-tiles", "farkle", "backgammon", "big-two", "koi-koi", "jade-harbors", "conquest"] as const;
+const localIds = ["mahjong-solitaire", "nonograms", "minesweeper", "seal-dash"] as const;
 export type BoardId = typeof boardIds[number];
 export type ExpansionId = typeof expansionIds[number];
-export type GameId = BoardId | ExpansionId | "mahjong" | "lantern-run" | "mahjong-solitaire" | "nonograms" | "minesweeper";
+export type LocalGameId = typeof localIds[number];
+export type GameId = BoardId | ExpansionId | LocalGameId | "mahjong" | "lantern-run";
 
 export const catalog: Record<GameId, { name: string; seats: string; description: string; invitation?: "play" }> = {
   mahjong: {
@@ -60,6 +62,11 @@ export const catalog: Record<GameId, { name: string; seats: string; description:
     description: "Dodge kilns and rails, and collect lanterns along the canal.",
     invitation: "play",
   },
+  "seal-dash": {
+    name: "Seal Dash", seats: "Solo · Arcade",
+    description: "Jump ink teeth and fly a kite through mountain shutters.",
+    invitation: "play",
+  },
   xiangqi: {
     name: "Xiangqi", seats: "2 players · Chinese chess",
     description: "Guard your general, cross the river, and use your cannons to threaten the palace.",
@@ -103,4 +110,8 @@ export const catalog: Record<GameId, { name: string; seats: string; description:
 
 export function isBoardId(id: string): id is BoardId {
   return boardIds.some(game => game === id);
+}
+
+export function isLocalGameId(id: string): id is LocalGameId {
+  return localIds.some(game => game === id);
 }

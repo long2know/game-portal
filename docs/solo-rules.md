@@ -140,3 +140,28 @@ and never changes the practice deal.
   trailing-slash mount scopes both keys. There is no account, sync, or server
   backup. With storage blocked, play still works in memory; an unreadable
   field does not discard valid best times.
+
+## Seal Dash (`seal-dash/`)
+
+- Choose **Ink Steps** to learn the cube jumps, or **Kite Pass** to jump to
+  the marked jade flight portal and steer through shutters. Movement starts
+  with **Start course**. The seal moves forward on its own. Hold **Space**,
+  **Up** or **W**, the painting, or the action button to jump on landing
+  or climb in flight. Release to dive in flight. Ink Steps has one optional
+  gold ring: press again while airborne near it for a second bounce. Holding
+  the original jump through the ring does not trigger it.
+- Teeth, shutters and the flight boundaries end an attempt on contact.
+  **Retry** starts the same course from the beginning. **Pause** (**P** or
+  **Esc**) or leaving the active tab stops the run until **Continue**.
+  Reach the final flag to record a clear. **Replay course** starts a fresh
+  attempt of the same course. **Next course** and the course picker wait for
+  you to select **Start course**.
+- The best completed-attempt percentage per course, including 100% for a
+  clear, stays in this browser under `${mount}court-seal-dash-v1`. Records
+  do not sync; with storage unavailable, they last until navigation or reload.
+- This is a fixed-step (120 Hz) TypeScript adaptation of the OpenGD cube and
+  ship behavior, not a frame-perfect reimplementation. Down is positive;
+  speed and jump velocity use Canvas world units per second, and gravity
+  and thrust use units per second squared. Both are tuned independently of
+  upstream frame units. The courses and painted setting are original.
+  See the [OpenGD notice](../scripts/licenses/OpenGD-NOTICE.txt).
