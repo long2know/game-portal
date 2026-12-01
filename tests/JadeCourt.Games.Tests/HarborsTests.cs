@@ -336,6 +336,104 @@ public sealed class HarborsTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void BotKeepsGrainForTheSoonerWarehouseInsteadOfTradingForARoute()
+    {
+        var saved = RollOpening(StoneProducingOpening(), [0, 1, 2, 1]);
+        var view = View(saved, 0);
+        Assert.Empty(view.LegalActions.Upgrades);
+        Assert.Contains(new HarborsTrade(2, 0, 2), view.LegalActions.Trades);
+        var traded = Apply(saved, 0, new(Trade, Give: 2, Take: 0));
+        Assert.NotEmpty(View(traded, 0).LegalActions.Routes);
+        Assert.Empty(View(traded, 0).LegalActions.Upgrades);
+
+        Assert.Equal(new(EndTurn), HarborsBot.Choose(view));
+        var next = PlayBotsUntil(saved, 1);
+        var passed = View(next, 0);
+        Assert.Equal(2, passed.Turn);
+        Assert.Equal(view.OwnResources, passed.OwnResources);
+        Assert.Equal(view.Routes, passed.Routes);
+
+        next = Apply(WithFaces(next, 2, 4, 4), 1, new(Roll));
+        next = Apply(next, 1, new(EndTurn));
+        next = Apply(WithFaces(next, 3, 3, 4), 2, new(Roll));
+        next = Apply(next, 2, new(EndTurn));
+        next = Apply(WithFaces(next, 4, 3, 4), 0, new(Roll));
+        var upgrade = HarborsBot.Choose(View(next, 0));
+        Assert.Equal(Upgrade, upgrade.Kind);
+        Assert.Equal(3, View(Apply(next, 0, upgrade), 0).Seats[0].Points);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BotUsesWeightedWarehouseYieldToDecideIfAnExchangeSavesRolls(bool warehouse)
+    {
+        var saved = RollOpening(StoneProducingOpening(), [0, 0, 1, 2]);
+        if (warehouse) saved = Apply(saved, 0, new(Upgrade, 37));
+        saved = WithHand(saved, 0, [0, 2, 4, 0]);
+
+        // The warehouse's 8 makes a stone in three average rolls when combined with the other pier's 10.
+        // A single pier at 37 falls short; an early clay-for-stone exchange then speeds up the next point.
+        var view = View(saved, 0);
+        Assert.Contains(new HarborsTrade(1, 3, 2), view.LegalActions.Trades);
+        Assert.Empty(view.LegalActions.Upgrades);
+        var action = HarborsBot.Choose(view);
+        Assert.Equal(warehouse ? new(EndTurn) : new HarborsAction(Trade, Give: 1, Take: 3), action);
+        Assert.Equal(warehouse ? new[] { 0, 2, 4, 0 } : new[] { 0, 0, 4, 1 }, View(Apply(saved, 0, action), 0).OwnResources);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void BotOnlyStartsATwoRoutePierWhenTheWholeBuildIsAffordable(int routeMaterials)
+    {
+        var saved = RollOpening(CompleteSetup(Start(15)), [routeMaterials, routeMaterials, 1, 0], first: 1, second: 1);
+        var view = View(saved, 0);
+        var firstRoute = Edge(view, 9, 12);
+        var secondRoute = Edge(view, 12, 16);
+        Assert.Contains(firstRoute, view.LegalActions.Routes);
+        Assert.DoesNotContain(secondRoute, view.LegalActions.Routes);
+        Assert.Empty(view.LegalActions.Piers);
+        if (routeMaterials == 2)
+        {
+            Assert.Equal(new(EndTurn), HarborsBot.Choose(view));
+            var passed = View(PlayBotsUntil(saved, 1), 0);
+            Assert.Equal(view.OwnResources, passed.OwnResources);
+            Assert.Equal(view.Routes, passed.Routes);
+            return;
+        }
+
+        foreach (var expected in new HarborsAction[] { new(BuildRoute, firstRoute), new(BuildRoute, secondRoute), new(BuildPier, 16) })
+        {
+            var action = HarborsBot.Choose(View(saved, 0));
+            Assert.Equal(expected, action);
+            saved = Apply(saved, 0, action);
+        }
+        var built = View(saved, 0);
+        Assert.Equal(3, built.Seats[0].Points);
+        Assert.Equal(new[] { 0, 0, 0, 0 }, built.OwnResources);
+        Assert.Equal(new(EndTurn), HarborsBot.Choose(built));
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(118, false)]
+    public void BotCanTradeForUnproducedStoneButNotForAProjectBeyondItsLastTurn(int turn, bool trade)
+    {
+        var checkpoint = JsonNode.Parse(CompleteSetup(Start(15)))!;
+        checkpoint["State"]!["Turn"] = turn; // Both build positions are for seat zero, which plays last on 118.
+        var saved = Apply(WithFaces(WithHand(checkpoint.ToJsonString(), 0, [0, 0, 3, 0]), turn, 3, 4), 0, new(Roll));
+        var view = View(saved, 0);
+        Assert.All(view.Nodes.Where(node => node.Seat == 0), node => Assert.Equal(0, OpeningGrant(view, node.Id)[3]));
+        Assert.Contains(new HarborsTrade(2, 3, 2), view.LegalActions.Trades);
+        var action = HarborsBot.Choose(view);
+        Assert.Equal(trade ? new HarborsAction(Trade, Give: 2, Take: 3) : new(EndTurn), action);
+        var next = PlayBotsUntil(saved, 1);
+        Assert.Equal(turn + 1, View(next, 0).Turn);
+        Assert.Equal(trade ? new[] { 0, 0, 1, 1 } : view.OwnResources, View(next, 0).OwnResources);
+    }
+
+    [Fact]
     public void SeededBotTablesReturnToEachHumanSeatAndUsuallyReachEightPoints()
     {
         const int matches = 16;
@@ -393,6 +491,17 @@ public sealed class HarborsTests(ITestOutputHelper output)
         Assert.Equal("placePier", View(start, 0).Phase);
         Assert.All(View(start, 0).Nodes, node => Assert.Null(node.Seat));
     }
+
+    private static string StoneProducingOpening()
+    {
+        var saved = Start(23);
+        var board = View(saved, 0);
+        return CompleteSetup(saved, (37, Edge(board, 37, 40)), (0, Edge(board, 0, 2)), (1, Edge(board, 1, 4)),
+            (6, Edge(board, 6, 2)), (7, Edge(board, 7, 3)), (26, Edge(board, 26, 31)));
+    }
+
+    private static string RollOpening(string saved, int[] hand, int first = 3, int second = 4) =>
+        Apply(WithFaces(WithHand(saved, 0, hand), 1, first, second), 0, new(Roll));
 
     private static string CompleteSetup(string saved, params (int Node, int Route)[] firstPlacements)
     {

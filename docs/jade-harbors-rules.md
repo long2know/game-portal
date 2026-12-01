@@ -74,9 +74,17 @@ split by material; future rolls and checkpoints never leave the server.
 The active seat gets its current legal options. Finished matches and closed
 tables have no active seat or legal actions. See the [mounted API](portal-api.md#jade-harbors).
 
-Bots use their own guest-equivalent view, favor high-producing sites and
-materials they lack, and build toward reachable sites or trade for materials
-they can use. They do not see opponents' material breakdown or future dice.
+Bots use their guest-equivalent view to estimate which point they can afford
+soonest: a warehouse upgrade or a pier including up to three new routes.
+They forecast capped average supplies from weighted two-dice production,
+including double warehouse yields, for up to eight of their turns before the
+turn limit. The forecast allows one standard exchange of surplus supplies per
+future turn and doesn't predict roll variance or rival construction. Bots buy
+routes only when they can afford the whole build, and exchange only when the
+legal trade shortens the estimated time to a point. The planner takes
+conceptual inspiration from JSettlers2's pinned
+[`SOCBuildingSpeedEstimate`](https://github.com/jdmonin/JSettlers2/blob/7a756baac6ad675f0930605bfb3a8e1bd7a796a5/src/main/java/soc/robot/SOCBuildingSpeedEstimate.java);
+it does not see opponents' material breakdown or future dice.
 One bot advance can cross at most two regular turns. With at most 48 materials
 and a minimum construction cost of two, each such turn can contain at most
 24 constructions, one roll, one exchange, and one pass. Including all 12
