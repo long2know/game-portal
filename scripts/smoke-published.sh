@@ -80,7 +80,8 @@ catalog_spec=e2e/catalog.spec.ts
 daily_spec=e2e/daily-court.spec.ts
 nonograms_spec=e2e/nonograms.spec.ts
 minesweeper_spec=e2e/minesweeper.spec.ts
-portal_specs=("$catalog_spec" "$daily_spec" "$nonograms_spec" "$minesweeper_spec" e2e/portal.spec.ts e2e/mahjong-audio.spec.ts e2e/board-controls.spec.ts e2e/expansion.spec.ts e2e/dice-games.spec.ts e2e/art-direction.spec.ts e2e/lantern-run.spec.ts e2e/social.spec.ts)
+conquest_spec=e2e/conquest.spec.ts
+portal_specs=("$catalog_spec" "$daily_spec" "$nonograms_spec" "$minesweeper_spec" "$conquest_spec" e2e/portal.spec.ts e2e/mahjong-audio.spec.ts e2e/board-controls.spec.ts e2e/expansion.spec.ts e2e/dice-games.spec.ts e2e/art-direction.spec.ts e2e/lantern-run.spec.ts e2e/social.spec.ts)
 
 stop_server() {
   local pid=$server_pid
@@ -182,7 +183,7 @@ run_portal_browsers() {
   local holdem_titles='Hold’em'
   local -a specs=("${portal_specs[@]}")
   if [[ ${mount%/} == /game-portal ]]; then
-    specs=("$catalog_spec" "$daily_spec" "$nonograms_spec" "$minesweeper_spec" e2e/dice-games.spec.ts e2e/mahjong-audio.spec.ts e2e/lantern-run.spec.ts e2e/social.spec.ts)
+    specs=("$catalog_spec" "$daily_spec" "$nonograms_spec" "$minesweeper_spec" "$conquest_spec" e2e/dice-games.spec.ts e2e/mahjong-audio.spec.ts e2e/lantern-run.spec.ts e2e/social.spec.ts)
   fi
   for spec in "${specs[@]}"; do
     [[ -s "web/$spec" ]] || { echo "Missing portal browser spec: web/$spec" >&2; return 1; }

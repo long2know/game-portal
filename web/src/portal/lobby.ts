@@ -90,6 +90,7 @@ export function lobby(mount: string): HTMLElement {
   for (const game of games) {
     const info = catalog[game];
     const flagship = game === "mahjong";
+    const invitation = flagship ? "Take a seat" : `${info.invitation === "play" ? "Play" : "Set up"} ${info.name}`;
     const title = el("h3", "", info.name);
     const seats = el("p", "card-meta", flagship ? `Flagship · ${info.seats}` : info.seats);
     const summary = el("p", "card-description", info.description);
@@ -102,10 +103,10 @@ export function lobby(mount: string): HTMLElement {
     if (flagship) {
       title.id = "catalog-mahjong-name";
       descriptionIds.unshift(title.id);
-      card.append(el("span", "card-action", info.invitation));
+      card.append(el("span", "card-action", invitation));
     }
     card.href = `${mount}${game}/`;
-    card.setAttribute("aria-label", info.invitation);
+    card.setAttribute("aria-label", invitation);
     card.setAttribute("aria-describedby", descriptionIds.join(" "));
     grid.append(card);
   }

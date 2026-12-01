@@ -10,7 +10,7 @@ import type { PortalHost } from "../host";
 import { rememberTable, tableEntry } from "../invite-handoff";
 import { expired, field, gameFrame, invitationField, messageFor } from "./shared";
 
-type Game = "holdem" | "word-tiles" | "farkle" | "backgammon" | "big-two" | "koi-koi" | "jade-harbors";
+type Game = "holdem" | "word-tiles" | "farkle" | "backgammon" | "big-two" | "koi-koi" | "jade-harbors" | "conquest";
 export type MultiplayerTable<P> = Pick<Table, "id" | "revision" | "status" | "seat" | "seats" | "invite" | "endReason" |
   "endedBySeat" | "defaultNextHostSeat">
   & { position: P | null; hostSeat?: number };
@@ -20,8 +20,9 @@ export interface MatchView<P> {
 }
 type Options<P, A> = {
   game: Game;
-  endpoint: "poker" | "words" | "farkle" | "backgammon" | "big-two" | "koi-koi" | "jade-harbors";
+  endpoint: "poker" | "words" | "farkle" | "backgammon" | "big-two" | "koi-koi" | "jade-harbors" | "conquest";
   playerCounts: number[];
+  defaultPlayers?: number;
   view: (play: (action: A) => void, next: () => void) => MatchView<P>;
   setupHint?: string;
   study?: HTMLElement;
@@ -78,6 +79,7 @@ export class Multiplayer<P, A extends object> {
     this.name.setAttribute("autocomplete", "nickname");
     this.name.maxLength = 24;
     this.players.append(...options.playerCounts.map(count => new Option(`${count} players`, String(count))));
+    if (options.defaultPlayers !== undefined) this.players.value = String(options.defaultPlayers);
     const inviteOnly = this.inviteSetup;
     const bots = button("Play a bot", "button primary");
     const friends = button("Invite a friend", "button secondary");

@@ -9,7 +9,7 @@ import { isInviteTable, openAcceptedTable } from "./invite-handoff";
 import type { InviteTable } from "./invite-handoff";
 
 const seated = { holdem: "poker", "word-tiles": "words", farkle: "farkle", backgammon: "backgammon",
-  "big-two": "big-two", "koi-koi": "koi-koi", "jade-harbors": "jade-harbors" } as const;
+  "big-two": "big-two", "koi-koi": "koi-koi", "jade-harbors": "jade-harbors", conquest: "conquest" } as const;
 type Target = InviteTable | { game: "solitaire" | "sudoku"; tableId: null };
 type Save = Target & { variant: string | null; players: number | null; botDifficulty?: BotDifficulty; canStartFresh: boolean };
 type FreshTable = Pick<Table, "id" | "status" | "seat" | "seats">;

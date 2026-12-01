@@ -3,7 +3,8 @@ import { icon } from "../dom";
 import type { Guest } from "../protocol";
 import { trackAccountSession } from "./account-entry";
 import { apiCode, mountedJson } from "./api";
-import { catalog, isBoardId, isExpansionId } from "./catalog";
+import { catalog, isBoardId } from "./catalog";
+import type { ExpansionId } from "./catalog";
 import { button, el, link } from "./dom";
 import type { PortalHost, ProfileChange } from "./host";
 import { isInviteGame } from "./invite-handoff";
@@ -14,6 +15,20 @@ import { onlineLobby } from "./social-entry";
 const app = document.querySelector<HTMLElement>("#app")!;
 const mount = app.dataset.base ?? "/";
 const route = location.pathname.startsWith(mount) ? location.pathname.slice(mount.length).replace(/\/$/, "") : "";
+const expansions = {
+  holdem: () => import("./games/holdem"),
+  solitaire: () => import("./games/solitaire"),
+  sudoku: () => import("./games/sudoku"),
+  "word-tiles": () => import("./games/words"),
+  farkle: () => import("./games/farkle"),
+  backgammon: () => import("./games/backgammon"),
+  "big-two": () => import("./games/big-two"),
+  "koi-koi": () => import("./games/koi-koi"),
+  "jade-harbors": () => import("./games/jade-harbors"),
+  conquest: () => import("./games/conquest"),
+} satisfies Record<ExpansionId, () => Promise<{ mount(host: PortalHost): void }>>;
+const expansionId = route as ExpansionId;
+const expansion = Object.hasOwn(expansions, route) ? expansions[expansionId] : undefined;
 const localGames = {
   "mahjong-solitaire": () => import("./games/mahjong-solitaire"),
   nonograms: () => import("./games/nonograms"),
@@ -79,7 +94,7 @@ function openAccount(opener: HTMLButtonElement = account, returnToLobby = false)
   }, () => { account.textContent = "Retry account"; });
 }
 const nav = el("nav", "site-nav", ...(music ? [music.button] : []), ...(localPuzzle ? [] : [socialButton]), account,
-  localPuzzle || isBoardId(route) || isExpansionId(route) || route === "lantern-run"
+  localPuzzle || isBoardId(route) || expansion || route === "lantern-run"
   ? link("‹ All games", mount, "button")
   : mahjong);
 nav.setAttribute("aria-label", "Court navigation");
@@ -120,17 +135,6 @@ async function openGame(name: string, render: () => Promise<unknown>): Promise<v
   progress.remove();
 }
 
-const expansions = {
-  holdem: () => import("./games/holdem"),
-  solitaire: () => import("./games/solitaire"),
-  sudoku: () => import("./games/sudoku"),
-  "word-tiles": () => import("./games/words"),
-  farkle: () => import("./games/farkle"),
-  backgammon: () => import("./games/backgammon"),
-  "big-two": () => import("./games/big-two"),
-  "koi-koi": () => import("./games/koi-koi"),
-  "jade-harbors": () => import("./games/jade-harbors"),
-};
 if (route === "daily-court") {
   void openGame("Daily Court", async () => (await import("./daily-court")).mountDailyCourt(main, mount));
 } else if (localGame) {
@@ -142,7 +146,7 @@ if (route === "daily-court") {
     saveName: name => changeProfile(() => ({ displayName: name })) }, !onlineGame, localOnly);
   const host: PortalHost = { main, mount, openGuest, openAccount, changeProfile, forgetGuest: () => { guest = undefined; }, social };
   if (isBoardId(route)) void openGame(catalog[route].name, async () => new (await import("./room")).GameRoom(route, host));
-  else if (isExpansionId(route)) void openGame(catalog[route].name, async () => (await expansions[route]()).mount(host));
+  else if (expansion) void openGame(catalog[expansionId].name, async () => (await expansion()).mount(host));
   else {
     if (route === "lantern-run") {
       void openGame(catalog[route].name, async () => (await import("./games/lantern-run")).mount(host));
