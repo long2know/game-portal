@@ -210,7 +210,12 @@ test("Conquest plays committed dice on the 320px chart and reopens the exact bot
   const deploy = fresh.position.legalActions.deploy[0];
   const staleAction = { kind: "deploy", to: deploy.to, count: 1 } as const;
   await picker(root, "Deploy to").selectOption(String(deploy.to));
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let writes = 0;
+  page.on("request", event => { if (event.url() === `${freshEndpoint}/actions` && event.method() === "POST") writes++; });
   await page.route(`${freshEndpoint}/actions`, async intercepted => {
+    await pending;
     const response = await page.request.post(`${freshEndpoint}/actions`, {
       headers: { Origin: new URL(gameUrl).origin }, data: { revision: fresh.revision, action: staleAction },
     });
@@ -218,11 +223,17 @@ test("Conquest plays committed dice on the 320px chart and reopens the exact bot
     await intercepted.continue();
   }, { times: 1 });
   const stale = receive(page, `${freshEndpoint}/actions`, "POST");
-  await button(root, "Deploy troops").tap();
+  const submit = button(root, "Deploy troops");
+  try {
+    await submit.tap();
+    await expect(submit).toBeDisabled();
+    await submit.evaluate(control => (control as HTMLButtonElement).click());
+  } finally { release(); }
   const staleReply = await stale;
   expect(staleReply.status()).toBe(409);
   expect(await staleReply.json()).toEqual({ error: { code: "stale_room" } });
   await expect(page.getByText(/table is up to date/i)).toBeVisible();
+  expect(writes).toBe(1);
   await expect(picker(root, "Deploy to")).toHaveValue("");
   await expect(mark(root, deploy.to).locator(".cq-site-troops")).toHaveText(String(site(fresh, deploy.to).troops + 1));
 });
@@ -291,6 +302,22 @@ test("Conquest accepts the exact private invitation and passes control to seat t
     expect(await snapshot(await direct)).toEqual(committed);
     await expect(second).toHaveURL(gameUrl);
     await fitsPhone(second);
+
+    await expect(table(page).getByRole("heading", { name: "Chart Reader’s turn" })).toBeVisible();
+    await expect(mark(table(page), claim.id).locator(".cq-site-troops")).toHaveText(String(claim.troops + 1));
+    const leave = button(page, "Leave table");
+    await leave.tap();
+    const confirmation = page.getByRole("dialog", { name: "Leave table?" });
+    await expect(confirmation).toContainText("A bot will take your seat.");
+    await expect(confirmation).toContainText("Chart Reader will become the host.");
+    const departure = receive(page, `${endpoint}/exit`, "POST");
+    await button(confirmation, "Leave table").tap();
+    const exited = await departure;
+    expect(exited.ok()).toBe(true);
+    expect(await exited.json()).toEqual({ revision: committed.revision + 1 });
+    await expect(table(second).locator('.cq-seat[data-owner="0"]')).toContainText("Bot");
+    await expect(table(second).locator('.cq-seat[data-owner="1"]')).toContainText("Host");
+    expect((await page.request.get(endpoint)).status()).toBe(404);
   } finally {
     await peer.close();
   }

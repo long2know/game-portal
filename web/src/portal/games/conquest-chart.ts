@@ -74,6 +74,8 @@ function land(region: ConquestPosition["regions"][number], sites: Territory[]) {
   for (const [index, site] of sites.entries()) {
     const lift = index % 2 ? 34 : -36;
     wash.append(
+      svg("path", { class: "cq-pigment-wash", d: "M-65 14q19-22 46-17 18 2 32-6l39 9-14 17-44 12-37 1Z",
+        transform: `translate(${site.x} ${site.y + lift * .7}) rotate(${region.id * 11 - index * 9})` }),
       svg("path", { class: "cq-ridge", d: ridge[region.id % ridge.length],
         transform: `translate(${site.x + (index % 2 ? 29 : -25)} ${site.y + lift}) rotate(${(region.id - index) * 7})` }),
       svg("path", { class: "cq-dry-ink", d: "M-19 0l11-2m8 4 17-3m-10 9 12-1m-28 4 6-1",

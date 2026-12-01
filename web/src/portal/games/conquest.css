@@ -55,6 +55,8 @@
   border: 1px solid #504633; border-radius: 2px; background: #597674; box-shadow: inset 0 1px 5px #1c3d36;
 }
 .cq-atlas-ink, .cq-atlas-marks { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; }
+.cq-atlas::after { content: ""; position: absolute; inset: 0; background: var(--court-paper); opacity: .53; pointer-events: none; }
+.cq-atlas-marks { z-index: 1; }
 .cq-water { fill: #506f6a; }
 .cq-water-brush, .cq-water-light, .cq-ridge, .cq-dry-ink, .cq-shore-light { fill: none; stroke-linecap: round; }
 .cq-water-brush { stroke: #b6c0a3; stroke-opacity: .22; stroke-width: 2.4; }
@@ -71,6 +73,7 @@
 .cq-shoal { fill: #31534c; stroke: #9aae90; stroke-width: 9px; stroke-opacity: .5; }
 .cq-shore { fill: var(--cq-pigment, #bac192); stroke: #3a4738; stroke-width: 3px; }
 .cq-shore-light { stroke: #fcdfab; stroke-opacity: .62; stroke-width: 3px; }
+.cq-pigment-wash { fill: #f5e1b4; fill-opacity: .17; }
 .cq-ridge { stroke: #30473a; stroke-opacity: .33; stroke-width: 3.5px; }
 .cq-dry-ink { stroke: #ece9c4; stroke-opacity: .6; stroke-width: 4.5px; }
 .cq-island-name {

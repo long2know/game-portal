@@ -54,7 +54,7 @@ function guide() {
   return el("details", "cq-guide", el("summary", "", "How to play Conquest"),
     el("ol", "",
       el("li", "", el("strong", "", "Deploy. "), "Put all your reinforcements on territories you hold. Holding every site in a region earns its bonus on your next turn."),
-      el("li", "", el("strong", "", "Attack. "), "Pick a source, an adjacent enemy site and up to three dice. The highest dice are paired first; the defender wins ties. Each pair costs the losing side one troop. Dice sums are shown for reference, not used to decide losses."),
+      el("li", "", el("strong", "", "Attack. "), "Pick a source, an adjacent enemy site and up to three dice. The defender rolls up to three automatically. Pair the highest dice first; the defender wins ties. Each pair costs the losing side one troop. Dice sums are for reference only."),
       el("li", "", el("strong", "", "Occupy. "), "When you capture a site, move at least one troop into it before you can attack again. Always leave at least one troop behind."),
       el("li", "", el("strong", "", "Fortify or pass. "), "After ending your attacks, move troops once along a connected path you hold, or pass. Either ends your turn."),
       el("li", "", el("strong", "", "Win. "), "Take the whole chart, or hold the most territories after 120 turns. Tied leaders draw.")),
@@ -235,7 +235,7 @@ function view(send: (action: ConquestAction) => void): MatchView<ConquestPositio
     text(amountCaption, rolling ? "Attack dice" : deploy ? "Troops to deploy" : "Troops to move");
     text(confirm, confirmation[phase]);
     text(prompt, occupied ? `Move troops from ${siteName(occupied.from)} into ${siteName(occupied.to)} before continuing.` :
-      deploy ? `${troopCount(reinforcements)} left to deploy. Choose a territory you hold.` :
+      deploy ? `${troopCount(reinforcements)} left to deploy. ${b === undefined ? "Choose a territory you hold." : `Deploy to ${siteName(b)}.`}` :
         sources.length > 0 ? a === undefined ? "Choose a source territory." :
           b === undefined ? `From ${siteName(a)}: choose a destination. Tap the source again to clear it.` :
             `${siteName(a)} → ${siteName(b)}. Choose ${rolling ? "the number of dice" : "how many troops to move"}.` :
