@@ -12,7 +12,7 @@ Run one portal process per data directory. The `long2know/game-portal` Linux/amd
 | `GAME_PORTAL_PRODUCTION_IMAGE` | Published tag or digest; default `ghcr.io/long2know/game-portal:latest`. |
 | `GAME_PORTAL_PULL_POLICY` | `always` by default. Set to `never` only for a verified image already loaded locally. |
 | `GAME_PORTAL_IMAGE` | Local named-volume Compose build; default `game-portal:local`, no registry pull of the application image. |
-| `BUILD_VERSION`, `SOURCE_COMMIT` | Build-time identity (defaults `0.5.0` and `unknown`). Use a full SHA from a clean checkout; `/portal/api/version` and the OCI labels report it. |
+| `BUILD_VERSION`, `SOURCE_COMMIT` | Build-time identity (defaults `0.6.0` and `unknown`). Use a full SHA from a clean checkout; `/portal/api/version` and the OCI labels report it. |
 | `GamePortal__DataDirectory` | Directory holding the SQLite database and key ring. The image defaults to `/data`. |
 | `GamePortal__BehindHttpsProxy` | Defaults to `false`. Set `true` only behind a TLS edge that preserves `Host` and the path and has exclusive access to the HTTP upstream. |
 | `Mahjong__AllowHttpLoopbackOrigin` | Local quickstart only; allows HTTP from a matching loopback browser origin through Docker. Omit in production. |
@@ -322,7 +322,7 @@ Both gates run the shared portal smoke against their built artifacts and recover
 For local use, publish from a clean checkout with .NET SDK 10.0.404 (`net10.0`) and Node 26.13.1 after building the client with `npm --prefix web ci && npm --prefix web run build`:
 
 ```bash
-version=0.5.0
+version=0.6.0
 revision="$(git rev-parse HEAD)"
 publish="artifacts/publish-$revision"
 dotnet restore src/Mahjong.Server/Mahjong.Server.csproj -p:RestoreLockedMode=true
