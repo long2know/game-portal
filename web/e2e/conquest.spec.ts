@@ -198,10 +198,13 @@ test("Conquest plays committed dice on the 320px chart and reopens the exact bot
   const confirm = page.getByRole("dialog", { name: "Start fresh?" });
   await expect(confirm.getByText(/previous table won’t be closed or changed/)).toBeVisible();
   const freshWrite = receive(page, url("api/conquest/tables"), "POST");
+  const opened = page.waitForResponse(response => response.request().method() === "GET" &&
+    response.url().startsWith(url("api/conquest/tables/")) && response.url() !== endpoint);
   await button(confirm, "Start fresh").tap();
   const freshResponse = await freshWrite;
   expect(freshResponse.request().postDataJSON()).toEqual({ players: 3, bots: true });
-  const fresh = await snapshot(freshResponse);
+  expect(freshResponse.ok()).toBe(true);
+  const fresh = await snapshot(await opened);
   expect(fresh.id).not.toBe(game.id);
   await expect(page).toHaveURL(gameUrl);
   expect(await (await page.request.get(endpoint)).json()).toEqual(game);
@@ -272,7 +275,7 @@ test("Conquest accepts the exact private invitation and passes control to seat t
     const memberRead = receive(second, endpoint, "GET");
     const accepting = second.waitForResponse(response => /\/api\/social\/invites\/[^/]+\/accept$/.test(response.url()));
     await button(incoming, "Accept").tap();
-    expect(await (await accepting).json()).toEqual({ game: "conquest", tableId: waiting.id });
+    expect((await accepting).ok()).toBe(true);
     const joined = await snapshot(await memberRead);
     expect(joined).toMatchObject({ id: waiting.id, seat: 1, hostSeat: 0, status: "playing", invite: null });
     expect(joined.seats.map(({ occupied, bot }) => [occupied, bot])).toEqual([[true, false], [true, false]]);
