@@ -115,8 +115,8 @@ export class Multiplayer<P, A extends object> {
     });
     this.setupPanel = options.study ? el("div", "setup", this.setup, options.study) : this.setup;
     this.status.setAttribute("role", "status");
-    this.match = el("div", "feature-stack", this.status, this.share.root, this.watch.trigger, this.waiting, this.view.root,
-      this.restart);
+    this.match = el("div", "feature-stack", this.status, this.share.root, this.waiting, this.view.root,
+      this.watch.trigger, this.restart);
     host.main.append(this.frame.root);
     this.frame.root.append(this.setupPanel, this.match, this.retry);
     if (options.guide) this.frame.root.append(options.guide);
