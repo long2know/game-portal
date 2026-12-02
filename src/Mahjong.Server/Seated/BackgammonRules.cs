@@ -38,7 +38,7 @@ internal static class BackgammonRules
         var other = 1 - seat;
         if (!humans.Contains(other)) checkpoint = BackgammonGame.PlayBotTurn(checkpoint, other, Die, stop);
         var view = BackgammonGame.View(checkpoint, seat);
-        return new(checkpoint, view, view.Winner.HasValue);
+        return new(checkpoint, view, view.Winner is { } winner ? new([winner]) : null);
     }
 
     private static bool ReadAction(JsonElement body, out BackgammonAction action)

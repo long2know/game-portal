@@ -20,6 +20,7 @@ internal sealed class Peer(PlayerCredential credential)
     public PlayerCredential Credential { get; } = credential;
     public Guid GuestId => Credential.PlayerId;
     public string? RoomId { get; set; }
+    public Guid ActivityScope { get; set; }
     public bool IsClosing => Volatile.Read(ref _termination) is not null;
 
     public void Send(object message)

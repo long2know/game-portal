@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Mahjong.Server.Mail;
+using Mahjong.Server.Stats;
 
 namespace Mahjong.Server.Accounts;
 
@@ -19,6 +20,7 @@ internal static class AccountApi
         routes.MapPost("/code", CodeAsync).RequireRateLimiting(SendRate);
         routes.MapPost("/verify", VerifyAsync).RequireRateLimiting(VerifyRate);
         routes.MapPost("/sign-out", SignOutAsync).RequireRateLimiting("mutate");
+        StatsApi.Map(app);
     }
 
     private static async Task<IResult> SessionAsync(HttpContext context, ServerOptions options, AccountService accounts,

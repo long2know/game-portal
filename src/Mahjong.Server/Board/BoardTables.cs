@@ -4,6 +4,7 @@ using JadeCourt.Chess;
 using JadeCourt.Games;
 using Mahjong.Server.Accounts;
 using Mahjong.Server.Social;
+using Mahjong.Server.Stats;
 using Microsoft.EntityFrameworkCore;
 
 namespace Mahjong.Server.Board;
@@ -75,6 +76,13 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
         var member = NewMember(table, guest.Id, 0, utc);
         table.Members.Add(member);
         db.BoardTables.Add(table);
+        if (initial is not null)
+        {
+            var unit = StatsUnit.Table(table.Game, table.Id);
+            await PlayerStats.StartAsync(db, unit, [guest.Id], stop);
+            if (initial.Position.Status == "finished")
+                await PlayerStats.FinishAsync(db, unit, new(initial.Position.Winners), [(0, guest.Id)], stop);
+        }
         await db.SaveChangesAsync(stop);
         await transaction.CommitAsync(stop);
         member.Guest = guest;
@@ -151,6 +159,14 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
             using var handoff = receipt is null ? null : await admission!.StageAsync(db, receipt, stop);
             var member = NewMember(table, guest.Id, seat, utc);
             db.BoardMemberships.Add(member);
+            if (position is not null)
+            {
+                var unit = StatsUnit.Table(table.Game, table.Id);
+                var roster = table.Members.Append(member).ToArray();
+                await PlayerStats.StartAsync(db, unit, roster.Select(m => m.GuestId).ToArray(), stop);
+                if (position.Status == "finished")
+                    await PlayerStats.FinishAsync(db, unit, new(position.Winners), StatSeats(roster), stop);
+            }
             await db.SaveChangesAsync(stop);
             await transaction.CommitAsync(stop);
             if (handoff is not null)
@@ -198,7 +214,7 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
             .Select(m => m.TableId).FirstOrDefaultAsync(stop);
     }
 
-    public async Task<BoardTable> MoveAsync(Guid guest, string id, long revision, string moveId, CancellationToken stop)
+    public async Task<BoardTable> MoveAsync(Guid guest, Guid? session, string id, long revision, string moveId, CancellationToken stop)
     {
         await using var db = await factory.CreateDbContextAsync(stop);
         var table = await ForMemberAsync(db, guest, id, stop);
@@ -225,7 +241,13 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
             _ => throw EngineFault(game, "invalid rated Chess result")
         } : null;
         var rating = await CommitChangeAsync(db, table,
-            utc => CommitAsync(db, table, next.Checkpoint, table.HostSeatOverride, utc, stop), outcome, stop);
+            utc => CommitAsync(db, table, next.Checkpoint, table.HostSeatOverride, utc, stop), async () =>
+            {
+                var unit = StatsUnit.Table(table.Game, table.Id);
+                await PlayerStats.ActionAsync(db, unit, guest, session, time, stop: stop);
+                if (next.Position.Status == "finished")
+                    await PlayerStats.FinishAsync(db, unit, new(next.Position.Winners), StatSeats(table.Members), stop);
+            }, outcome, stop);
         return Project(table, seat, next.Position, table.Revision + 1, new(table.Revision, [.. steps]), rating);
     }
 
@@ -250,8 +272,9 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
             if (!humans.Contains(successor)) throw new PortalFault(400, "invalid_request");
         }
         var hostSeatOverride = nextHostSeat ?? (table.HostSeatOverride == seat ? null : table.HostSeatOverride);
-        if (game is not null && humans.Count > 0)
-            checkpoint = FinishTurn(game, checkpoint!, position!, table.Players, humans, table.BotDifficulty, null, stop).Checkpoint;
+        var next = game is not null && humans.Count > 0
+            ? FinishTurn(game, checkpoint!, position!, table.Players, humans, table.BotDifficulty, null, stop) : null;
+        if (next is not null) checkpoint = next.Checkpoint;
 
         await using var transaction = await db.Database.BeginTransactionAsync(stop);
         var utc = time.GetUtcNow();
@@ -261,11 +284,20 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
         if (!committed || await db.BoardMemberships.Where(m => m.TableId == id && m.Seat == seat && m.GuestId == guest)
                 .ExecuteDeleteAsync(stop) != 1)
             throw Stale();
+        if (game is not null)
+        {
+            var unit = StatsUnit.Table(table.Game, table.Id);
+            await PlayerStats.LeaveAsync(db, unit, guest, stop: stop);
+            if (next?.Position is { Status: "finished" } final)
+                await PlayerStats.FinishAsync(db, unit, new(final.Winners),
+                    StatSeats(table.Members.Where(m => m.Seat != seat)), stop);
+            await db.SaveChangesAsync(stop);
+        }
         await transaction.CommitAsync(stop);
         return table.Revision + 1;
     }
 
-    public async Task<BoardTable> EndAsync(Guid guest, string id, long revision, bool resign, CancellationToken stop)
+    public async Task<BoardTable> EndAsync(Guid guest, Guid? session, string id, long revision, bool resign, CancellationToken stop)
     {
         await using var db = await factory.CreateDbContextAsync(stop);
         var table = await ForMemberAsync(db, guest, id, stop);
@@ -285,7 +317,17 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
         var seat = table.Members.Single(m => m.GuestId == guest).Seat;
         var outcome = resign && table.Rated ? new RatedOutcome("resignation", 1 - seat) : null;
         var rating = await CommitChangeAsync(db, table,
-            utc => CommitEndAsync(db, table, reason, seat, table.HostSeatOverride, utc, stop), outcome, stop);
+            utc => CommitEndAsync(db, table, reason, seat, table.HostSeatOverride, utc, stop), async () =>
+            {
+                if (position is null) return;
+                var unit = StatsUnit.Table(table.Game, table.Id);
+                if (resign)
+                {
+                    await PlayerStats.ActionAsync(db, unit, guest, session, time, stop: stop);
+                    await PlayerStats.FinishAsync(db, unit, new([1 - seat]), StatSeats(table.Members), stop);
+                }
+                else await PlayerStats.RetireAsync(db, unit, stop);
+            }, outcome, stop);
         table.EndReason = reason;
         table.EndedBySeat = seat;
         return Project(table, seat, position, table.Revision + 1, rating: rating);
@@ -293,18 +335,17 @@ internal sealed class BoardTables(IDbContextFactory<MahjongDb> factory, BoardReg
 
     private sealed record RatedOutcome(string Cause, int? WinnerSeat);
 
-    private async Task<ChessRatingResult?> CommitChangeAsync(MahjongDb db, BoardTableRow table,
-        Func<DateTimeOffset, Task<bool>> commit, RatedOutcome? outcome, CancellationToken stop)
-    {
-        if (outcome is null)
-        {
-            if (!await commit(time.GetUtcNow())) throw Stale();
-            return null;
-        }
+    private static IEnumerable<(int Seat, Guid Player)> StatSeats(IEnumerable<BoardMembershipRow> members) =>
+        members.Select(m => (m.Seat, m.GuestId));
 
+    private async Task<ChessRatingResult?> CommitChangeAsync(MahjongDb db, BoardTableRow table,
+        Func<DateTimeOffset, Task<bool>> commit, Func<Task> stageStats, RatedOutcome? outcome, CancellationToken stop)
+    {
         await using var transaction = await db.Database.BeginTransactionAsync(stop);
         if (!await commit(time.GetUtcNow())) throw Stale();
-        var rating = await ChessRatings.RecordAsync(db, table, outcome.Cause, outcome.WinnerSeat, stop);
+        await stageStats();
+        var rating = outcome is null ? null : await ChessRatings.RecordAsync(db, table, outcome.Cause, outcome.WinnerSeat, stop);
+        if (outcome is null) await db.SaveChangesAsync(stop);
         await transaction.CommitAsync(stop);
         return rating;
     }

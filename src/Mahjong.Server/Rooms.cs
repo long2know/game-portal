@@ -4,6 +4,7 @@ using System.Text.Json;
 using Mahjong.Rules;
 using Mahjong.Server.Accounts;
 using Mahjong.Server.Social;
+using Mahjong.Server.Stats;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
@@ -58,7 +59,8 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
         public long DueTicks = due;
     }
 
-    private sealed record Loaded(RoomRow Row, RoomCheckpoint Checkpoint, bool TimerChanged);
+    private sealed record Loaded(RoomRow Row, RoomCheckpoint Checkpoint, bool TimerChanged,
+        MahjongStats.HandFinish? TimerFinish = null);
 
     private Task<T> Run<T>(string? roomId, Func<Task<T>> work, bool bounded = true) =>
         roomId is not null && _slots.TryGetValue(roomId, out var slot)
@@ -80,7 +82,13 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
         foreach (var row in rows.Where(row => row.ExpiresAtTicks > utc.UtcTicks))
         {
             var checkpoint = RoomCheckpoint.Read(row);
-            if (Advance(checkpoint, utc)) checkpoint.Store(row);
+            var before = checkpoint.Game;
+            if (Advance(checkpoint, utc))
+            {
+                if (options.PortalEnabled && MahjongStats.CaptureFinish(checkpoint, before) is { } final)
+                    await final.StageAsync(db, cancellationToken);
+                checkpoint.Store(row);
+            }
             for (var seat = 0; seat < checkpoint.Seats.Length; seat++)
                 if (checkpoint.Seats[seat].GuestId is { } guest)
                     known.Add(guest, (row.Id, seat));
@@ -176,6 +184,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
                     var room = live.Checkpoint;
                     room.Seats[member.Seat] = room.Seats[member.Seat] with { DisplayName = name };
                     room.TouchRevision();
+                    if (live.TimerFinish is { } final) await final.StageAsync(db);
                     room.Store(live.Row);
                 }
             }
@@ -298,6 +307,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
                     return false;
                 }
                 Touch(live.Row, utc);
+                if (live.TimerFinish is { } final) await final.StageAsync(db);
                 if (live.TimerChanged) live.Checkpoint.Store(live.Row);
                 await db.SaveChangesAsync();
                 Register(live.Row, live.Checkpoint);
@@ -372,6 +382,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
         var attach = false;
         var leave = false;
         var delete = false;
+        GameState? before = null;
         if (intent?.Op is "createRoom" or "joinRoom")
         {
             (code, live, seat) = await AdmitAsync(db, peer.GuestId, intent, utc);
@@ -385,6 +396,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
             else
             {
                 var room = live.Checkpoint;
+                before = room.Game;
                 if (!IsAttached(peer, room.Id)) code = "invalid_state";
                 else
                 {
@@ -417,6 +429,9 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
 
         var tracking = live?.Checkpoint;
         var ack = Acknowledgement.For(requestId, code, seat.HasValue ? tracking : null);
+        if (live?.TimerFinish is { } final) await final.StageAsync(db);
+        if (options.PortalEnabled && code is null && tracking is not null && !attach)
+            await MahjongStats.StageCommandAsync(db, tracking, before, peer, intent!, delete, time);
         if (live is not null && !delete)
         {
             if (code is null) Touch(live.Row, utc);
@@ -719,7 +734,10 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
             return null;
         }
         var room = RoomCheckpoint.Read(row);
-        return new Loaded(row, room, advance && Advance(room, utc));
+        var before = room.Game;
+        var changed = advance && Advance(room, utc);
+        var finish = changed && options.PortalEnabled ? MahjongStats.CaptureFinish(room, before) : null;
+        return new Loaded(row, room, changed, finish);
     }
 
     private static async Task<MembershipRow?> LiveMembershipAsync(MahjongDb db, Guid guestId, DateTimeOffset utc)
@@ -779,6 +797,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
             previous.RoomId = null;
             previous.Close(4001, "superseded");
         }
+        if (peer.RoomId != roomId) peer.ActivityScope = Guid.NewGuid();
         peer.RoomId = roomId;
         _attached[peer.GuestId] = peer;
     }
@@ -849,6 +868,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
                 var utc = time.GetUtcNow();
                 if (await LoadAsync(db, id, utc) is { TimerChanged: true } live)
                 {
+                    if (live.TimerFinish is { } final) await final.StageAsync(db);
                     live.Checkpoint.Store(live.Row);
                     await db.SaveChangesAsync();
                     Register(live.Row, live.Checkpoint);
@@ -874,6 +894,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
         await db.Receipts.Where(r => r.ExpiresAtTicks <= cutoff).ExecuteDeleteAsync();
         await db.BoardTables.Where(table => table.ExpiresAtTicks <= utc.UtcTicks).ExecuteDeleteAsync();
         await db.SeatedTables.Where(table => table.ExpiresAtTicks <= utc.UtcTicks).ExecuteDeleteAsync();
+        if (options.PortalEnabled) await PlayerStats.PruneAsync(db);
         if (socialPresence is not null)
             await db.SocialInvites.Where(invite => invite.ExpiresAtTicks <= utc.UtcTicks).ExecuteDeleteAsync();
         await AccountPersistence.PruneAsync(db, effectiveNow);

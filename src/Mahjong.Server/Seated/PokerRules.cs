@@ -63,7 +63,8 @@ internal static class PokerRules
         }
         using var buffer = new MemoryStream();
         HoldemServerPersistence.WriteCheckpoint(table, buffer);
-        return new(Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length), view, view.MatchWinnerSeat.HasValue);
+        return new(Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length), view,
+            view.MatchWinnerSeat is { } winner ? new([winner]) : null);
     }
 
     private static HoldemTable Load(string checkpoint)

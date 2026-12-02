@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json.Serialization;
 using Mahjong.Server.Social;
+using Mahjong.Server.Stats;
 using Microsoft.EntityFrameworkCore;
 
 namespace Mahjong.Server.Seated;
@@ -11,9 +12,9 @@ internal sealed record SeatedTable(string Id, long Revision, string Status, int 
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EndReason,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? DefaultNextHostSeat);
 
-internal sealed record SeatedTurn(string Checkpoint, object Position, bool Finished = false)
+internal sealed record SeatedTurn(string Checkpoint, object Position, StatsResult? Result = null)
 {
-    public string Status => Finished ? "finished" : "playing";
+    public string Status => Result is null ? "playing" : "finished";
 }
 
 internal sealed record SeatedRules(string Game, int MinPlayers, int MaxPlayers,
@@ -58,6 +59,7 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
         var member = NewMember(table.Id, guest.Id, 0, utc.UtcTicks);
         table.Members.Add(member);
         db.SeatedTables.Add(table);
+        if (initial is not null) await StageStartAsync(db, table, initial, table.Members, stop);
         await db.SaveChangesAsync(stop);
         await transaction.CommitAsync(stop);
         member.Guest = guest;
@@ -119,6 +121,7 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
             var joinedAt = Math.Max(utc.UtcTicks, table.Members.Max(m => m.JoinedAtTicks) + 1);
             var member = NewMember(table.Id, guest.Id, seat, joinedAt);
             db.SeatedMemberships.Add(member);
+            if (initial is not null) await StageStartAsync(db, table, initial, [.. table.Members, member], stop);
             await db.SaveChangesAsync(stop);
             await transaction.CommitAsync(stop);
             if (handoff is not null)
@@ -159,8 +162,8 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
             .Select(m => m.TableId).FirstOrDefaultAsync(stop);
     }
 
-    public async Task<SeatedTable> ChangeAsync(SeatedRules rules, Guid guest, string id, long revision, SeatedCommand command,
-        CancellationToken stop)
+    public async Task<SeatedTable> ChangeAsync(SeatedRules rules, Guid guest, Guid? session, string id, long revision,
+        SeatedCommand command, CancellationToken stop)
     {
         await using var db = await factory.CreateDbContextAsync(stop);
         var (table, seat) = await ForMemberAsync(db, rules.Game, guest, id, stop);
@@ -169,7 +172,14 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
         var checkpoint = CheckedCheckpoint(table.Checkpoint);
         var humans = table.Members.Select(m => m.Seat).ToHashSet();
         var next = Compute(humans.Count < table.Players, () => command(checkpoint, seat, humans, stop));
+        await using var transaction = await db.Database.BeginTransactionAsync(stop);
         if (!await CommitAsync(db, table, next.Status, next.Checkpoint, time.GetUtcNow(), stop)) throw Stale();
+        var unit = StatsUnit.Seated(table.Game, table.Id);
+        await PlayerStats.ActionAsync(db, unit, guest, session, time, stop);
+        if (next.Result is { } result)
+            await PlayerStats.FinishAsync(db, unit, result, StatSeats(table.Members), stop);
+        await db.SaveChangesAsync(stop);
+        await transaction.CommitAsync(stop);
         return Project(table, seat, revision + 1, next.Status, next.Position);
     }
 
@@ -179,6 +189,7 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
         var (table, seat) = await ForMemberAsync(db, rules.Game, guest, id, stop);
         RequireOpen(table, revision);
         var position = table.Checkpoint is { } checkpoint ? rules.View(CheckedCheckpoint(checkpoint), seat, false) : null;
+        await using var transaction = await db.Database.BeginTransactionAsync(stop);
         var utc = time.GetUtcNow();
         var expires = ExpiresAt(utc, "closed");
         if (await AtRevision(db, table, utc).ExecuteUpdateAsync(setters => setters
@@ -188,6 +199,12 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
                 .SetProperty(t => t.InviteCode, (string?)null)
                 .SetProperty(t => t.ExpiresAtTicks, expires), stop) != 1)
             throw Stale();
+        if (position is not null)
+        {
+            await PlayerStats.RetireAsync(db, StatsUnit.Seated(table.Game, table.Id), stop);
+            await db.SaveChangesAsync(stop);
+        }
+        await transaction.CommitAsync(stop);
         return Project(table, seat, revision + 1, "closed", position, "left");
     }
 
@@ -206,6 +223,7 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
         var hostSeatOverride = nextHostSeat ?? (table.HostSeatOverride == seat ? null : table.HostSeatOverride);
         var status = remaining.Length == 0 ? "closed" : table.Status;
         var checkpoint = table.Checkpoint;
+        StatsResult? result = null;
         if (status == "playing")
         {
             var humans = remaining.Select(m => m.Seat).ToHashSet();
@@ -213,6 +231,7 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
                 HostSeat(hostSeatOverride, remaining), humans, stop));
             status = next.Status;
             checkpoint = next.Checkpoint;
+            result = next.Result;
         }
 
         await using var transaction = await db.Database.BeginTransactionAsync(stop);
@@ -231,6 +250,14 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
             || await db.SeatedMemberships.Where(m => m.TableId == id && m.Seat == seat && m.GuestId == guest)
                 .ExecuteDeleteAsync(stop) != 1)
             throw Stale();
+        if (table.Checkpoint is not null)
+        {
+            var unit = StatsUnit.Seated(table.Game, table.Id);
+            await PlayerStats.LeaveAsync(db, unit, guest, stop: stop);
+            if (result is not null)
+                await PlayerStats.FinishAsync(db, unit, result, StatSeats(remaining), stop);
+            await db.SaveChangesAsync(stop);
+        }
         await transaction.CommitAsync(stop);
         return revision + 1;
     }
@@ -241,6 +268,18 @@ internal sealed class SeatedTables(IDbContextFactory<MahjongDb> factory, TimePro
         if (table.Status == "closed") throw new PortalFault(400, "room_closed");
         if (table.Status == "finished") throw new PortalFault(400, "game_finished");
     }
+
+    private static async Task StageStartAsync(MahjongDb db, SeatedTableRow table, SeatedTurn start,
+        ICollection<SeatedMembershipRow> roster, CancellationToken stop)
+    {
+        var unit = StatsUnit.Seated(table.Game, table.Id);
+        await PlayerStats.StartAsync(db, unit, roster.Select(m => m.GuestId).ToArray(), stop);
+        if (start.Result is { } result)
+            await PlayerStats.FinishAsync(db, unit, result, StatSeats(roster), stop);
+    }
+
+    private static IEnumerable<(int Seat, Guid Player)> StatSeats(IEnumerable<SeatedMembershipRow> members) =>
+        members.Select(m => (m.Seat, m.GuestId));
 
     private SeatedTurn Compute(bool bots, Func<SeatedTurn> transition)
     {

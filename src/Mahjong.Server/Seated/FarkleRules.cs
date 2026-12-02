@@ -44,7 +44,7 @@ internal static class FarkleRules
             catch (InvalidOperationException ex) { throw new InvalidDataException("Farkle bot chose an illegal action.", ex); }
         }
         var finished = game.Phase == FarklePhase.Finished;
-        return new(game.Save(), Project(game, seat, playing: !finished), finished);
+        return new(game.Save(), Project(game, seat, playing: !finished), finished ? new(game.Winners()) : null);
     }
 
     private static object View(string checkpoint, int seat, bool playing) =>

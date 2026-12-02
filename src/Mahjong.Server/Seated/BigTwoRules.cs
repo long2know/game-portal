@@ -34,7 +34,7 @@ internal static class BigTwoRules
     {
         if (humans.Count < BigTwoGame.SeatCount) checkpoint = BigTwoGame.PlayBots(checkpoint, humans.Contains, stop);
         var view = BigTwoGame.View(checkpoint, seat);
-        return new(checkpoint, view, view.WinnerSeat.HasValue);
+        return new(checkpoint, view, view.WinnerSeat is { } winner ? new([winner]) : null);
     }
 
     private static bool ReadAction(JsonElement body, out BigTwoAction action)

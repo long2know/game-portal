@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Mahjong.Server.Stats;
 using JadeCourt.Games.Harbors;
 
 namespace Mahjong.Server.Seated;
@@ -35,7 +36,7 @@ internal static class HarborsRules
     {
         if (humans.Count < HarborsGame.SeatCount) checkpoint = HarborsGame.PlayBotsUntil(checkpoint, humans.Contains, stop);
         var view = HarborsGame.View(checkpoint, seat);
-        return new(checkpoint, view, view.Phase == "finished");
+        return new(checkpoint, view, view.Phase == "finished" ? StatsResult.FromWinner(view.WinnerSeat) : null);
     }
 
     private static bool ReadAction(JsonElement body, out HarborsAction action)

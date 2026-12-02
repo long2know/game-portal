@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Mahjong.Server.Stats;
 using JadeCourt.Games.Conquest;
 
 namespace Mahjong.Server.Seated;
@@ -36,7 +37,7 @@ internal static class ConquestRules
     {
         checkpoint = ConquestGame.PlayBotsUntil(checkpoint, humans.Contains, stop);
         var view = ConquestGame.View(checkpoint, seat);
-        return new(checkpoint, view, view.Phase == "finished");
+        return new(checkpoint, view, view.Phase == "finished" ? StatsResult.FromWinner(view.WinnerSeat) : null);
     }
 
     private static bool ReadAction(JsonElement body, out ConquestAction action)

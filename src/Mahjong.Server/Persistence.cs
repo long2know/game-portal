@@ -3,6 +3,7 @@ using Mahjong.Server.Board;
 using Mahjong.Server.Seated;
 using Mahjong.Server.Social;
 using Mahjong.Server.Solo;
+using Mahjong.Server.Stats;
 using Microsoft.EntityFrameworkCore;
 
 namespace Mahjong.Server;
@@ -72,6 +73,9 @@ internal sealed class MahjongDb(DbContextOptions<MahjongDb> options) : DbContext
     public DbSet<AccountSessionRow> AccountSessions => Set<AccountSessionRow>();
     public DbSet<AccountChallengeRow> AccountChallenges => Set<AccountChallengeRow>();
     public DbSet<AccountKeyRow> AccountKeys => Set<AccountKeyRow>();
+    public DbSet<PlayerGameStatsRow> PlayerGameStats => Set<PlayerGameStatsRow>();
+    public DbSet<PlayerStatUnitRow> PlayerStatUnits => Set<PlayerStatUnitRow>();
+    public DbSet<PublishedPlayerStatsRow> PublishedPlayerStats => Set<PublishedPlayerStatsRow>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -109,6 +113,7 @@ internal sealed class MahjongDb(DbContextOptions<MahjongDb> options) : DbContext
         SeatedPersistence.Configure(builder);
         SocialPersistence.Configure(builder);
         AccountPersistence.Configure(builder);
+        PlayerStats.Configure(builder);
         builder.Entity<SoloSaveRow>(save =>
         {
             save.ToTable("SoloSaves");

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Mahjong.Server.Accounts;
 using static Mahjong.Server.PortalApi;
 
 namespace Mahjong.Server.Seated;
@@ -32,7 +33,8 @@ internal static class SeatedApi
                 if (!IsKey(id)) return Missing();
                 if (await HttpApi.ReadJsonAsync(context, body => ReadAction(body, parse)) is not { } request)
                     return Invalid();
-                return Json(await tables.ChangeAsync(rules, guest.Id, id, request.Revision,
+                return Json(await tables.ChangeAsync(rules, guest.Id, AccountIdentity.Current(context).Credential?.SessionId,
+                    id, request.Revision,
                     (checkpoint, seat, humans, token) => apply(checkpoint, seat, humans, request.Action, token), stop));
             })).RequireRateLimiting(Write);
         routes.MapPost("/tables/{id}/exit", (string id, HttpContext context, SeatedTables tables) =>
@@ -55,7 +57,8 @@ internal static class SeatedApi
                 {
                     if (!IsKey(id)) return Missing();
                     return await HttpApi.ReadJsonAsync(context, ReadRevision) is { } request
-                        ? Json(await tables.ChangeAsync(rules, guest.Id, id, request.Revision, next, stop)) : Invalid();
+                        ? Json(await tables.ChangeAsync(rules, guest.Id, AccountIdentity.Current(context).Credential?.SessionId,
+                            id, request.Revision, next, stop)) : Invalid();
                 })).RequireRateLimiting(Write);
     }
 

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Mahjong.Server.Stats;
 using JadeCourt.Games.Hanafuda;
 
 namespace Mahjong.Server.Seated;
@@ -42,7 +43,7 @@ internal static class KoiKoiRules
         var other = 1 - seat;
         if (!humans.Contains(other)) checkpoint = KoiKoiGame.PlayBotTurn(checkpoint, other, stop);
         var view = KoiKoiGame.View(checkpoint, seat);
-        return new(checkpoint, view, view.Phase == "finished");
+        return new(checkpoint, view, view.Phase == "finished" ? StatsResult.FromWinner(view.MatchWinnerSeat) : null);
     }
 
     private static bool ReadAction(JsonElement body, out KoiKoiAction action)

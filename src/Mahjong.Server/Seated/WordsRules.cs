@@ -34,7 +34,7 @@ internal static class WordsRules
             catch (InvalidOperationException ex) { throw new InvalidDataException("The Words bot rejected its own move.", ex); }
             after = Engine.View(checkpoint, seat);
         }
-        return new(checkpoint, after, after.Status == "finished");
+        return new(checkpoint, after, after.Status == "finished" ? new(after.Winners) : null);
     }
 
     private static object View(string checkpoint, int seat, bool playing)

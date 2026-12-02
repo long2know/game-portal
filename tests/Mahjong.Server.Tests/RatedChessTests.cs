@@ -78,6 +78,7 @@ public sealed class RatedChessTests
         Assert.True(JsonElement.DeepEquals(before, await Read(black, path)));
         Assert.Equal(0, await Number(server, "SELECT count(*) FROM ChessRatings"));
         Assert.Equal(0, await Number(server, "SELECT count(*) FROM ChessRatingResults"));
+        PlayerStatsTests.Score(await Read(black, "/api/account/stats"), "chess", 1, 0, 0, 0, 0);
         await Sql(server, "DROP TRIGGER RejectSecondChessRating");
 
         var responses = await Task.WhenAll(Move(black, path, 4, "d8h4"), Move(black, path, 4, "d8h4"));
@@ -94,6 +95,8 @@ public sealed class RatedChessTests
         var receipt = Result(finished, "checkmate", 1, 1200, 1200, -16);
         await Rating(white, 1184, 1);
         await Rating(black, 1216, 1);
+        PlayerStatsTests.Score(await Read(white, "/api/account/stats"), "chess", 1, 1, 0, 1, 0);
+        PlayerStatsTests.Score(await Read(black, "/api/account/stats"), "chess", 1, 1, 1, 0, 0);
         Assert.Equal(1, await Number(server, "SELECT count(*) FROM ChessRatingResults WHERE TableId = $id", waiting.Text("id")));
         await Fault(guest.Request(HttpMethod.Get, path), HttpStatusCode.NotFound, "room_not_found");
 
@@ -211,6 +214,8 @@ public sealed class RatedChessTests
         Result(step, "draw", null, 1216, 1184, -1);
         await Rating(white, 1215, 2);
         await Rating(black, 1185, 2);
+        PlayerStatsTests.Score(await Read(white, "/api/account/stats"), "chess", 2, 2, 1, 0, 1);
+        PlayerStatsTests.Score(await Read(black, "/api/account/stats"), "chess", 2, 2, 0, 1, 1);
 
         var casual = await Start(white, black, rated: false);
         path = TablePath(casual);

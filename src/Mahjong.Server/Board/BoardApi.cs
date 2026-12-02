@@ -44,7 +44,8 @@ internal static class BoardApi
             {
                 if (!IsKey(id)) return Missing();
                 return await HttpApi.ReadJsonAsync(context, ReadMove) is { } request
-                    ? Json(await tables.MoveAsync(guest.Id, id, request.Revision, request.MoveId, stop)) : Invalid();
+                    ? Json(await tables.MoveAsync(guest.Id, AccountIdentity.Current(context).Credential?.SessionId,
+                        id, request.Revision, request.MoveId, stop)) : Invalid();
             })).RequireRateLimiting(Write);
         routes.MapPost("/tables/{id}/leave", (string id, HttpContext context, BoardTables tables) =>
             EndAsync(id, context, tables, resign: false)).RequireRateLimiting(Write);
@@ -68,7 +69,8 @@ internal static class BoardApi
         {
             if (!IsKey(id)) return Missing();
             return await HttpApi.ReadJsonAsync(context, ReadRevision) is { } request
-                ? Json(await tables.EndAsync(guest.Id, id, request.Revision, resign, stop)) : Invalid();
+                ? Json(await tables.EndAsync(guest.Id, AccountIdentity.Current(context).Credential?.SessionId,
+                    id, request.Revision, resign, stop)) : Invalid();
         });
 
     private static StartRequest? ReadStart(JsonElement body)

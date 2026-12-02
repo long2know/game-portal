@@ -1,5 +1,6 @@
 using System.Text.Json;
 using JadeCourt.Solo;
+using Mahjong.Server.Accounts;
 using static Mahjong.Server.PortalApi;
 
 namespace Mahjong.Server.Solo;
@@ -19,7 +20,8 @@ internal static class SoloApi
                 ? Json(await tables.DealAsync(guest.Id, game, variant, stop)) : Invalid())).RequireRateLimiting(Write);
         routes.MapPost("/moves", (string game, HttpContext context, SoloTables tables) => ForGuestAsync(context, true,
             async (guest, stop) => await HttpApi.ReadJsonAsync(context, body => ReadMove(game, body)) is { } request
-                ? Json(await tables.MoveAsync(guest.Id, game, request.Revision, request.Action, stop)) : Invalid()))
+                ? Json(await tables.MoveAsync(guest.Id, AccountIdentity.Current(context).Credential?.SessionId,
+                    game, request.Revision, request.Action, stop)) : Invalid()))
             .RequireRateLimiting(Write);
     }
 
