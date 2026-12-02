@@ -8,6 +8,7 @@ import { button, el, text } from "../dom";
 import { readInvite } from "../host";
 import type { PortalHost } from "../host";
 import { rememberTable, tableEntry } from "../invite-handoff";
+import { watchSharing } from "../watch-share-entry";
 import { expired, field, gameFrame, invitationField, messageFor } from "./shared";
 
 type Game = "holdem" | "word-tiles" | "farkle" | "backgammon" | "big-two" | "koi-koi" | "jade-harbors" | "conquest";
@@ -39,6 +40,7 @@ export class Multiplayer<P, A extends object> {
   private readonly json;
   private readonly path;
   private readonly view;
+  private readonly watch;
   private readonly share = invitationField(opener => this.host.social.open(opener, true));
   private readonly confirm = new Confirmation();
   private readonly name = el("input");
@@ -69,6 +71,7 @@ export class Multiplayer<P, A extends object> {
   constructor(private readonly host: PortalHost, private readonly options: Options<P, A>) {
     this.acceptedId = tableEntry(host.mount, options.game)?.tableId;
     this.frame = gameFrame(options.game, "Jade Court table");
+    this.watch = watchSharing(host.mount, options.game);
     const title = el("div", "seated-title");
     this.frame.heading.before(title);
     title.append(this.frame.heading, this.leave);
@@ -112,7 +115,7 @@ export class Multiplayer<P, A extends object> {
     });
     this.setupPanel = options.study ? el("div", "setup", this.setup, options.study) : this.setup;
     this.status.setAttribute("role", "status");
-    this.match = el("div", "feature-stack", this.status, this.share.root, this.waiting, this.view.root,
+    this.match = el("div", "feature-stack", this.status, this.share.root, this.watch.trigger, this.waiting, this.view.root,
       this.restart);
     host.main.append(this.frame.root);
     this.frame.root.append(this.setupPanel, this.match, this.retry);
@@ -140,6 +143,7 @@ export class Multiplayer<P, A extends object> {
 
   private show(): void {
     const table = this.current;
+    this.watch.update(table && table.status !== "closed" && table.seat === table.hostSeat ? table.id : undefined, this.online && !this.busy);
     const openSeat = table?.seats.some(seat => !seat.occupied);
     this.host.social.update({ ready: !!table || !!this.guest && this.online && !this.busy && !this.acceptedId,
       busy: !!table && isLive(table),

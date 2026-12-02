@@ -203,7 +203,7 @@ export class TableView {
 
   constructor(private readonly game: BoardId, private readonly href: string, send: (move: Move) => void,
     retry: () => void, newGame: () => void, private readonly end: (table: Table, action: "exit" | "resign", nextHostSeat?: number) => void,
-    invitePlayers: (opener: HTMLButtonElement) => void) {
+    invitePlayers: (opener: HTMLButtonElement) => void, watchShare: HTMLButtonElement) {
     this.heading = el("h1", "", catalog[game].name);
     this.heading.tabIndex = -1;
     this.board = new BoardView(game, send);
@@ -219,7 +219,7 @@ export class TableView {
     const head = el("header", "match-head",
       el("div", "match-title", el("p", "eyebrow", "Jade Court table"), this.heading, this.variant),
       el("div", "match-state", this.badge, this.note, el("div", "match-actions", this.exit, this.resign, this.retry)));
-    const rail = el("aside", "match-rail", this.share, this.seatsSummary, this.ratings,
+    const rail = el("aside", "match-rail", this.share, this.seatsSummary, watchShare, this.ratings,
       el("section", "match-card game-notes", el("h2", "", "Game notes"), this.notes,
         el("div", "board-tools", this.newGame)));
     this.root.append(el("div", "match-layout", head, this.board.root, this.art, rail), this.confirmation.root);

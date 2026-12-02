@@ -8,6 +8,7 @@ import { twoTileKongRules } from "./mahjong-profile";
 import { appPath } from "./paths";
 import { rememberTable, tableEntry } from "./portal/invite-handoff";
 import { onlineLobby } from "./portal/social-entry";
+import { watchSharing } from "./portal/watch-share-entry";
 import { api, HttpError } from "./protocol";
 import type { Action, Command, Guest, Preferences, Snapshot } from "./protocol";
 import { HomeScreen, WaitingRoom, iconButton } from "./screens";
@@ -39,6 +40,8 @@ class LanternTable {
   private readonly modal = new Modal(() => this.modalClosed());
   private readonly chatButton = iconButton("chat", "Table chat", () => this.openChat());
   private readonly settingsButton = iconButton("settings", "Settings", () => this.openSettings());
+  private readonly watch = fromPortal
+    ? watchSharing(appPath, "mahjong", iconButton("watch", "Watch sharing", () => {})) : undefined;
   private chat?: ChatPanel;
   private readonly home = new HomeScreen({
     quick: () => void this.enter({ op: "createRoom",
@@ -98,6 +101,10 @@ class LanternTable {
     const rulesButton = iconButton("book", "Changsha rules", () => void this.openForm(({ rulesContent }) =>
       this.modal.show("rules", "Changsha rules", rulesContent(this.session.snapshot?.room.rulesVersion, fromPortal), rulesButton)));
     const actions = el("div", "header-actions", this.connection, rulesButton, this.chatButton, this.settingsButton);
+    if (this.watch) {
+      this.watch.trigger.classList.add("watch-sharing");
+      actions.insertBefore(this.watch.trigger, this.chatButton);
+    }
     if (fromPortal) {
       const control = iconButton("globe", "Online lobby", () => {});
       control.classList.add("court-lobby-trigger");
@@ -207,7 +214,7 @@ class LanternTable {
         this.render();
       }
     }
-    this.command(action);
+    if (!this.session.savedRoomId) this.command(action);
   }
 
   private command(action: Action): boolean {
@@ -223,6 +230,12 @@ class LanternTable {
       if (new URLSearchParams(location.hash.slice(1)).has("invite")) {
         history.replaceState(history.state, "", location.pathname + location.search);
       }
+    }
+    if (fromPortal && command.op === "joinRoom" && command.payload.takeBot && this.home.consumedTakeover(command.payload.roomId)) {
+      const fragment = new URLSearchParams(location.hash.slice(1));
+      fragment.delete("takeBot");
+      const rest = fragment.toString();
+      history.replaceState(history.state, "", location.pathname + location.search + (rest ? `#${rest}` : ""));
     }
     if (command.op === "leaveRoom") {
       this.modal.close();
@@ -273,6 +286,7 @@ class LanternTable {
       }
     }
     const available = this.session.available && !this.profileBusy && !this.handoffFailed;
+    this.watch?.update(state && state.room.hostSeat === state.self.seat ? state.roomId : undefined, available);
     const restarted = this.restartPending && available;
     if (restarted) this.restartPending = false;
     this.social?.update({

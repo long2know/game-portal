@@ -1,0 +1,90 @@
+.watch-content, .watch-seat-card { display: grid; gap: .75rem; min-inline-size: 0; }
+.watch-content .insights-panel { justify-items: start; width: 100%; }
+.watch-roster, .watch-score-list, .watch-seat-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  inline-size: 100%;
+  margin: 0;
+  padding: 0;
+  gap: .5rem;
+  list-style: none;
+}
+.watch-seat-card, .watch-roster li, .watch-score-list li {
+  padding: .5rem .65rem;
+  border: 1px solid var(--line);
+  border-radius: .4rem;
+  background: #19291f;
+  overflow-wrap: anywhere;
+}
+.watch-roster li { display: grid; gap: .2rem; }
+.watch-roster li[data-current] { border-color: var(--brass); }
+.watch-roster li span { color: var(--muted); font-size: .86rem; }
+.watch-grid {
+  inline-size: min(100%, 35rem);
+  display: grid;
+  grid-template-columns: repeat(var(--watch-cols), minmax(0, 1fr));
+  overflow: clip;
+  border: 2px solid #9a8058;
+  border-radius: 4px;
+  background: #131f18;
+}
+.watch-grid .watch-square, .watch-grid [class^="watch-word-"] {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+}
+.watch-grid[data-game] { background: #b69a62; }
+.watch-grid[data-game="chess"] .watch-square { background: #d7c6a1; }
+.watch-grid[data-game="chess"] .watch-square[data-tone="dark"] { background: #72866c; }
+.watch-grid[data-game="checkers"] .watch-square { background: #c9ab7a; }
+.watch-grid[data-game="checkers"] .watch-square[data-tone="dark"] { background: #7e4734; }
+.watch-grid[data-game="reversi"] .watch-square { background: #435d46; border: 1px solid #1b352b; }
+.watch-grid:is([data-game="go"], [data-game="gomoku"], [data-game="xiangqi"]) .watch-square {
+  background:
+    linear-gradient(#694d2e, #694d2e) center / 100% 1px no-repeat,
+    linear-gradient(#694d2e, #694d2e) center / 1px 100% no-repeat;
+}
+.watch-grid[data-game="chinese-checkers"] .watch-square { background: #6a5945; border-radius: 50%; }
+.watch-grid[data-game="xiangqi"] .token { border-radius: 50%; background: #f3ddad; }
+.watch-grid[data-game="gomoku"] .gomoku-stone { inline-size: 85%; }
+.watch-word-empty { color: #e4d7b6; background: #4b604b; font-size: clamp(.52rem, 1.7vw, .75rem); border: 1px solid #213229; }
+.watch-word-tile { color: #38281b; background: #f0d7a2; font-weight: 760; }
+.watch-pieces { display: flex; flex-wrap: wrap; gap: .35rem; }
+.watch-cards .playing-card { inline-size: clamp(2.4rem, 10vw, 4rem); }
+.watch-die, .watch-tile, .watch-flower {
+  display: grid;
+  place-items: center;
+  min-inline-size: 2rem;
+  padding: .23rem .38rem;
+  border: 1px solid #917447;
+  border-radius: .35rem;
+  background: #f0e2c2;
+  color: #332518;
+  font-weight: 720;
+}
+.watch-die { font-size: 1.7rem; line-height: 1; background: #eee2cb; }
+.watch-die.kept { background: #f1c887; }
+.watch-flower { font-size: .83rem; }
+.watch-bg-point {
+  min-block-size: clamp(2.5rem, 10vw, 4.5rem);
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  gap: .15rem;
+  background: #a76b4a;
+  color: #130f0a;
+}
+.watch-bg-point:nth-child(odd) { background: #d1ab6f; }
+.watch-bg-disk {
+  display: grid;
+  place-items: center;
+  inline-size: 90%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #f1debb;
+  font-size: .75rem;
+}
+.watch-bg-disk[data-owner="1"] { background: #301f19; color: #f6e5c4; }
+.watch-chart { inline-size: min(100%, 40rem); margin: 0; }
+.watch-map { display: block; inline-size: 100%; background: #162821; border: 1px solid var(--line); border-radius: .5rem; }
+.watch-map text { fill: #17170f; font-weight: 800; }

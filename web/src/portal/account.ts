@@ -2,7 +2,7 @@ import "./account.css";
 import type { Guest } from "../protocol";
 import { apiCode, mountedJson } from "./api";
 import type { AccountSession } from "./api";
-import { button, el, text } from "./dom";
+import { button, el, link, text } from "./dom";
 
 const endpoint = "api/account";
 const transfer = "A new email keeps this guest’s score and saves. A returning account opens its own score and saves; the two profiles aren’t merged.";
@@ -183,7 +183,8 @@ export function showAccount(mount: string, opener: HTMLButtonElement, fallback: 
         text(status, "Profile saved.");
       });
     });
-    content.replaceChildren(nameLine, form, el("p", "muted", signOutNote), signOut("Sign out"));
+    content.replaceChildren(nameLine, form, link("My stats", `${mount}stats/`, "button secondary"),
+      el("p", "muted", signOutNote), signOut("Sign out"));
   }
 
   function load(): void {

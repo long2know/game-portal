@@ -1,0 +1,27 @@
+.watch-share-dialog {
+  inline-size: min(calc(100% - 1.75rem), 32rem);
+  max-block-size: 90dvh;
+  padding: clamp(14px, 4vw, 26px);
+  color: #f7edd8;
+  background: #23382c;
+  border: 1px solid #9a8b69;
+  border-radius: .9rem;
+  overflow: auto;
+}
+.watch-share-dialog[open], .watch-share-field, .watch-share-field label { display: grid; gap: .65rem; }
+.watch-share-dialog::backdrop { background: #0c1511cc; }
+.watch-share-dialog header, .watch-share-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+.watch-share-dialog header { justify-content: space-between; }
+.watch-share-field { justify-items: start; }
+.watch-share-field label { inline-size: 100%; }
+.watch-share-field input {
+  inline-size: 100%;
+  min-block-size: 44px;
+  padding: .5rem;
+  border: 1px solid #9a8b69;
+  border-radius: .4rem;
+  background: #15241b;
+  color: inherit;
+}
+.watch-share-status:empty { position: absolute; clip-path: inset(50%); }
+.watch-share-status { color: #ffce9d; }

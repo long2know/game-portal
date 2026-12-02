@@ -30,8 +30,10 @@ const expansions = {
 const expansionId = route as ExpansionId;
 const expansion = Object.hasOwn(expansions, route) ? expansions[expansionId] : undefined;
 const localRoute = route === "daily-court" || isLocalGameId(route) ? route : null;
+const utilityRoute = route === "watch" || route === "stats" || route === "leaderboards";
+const publicOnly = route === "watch" || route === "leaderboards";
 const json = mountedJson(mount);
-const accountSession = trackAccountSession(mount, !localRoute && route !== "lantern-run");
+const accountSession = publicOnly ? null : trackAccountSession(mount, !localRoute && route !== "lantern-run");
 let guest: Guest | undefined;
 let opening: Promise<Guest> | undefined;
 let profileWrites: Promise<unknown> = Promise.resolve();
@@ -67,7 +69,7 @@ function changeProfile(change: ProfileChange, refresh = false): Promise<Guest> {
   return write;
 }
 
-const music = localRoute ? null : new MusicControl(mount, enabled => changeProfile(({ preferences }) => ({
+const music = localRoute || utilityRoute ? null : new MusicControl(mount, enabled => changeProfile(({ preferences }) => ({
   preferences: { ...preferences, music: enabled },
 }), true));
 const brand = link("", mount, "brand");
@@ -83,11 +85,12 @@ account.setAttribute("aria-haspopup", "dialog");
 function openAccount(opener: HTMLButtonElement = account, returnToLobby = false): void {
   void import("./account").then(({ showAccount }) => {
     account.textContent = "Account";
-    showAccount(mount, opener, account, rememberGuest, signedIn => accountSession.reload(signedIn && returnToLobby ? "lobby" : "account"));
+    showAccount(mount, opener, account, rememberGuest, signedIn => accountSession?.reload(signedIn && returnToLobby ? "lobby" : "account"));
   }, () => { account.textContent = "Retry account"; });
 }
-const nav = el("nav", "site-nav", ...(music ? [music.button] : []), ...(localRoute ? [] : [socialButton]), account,
-  localRoute || isBoardId(route) || expansion || route === "lantern-run"
+const nav = el("nav", "site-nav", ...(music ? [music.button] : []), ...(localRoute || utilityRoute ? [] : [socialButton]),
+  ...(publicOnly ? [] : [account]),
+  localRoute || utilityRoute || isBoardId(route) || expansion || route === "lantern-run"
   ? link("‹ All games", mount, "button")
   : mahjong);
 nav.setAttribute("aria-label", "Court navigation");
@@ -114,22 +117,28 @@ else if (app.dataset.version) {
 }
 app.append(skip, el("div", "shell", el("header", "header", brand, nav, ...(music ? [music.note] : [])), main, footer));
 
-async function openGame(name: string, render: () => Promise<unknown>): Promise<void> {
+async function openView(name: string, render: () => Promise<unknown>): Promise<void> {
   document.title = `${name} · Jade Court`;
   const progress = el("p", "muted", `Opening ${name}…`);
   progress.setAttribute("role", "status");
   main.append(progress);
   try { await render(); }
   catch {
-    progress.textContent = "Couldn’t load the game. Check your connection and try again.";
-    main.append(button("Reload game", "button secondary", () => location.reload()));
+    progress.textContent = `Couldn’t load ${name}. Check your connection and try again.`;
+    main.append(button("Reload page", "button secondary", () => location.reload()));
     return;
   }
   progress.remove();
 }
 
-if (localRoute) {
-  void openGame(localRoute === "daily-court" ? "Daily Court" : catalog[localRoute].name,
+if (route === "watch") {
+  void openView("Watch", async () => (await import("./watch")).watch(main, mount));
+} else if (route === "stats") {
+  void openView("My stats", async () => (await import("./stats")).stats(main, mount, openAccount));
+} else if (route === "leaderboards") {
+  void openView("Leaderboards", async () => (await import("./leaderboards")).leaderboards(main, mount));
+} else if (localRoute) {
+  void openView(localRoute === "daily-court" ? "Daily Court" : catalog[localRoute].name,
     async () => (await import("./games/local-games")).mountLocal(localRoute, { main, mount }));
 } else {
   const onlineGame = isInviteGame(route);
@@ -137,15 +146,15 @@ if (localRoute) {
   const social = onlineLobby(socialButton, { mount, openGuest, openAccount: opener => openAccount(opener, true),
     saveName: name => changeProfile(() => ({ displayName: name })) }, !onlineGame, localOnly);
   const host: PortalHost = { main, mount, openGuest, openAccount, changeProfile, forgetGuest: () => { guest = undefined; }, social };
-  if (isBoardId(route)) void openGame(catalog[route].name, async () => new (await import("./room")).GameRoom(route, host));
-  else if (expansion) void openGame(catalog[expansionId].name, async () => (await expansion()).mount(host));
+  if (isBoardId(route)) void openView(catalog[route].name, async () => new (await import("./room")).GameRoom(route, host));
+  else if (expansion) void openView(catalog[expansionId].name, async () => (await expansion()).mount(host));
   else {
     if (route === "lantern-run") {
-      void openGame(catalog[route].name, async () => (await import("./games/lantern-run")).mount(host));
+      void openView(catalog[route].name, async () => (await import("./games/lantern-run")).mount(host));
     } else main.append(lobby(mount));
     if (music?.remembered) void openGuest().catch(() => music.preferencesUnavailable());
   }
   music?.restorePending();
-  if (accountSession.returnPanel === "lobby") social.open(socialButton);
+  if (accountSession?.returnPanel === "lobby") social.open(socialButton);
 }
-if (accountSession.returnPanel === "account" && route !== "seal-dash") openAccount();
+if (accountSession?.returnPanel === "account" && route !== "seal-dash" && route !== "stats") openAccount();

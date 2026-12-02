@@ -7,6 +7,7 @@ import { el, text } from "./dom";
 import { readInvite } from "./host";
 import type { PortalHost } from "./host";
 import { rememberTable, tableEntry } from "./invite-handoff";
+import { watchSharing } from "./watch-share-entry";
 import { reduceMotion, turnSteps } from "./motion";
 import { SetupView, TableView } from "./screens";
 import type { TableMode } from "./screens";
@@ -34,6 +35,7 @@ function boardApi(mount: string) {
 
 export class GameRoom {
   private readonly api: ReturnType<typeof boardApi>;
+  private readonly watch;
   private readonly notice = el("p", "room-notice");
   private guest: Guest | null = null;
   private boardCatalog: BoardCatalog = { games: [] };
@@ -54,6 +56,7 @@ export class GameRoom {
   constructor(private game: BoardId, private readonly host: PortalHost) {
     const { main } = host;
     this.api = boardApi(host.mount);
+    this.watch = watchSharing(host.mount, game);
     this.acceptedId = tableEntry(host.mount, game)?.tableId;
     this.setup = this.makeSetup();
     this.match = this.makeMatch();
@@ -102,7 +105,7 @@ export class GameRoom {
   private makeMatch(): TableView {
     return new TableView(this.game, this.gamePath(this.game), move => void this.play(move), () => this.reconnect(),
       () => this.anotherGame(), (table, action, nextHostSeat) => void this.end(table, action, nextHostSeat),
-      opener => this.host.social.open(opener, true));
+      opener => this.host.social.open(opener, true), this.watch.trigger);
   }
 
   private message(value: string): void {
@@ -112,6 +115,7 @@ export class GameRoom {
 
   private show(reset = false): void {
     const table = this.current;
+    this.watch.update(table && table.status !== "closed" && table.seat === table.hostSeat ? table.id : undefined, this.online && !this.busy);
     this.host.social.update({ ready: !!table || this.opened && !this.busy && !this.acceptedId,
       busy: !!table && isLive(table),
       table: table?.status === "waiting" && this.online && !this.busy && table.invite && table.seats.some(seat => !seat.occupied)

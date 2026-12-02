@@ -3,6 +3,7 @@
 import { button, el, icon, reconcile, text, winds } from "./dom";
 import heroTiles from "./hero-tiles.svg?raw";
 import { canMakePublic } from "./mahjong-lifecycle";
+import { isBotRoomId } from "./portal/watch-link";
 import { rulesProfile } from "./mahjong-profile";
 import type { Guest, PublicRoom, RoomSeat, Seat, Snapshot } from "./protocol";
 
@@ -68,6 +69,7 @@ export class HomeScreen {
   private readonly resume: HTMLButtonElement;
   private readonly join = submit("Join", "btn secondary");
   private readonly refresh: HTMLButtonElement;
+  private takeover?: { id: string | null; panel: HTMLElement; control: HTMLButtonElement; note: HTMLElement };
   private ready = false;
   private guestName = "";
 
@@ -140,7 +142,20 @@ export class HomeScreen {
     const privatePanel = el("section", "panel",
       panelHeading("By invitation", "Join friends"),
       el("p", "detail", "An invite-only table won’t appear in the public list."), inviteForm, this.inviteStatus);
-    this.root.append(hero, ...(fragment ? [privatePanel, publicPanel] : [publicPanel, privatePanel]));
+    this.root.append(hero);
+    const takeover = portal ? new URLSearchParams(location.hash.slice(1)).get("takeBot") : null;
+    if (takeover !== null) {
+      const id = isBotRoomId(takeover) ? takeover : null;
+      const control = button("Take a bot seat", "btn primary", () => { if (id && this.ready) hooks.publicJoin(id, true); });
+      const note = el("p", "detail");
+      note.setAttribute("role", "status");
+      control.hidden = id === null;
+      const panel = el("section", "panel takeover-panel", panelHeading("From a watch link", "Join this table"), note, control);
+      panel.setAttribute("aria-label", "Join this table");
+      this.takeover = { id, panel, control, note };
+      this.root.append(panel);
+    }
+    this.root.append(...(fragment ? [privatePanel, publicPanel] : [publicPanel, privatePanel]));
   }
 
   identity(guest: Guest): void {
@@ -153,6 +168,13 @@ export class HomeScreen {
     text(this.inviteStatus, "");
   }
 
+  consumedTakeover(id: string | undefined): boolean {
+    if (!this.takeover || this.takeover.id !== id) return false;
+    this.takeover.panel.remove();
+    this.takeover = undefined;
+    return new URLSearchParams(location.hash.slice(1)).get("takeBot") === id;
+  }
+
   controls(online: boolean, saved: boolean, hasGuest: boolean, message: string): void {
     this.ready = online && !saved;
     if (this.name.disabled !== !hasGuest) this.name.disabled = !hasGuest;
@@ -163,6 +185,12 @@ export class HomeScreen {
     this.refresh.disabled = !hasGuest;
     this.intro.hidden = !message;
     text(this.intro, message);
+    if (this.takeover) {
+      this.takeover.control.disabled = !this.ready || !this.takeover.id;
+      text(this.takeover.note, !this.takeover.id ? "This bot-seat link is invalid. Return to the watch page for a current link." : saved ?
+        "You already have a saved Mahjong seat. This link won’t replace it." :
+        "When you’re ready, try to join this public table as a player. The bot seat may no longer be free.");
+    }
     this.list.querySelectorAll("button").forEach(control => {
       control.disabled = !this.ready || this.roomState !== "ready";
     });

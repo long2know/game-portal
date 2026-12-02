@@ -119,11 +119,12 @@ export class ApiError extends Error {
 
 export const apiCode = (error: unknown) => error instanceof ApiError ? error.code : "";
 
-export function mountedJson(mount: string) {
+export function mountedJson(mount: string, options?: Pick<RequestInit, "credentials">) {
   return async function json<T>(path: string, method = "GET", body?: object, abort?: AbortSignal): Promise<T> {
     const timeout = AbortSignal.timeout(8000);
     const response = await fetch(mount + path, {
       method, mode: "same-origin", cache: "no-store", signal: abort ? AbortSignal.any([timeout, abort]) : timeout,
+      ...options,
       ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
     });
     if (!response.ok) {
