@@ -3,33 +3,20 @@ import { icon } from "../dom";
 import type { Guest } from "../protocol";
 import { trackAccountSession } from "./account-entry";
 import { apiCode, mountedJson } from "./api";
-import { catalog, isBoardId, isLocalGameId } from "./catalog";
-import type { ExpansionId } from "./catalog";
+import { catalog, isLocalGameId } from "./catalog";
 import { button, el, link } from "./dom";
 import type { PortalHost, ProfileChange } from "./host";
 import { isInviteGame } from "./invite-handoff";
 import { lobby } from "./lobby";
 import { MusicControl } from "./music";
+import type { PlayId } from "./play";
 import { onlineLobby } from "./social-entry";
 
 const app = document.querySelector<HTMLElement>("#app")!;
 const mount = app.dataset.base ?? "/";
 const route = location.pathname.startsWith(mount) ? location.pathname.slice(mount.length).replace(/\/$/, "") : "";
-const expansions = {
-  holdem: () => import("./games/holdem"),
-  solitaire: () => import("./games/solitaire"),
-  sudoku: () => import("./games/sudoku"),
-  "word-tiles": () => import("./games/words"),
-  farkle: () => import("./games/farkle"),
-  backgammon: () => import("./games/backgammon"),
-  "big-two": () => import("./games/big-two"),
-  "koi-koi": () => import("./games/koi-koi"),
-  "jade-harbors": () => import("./games/jade-harbors"),
-  conquest: () => import("./games/conquest"),
-} satisfies Record<ExpansionId, () => Promise<{ mount(host: PortalHost): void }>>;
-const expansionId = route as ExpansionId;
-const expansion = Object.hasOwn(expansions, route) ? expansions[expansionId] : undefined;
 const localRoute = route === "daily-court" || isLocalGameId(route) ? route : null;
+const playRoute = !localRoute && route !== "mahjong" && Object.hasOwn(catalog, route) ? route as PlayId : null;
 const utilityRoute = route === "watch" || route === "stats" || route === "leaderboards";
 const publicOnly = route === "watch" || route === "leaderboards";
 const json = mountedJson(mount);
@@ -90,7 +77,7 @@ function openAccount(opener: HTMLButtonElement = account, returnToLobby = false)
 }
 const nav = el("nav", "site-nav", ...(music ? [music.button] : []), ...(localRoute || utilityRoute ? [] : [socialButton]),
   ...(publicOnly ? [] : [account]),
-  localRoute || utilityRoute || isBoardId(route) || expansion || route === "lantern-run"
+  localRoute || utilityRoute || playRoute
   ? link("‹ All games", mount, "button")
   : mahjong);
 nav.setAttribute("aria-label", "Court navigation");
@@ -146,12 +133,9 @@ if (route === "watch") {
   const social = onlineLobby(socialButton, { mount, openGuest, openAccount: opener => openAccount(opener, true),
     saveName: name => changeProfile(() => ({ displayName: name })) }, !onlineGame, localOnly);
   const host: PortalHost = { main, mount, openGuest, openAccount, changeProfile, forgetGuest: () => { guest = undefined; }, social };
-  if (isBoardId(route)) void openView(catalog[route].name, async () => new (await import("./room")).GameRoom(route, host));
-  else if (expansion) void openView(catalog[expansionId].name, async () => (await expansion()).mount(host));
-  else {
-    if (route === "lantern-run") {
-      void openView(catalog[route].name, async () => (await import("./games/lantern-run")).mount(host));
-    } else main.append(lobby(mount));
+  if (playRoute) void openView(catalog[playRoute].name, async () => (await import("./play")).play(playRoute, host));
+  else main.append(lobby(mount));
+  if (!playRoute || playRoute === "lantern-run") {
     if (music?.remembered) void openGuest().catch(() => music.preferencesUnavailable());
   }
   music?.restorePending();
