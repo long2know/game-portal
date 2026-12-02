@@ -41,7 +41,8 @@ internal static class MahjongStats
         if (newHand)
             await PlayerStats.StartAsync(db, unit, Roster(room).Select(seat => seat.Player).ToArray());
         if (intent.Op == "choose" && actor.Credential.SessionId.HasValue)
-            await PlayerStats.ActionAsync(db, unit, actor.GuestId, actor.ActivityScope, time, pauseSegment: room.PausedTicks);
+            await PlayerStats.ActionAsync(db, unit, actor.GuestId, actor.ActivityScope, time, pauseSegment: room.PausedTicks,
+                enrollForResult: false);
         if (intent.Op == "leaveRoom" && room.Status == "playing")
             await PlayerStats.LeaveAsync(db, unit, actor.GuestId, reserve: !intent.ReplaceWithBot);
         if (CaptureFinish(room, before) is { } final)

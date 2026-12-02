@@ -24,7 +24,7 @@ internal sealed class PlayerStatUnitRow
     public required string Container { get; init; }
     public required string Unit { get; init; }
     public Guid PlayerId { get; init; }
-    public bool Suspended { get; set; }
+    public bool ResultEligible { get; init; }
     public Guid? ActivitySegment { get; set; }
     public long ActivityTimestamp { get; set; }
 }
@@ -91,14 +91,14 @@ internal static class PlayerStats
         var verified = await db.AccountProfiles.Where(a => players.Contains(a.PlayerId))
             .Select(a => a.PlayerId).ToArrayAsync(stop);
         foreach (var player in verified)
-            await EnrollAsync(db, unit, player, stop);
+            await EnrollAsync(db, unit, player, resultEligible: true, stop);
     }
 
     public static async Task ActionAsync(MahjongDb db, StatsUnit unit, Guid player, Guid? sessionSegment,
-        TimeProvider time, CancellationToken stop = default, long pauseSegment = 0)
+        TimeProvider time, CancellationToken stop = default, long pauseSegment = 0, bool enrollForResult = true)
     {
         if (sessionSegment is not { } scope) return;
-        var participation = await EnrollAsync(db, unit, player, stop);
+        var participation = await EnrollAsync(db, unit, player, enrollForResult, stop);
         var timestamp = time.GetTimestamp();
         var segment = MakeSegment(scope, pauseSegment);
         if (participation.ActivitySegment == segment)
@@ -109,7 +109,6 @@ internal static class PlayerStats
         }
         participation.ActivitySegment = segment;
         participation.ActivityTimestamp = timestamp;
-        participation.Suspended = false;
     }
 
     public static async Task FinishAsync(MahjongDb db, StatsUnit unit, StatsResult result,
@@ -119,7 +118,7 @@ internal static class PlayerStats
         {
             var participation = await FindAsync(db, unit, player, stop);
             if (participation is null) continue;
-            if (!participation.Suspended)
+            if (participation.ResultEligible)
             {
                 var totals = await TotalsAsync(db, unit.Game, player, stop);
                 totals.Completed++;
@@ -138,7 +137,6 @@ internal static class PlayerStats
         if (!reserve) db.PlayerStatUnits.Remove(participation);
         else
         {
-            participation.Suspended = true;
             participation.ActivitySegment = null;
             participation.ActivityTimestamp = 0;
         }
@@ -156,12 +154,13 @@ internal static class PlayerStats
             : !db.BoardTables.Any(t => t.Id == u.Container) && !db.SeatedTables.Any(t => t.Id == u.Container)))
             .ExecuteDeleteAsync();
 
-    private static async Task<PlayerStatUnitRow> EnrollAsync(MahjongDb db, StatsUnit unit, Guid player, CancellationToken stop)
+    private static async Task<PlayerStatUnitRow> EnrollAsync(MahjongDb db, StatsUnit unit, Guid player, bool resultEligible,
+        CancellationToken stop)
     {
         if (await FindAsync(db, unit, player, stop) is { } existing) return existing;
         var participation = new PlayerStatUnitRow
         {
-            Game = unit.Game, Container = unit.Container, Unit = unit.Unit, PlayerId = player
+            Game = unit.Game, Container = unit.Container, Unit = unit.Unit, PlayerId = player, ResultEligible = resultEligible
         };
         db.PlayerStatUnits.Add(participation);
         (await TotalsAsync(db, unit.Game, player, stop)).Played++;

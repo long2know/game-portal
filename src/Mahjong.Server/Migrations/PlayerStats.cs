@@ -42,7 +42,7 @@ internal sealed class PlayerStats : Migration
             Container = table.Column<string>(nullable: false),
             Unit = table.Column<string>(nullable: false),
             PlayerId = table.Column<Guid>(nullable: false),
-            Suspended = table.Column<bool>(nullable: false),
+            ResultEligible = table.Column<bool>(nullable: false),
             ActivitySegment = table.Column<Guid>(nullable: true),
             ActivityTimestamp = table.Column<long>(nullable: false),
         }, constraints: table =>
@@ -97,7 +97,7 @@ internal static class PlayerStatsSchema
             unit.Property<string>("Container").HasColumnType("TEXT");
             unit.Property<string>("Unit").HasColumnType("TEXT");
             unit.Property<Guid>("PlayerId").HasColumnType("TEXT");
-            unit.Property<bool>("Suspended").HasColumnType("INTEGER");
+            unit.Property<bool>("ResultEligible").HasColumnType("INTEGER");
             unit.Property<Guid?>("ActivitySegment").HasColumnType("TEXT");
             unit.Property<long>("ActivityTimestamp").HasColumnType("INTEGER");
             unit.HasKey("Game", "Container", "Unit", "PlayerId");

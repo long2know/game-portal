@@ -12,7 +12,7 @@ preserved; other results before statistics were enabled are not backfilled.
 
 `played` counts a committed start, or the first qualifying action for an
 account already in an active game. `completed` counts a real engine result for
-a participating account. Starting again or leaving doesn't turn an unfinished
+an eligible account. Starting again or leaving doesn't turn an unfinished
 game into a loss. A seat permanently handed to a bot no longer earns results
 for its former occupant. Bot and guest results are never recorded for those
 seats, but a bot or guest can still win the game.
@@ -21,7 +21,7 @@ seats, but a bot or guest can still win the game.
 | --- | --- |
 | Chess, Go, Reversi, Checkers, Chinese Checkers, Xiangqi, Gomoku | One started table. The engine's declared winners win; a finished game with no winners is a draw. Chess resignation is a scored result, including casual Chess. |
 | Texas Hold'em, Jade Letters, Farkle, Backgammon, Big Two, Koi-Koi, Jade Harbors, Conquest | One started table. Use the actual match winner, not a Poker pot, Koi-Koi round, or other intermediate score. Farkle's tied leaders each win; games that declare a draw record a draw rather than a win. |
-| Changsha Mahjong | One dealt hand. Each terminal Hu winner wins; only payers for that Hu lose. A bystander to a discard or rob can have a completion without any win, loss, or draw. An engine draw is a draw, even when opening awards move points. Taking a bot seat mid-hand counts only after an accepted choice. An explicit leave that reserves a seat pauses that account's eligibility for the hand until another accepted choice; an ordinary network drop does not transfer seat ownership. |
+| Changsha Mahjong | One dealt hand. A result counts only for a verified account that held the seat when the hand was dealt and kept it through settlement. Each terminal Hu winner wins; only payers for that Hu lose. Bystanders can complete a hand without a win, loss, or draw. An engine draw is a draw, even when opening awards move points. For a mid-hand takeover or a hand already in progress before statistics were enabled, accepted choices can count toward `played` and activity, but not a completion or result. Reserving a seat resets activity timing, not ownership: even a Hu submitted before leaving can still count. |
 | Klondike Solitaire and Sudoku | One server deal. Finishing the deal records a solve (`wins`); undealt, replaced, and unfinished deals never score losses. |
 
 `activeSeconds` is an estimate, rounded down, from intervals between the

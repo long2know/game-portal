@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Mahjong.Rules;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -204,6 +205,197 @@ public sealed class PlayerStatsTests
         await Post(member, "/api/poker/tables/" + poker.Text("id") + "/leave", new { revision = Revision(poker) });
         Score(await Read(member, Stats), "holdem", 1, 0, 0, 0, 0);
         Assert.Equal(0L, await Sql(server, "SELECT COUNT(*) FROM PlayerStatUnits"));
+    }
+
+    [AccountTestMail.LinuxFact]
+    public Task LateMahjongTakeoverCanPlayAndWinTheHandButCannotScoreItsResult() =>
+        CheckMahjongOwnershipAsync(Claimant.Late);
+
+    [AccountTestMail.LinuxFact]
+    public Task FullHandOwnerKeepsTheirSubmittedHuWhenTheyReserveTheSeat() =>
+        CheckMahjongOwnershipAsync(Claimant.Reserved);
+
+    [AccountTestMail.LinuxFact]
+    public Task FullHandOwnerForfeitsTheResultWhenTheyHandTheirSeatToABot() =>
+        CheckMahjongOwnershipAsync(Claimant.Released);
+
+    [AccountTestMail.LinuxFact]
+    public Task MahjongHandDealtBeforeStatsCanCountParticipationButNotAResult() =>
+        CheckMahjongOwnershipAsync(Claimant.PreUpgrade);
+
+    private enum Claimant { Late, Reserved, Released, PreUpgrade }
+
+    private static async Task CheckMahjongOwnershipAsync(Claimant claimant)
+    {
+        await using var server = AccountTestMail.Configure(new Kestrel(("TurnSeconds", 120), ("ClaimSeconds", 30),
+            ("BotDelayMilliseconds", 5000))
+            .WithSetting("BASE_URL", Mount).WithSetting("GamePortal__Enabled", "true"));
+        await server.StartAsync();
+        var hostUser = await Account(server, "Dealer", "mahjong-dealer@example.test");
+        var winningUser = await Account(server, "Claimant", "mahjong-claimant@example.test");
+        var otherUser = new User(server, Mount);
+        await otherUser.Guest("Second claimant");
+
+        string roomId;
+        using (var host = await hostUser.Connect())
+        using (var other = await otherUser.Connect())
+        using (var winning = await winningUser.Connect())
+        {
+            (await host.Command("createRoom", new { visibility = "public", matchHands = 1, fillBots = true })).Ok();
+            var waiting = await host.Snapshot();
+            roomId = waiting.Text("roomId");
+            (await other.Command("joinRoom", new { roomId, takeBot = true })).Ok();
+            var otherChair = await other.Snapshot();
+            Assert.Equal(1, otherChair.At("self", "seat").GetInt32());
+            if (claimant != Claimant.Late)
+            {
+                (await winning.Command("joinRoom", new { roomId, takeBot = true })).Ok();
+                var wonChair = await winning.Snapshot();
+                Assert.Equal(2, wonChair.At("self", "seat").GetInt32());
+                await Ready(winning, wonChair);
+                otherChair = await other.Snapshot(s => s.Chair(2).GetProperty("ready").GetBoolean());
+            }
+            await Ready(other, otherChair);
+            waiting = await host.Snapshot(s => s.Chair(1).GetProperty("ready").GetBoolean());
+            await Ready(host, waiting);
+            waiting = await host.Snapshot(s => s.Chair(0).GetProperty("ready").GetBoolean());
+            (await host.Command("start", ExpectedRoom(waiting))).Ok();
+            Assert.Equal("playing", (await host.Snapshot()).Status());
+        }
+
+        await server.StopAsync();
+        await SeedMahjongDiscardAsync(server, roomId);
+        if (claimant == Claimant.PreUpgrade)
+        {
+            await using var db = new MahjongDb(new DbContextOptionsBuilder<MahjongDb>()
+                .UseSqlite(Database(server)).Options);
+            await db.GetService<IMigrator>().MigrateAsync("20261202060000_WatchLinks");
+        }
+        await server.StartAsync();
+
+        await AssertPlayed(winningUser, claimant is Claimant.Late or Claimant.PreUpgrade ? 0 : 1);
+        using var dealer = await hostUser.Connect();
+        using var blocker = await otherUser.Connect();
+        using var winner = await winningUser.Connect();
+        var dealerTurn = await Sync(dealer, roomId);
+        await Sync(blocker, roomId);
+        if (claimant == Claimant.Late)
+        {
+            (await winner.Command("joinRoom", new { roomId, takeBot = true })).Ok();
+            Assert.Equal(2, (await winner.Snapshot()).At("self", "seat").GetInt32());
+            await AssertPlayed(winningUser, 0);
+        }
+        else await Sync(winner, roomId);
+
+        (await dealer.Command("choose", Choice(dealerTurn, "discard", "b7"))).Ok();
+        var window = await winner.Snapshot(s => s.Table().Text("phase") == "claim");
+        var hu = Choice(window, "hu");
+        var huId = Guid.NewGuid();
+        var huLease = winner.Lease;
+        var accepted = await winner.Command("choose", hu, huId);
+        accepted.Ok();
+        var pending = await winner.Snapshot(s => s.GameRevision() == accepted.GameRevision());
+        Assert.Equal("claim", pending.Table().Text("phase"));
+        Assert.Empty(pending.At("self", "legalOptions").EnumerateArray());
+        await AssertPlayed(winningUser, 1);
+        const string participation = """
+            SELECT COUNT(*) FROM PlayerStatUnits
+            WHERE Game='mahjong' AND Container=$room
+                AND PlayerId=(SELECT Id FROM Guests WHERE DisplayName='Claimant')
+            """;
+        Assert.Equal(1L, await Sql(server, participation + " AND ActivitySegment IS NOT NULL", ("$room", roomId)));
+        if (claimant is Claimant.Reserved or Claimant.Released)
+        {
+            (await winner.Command("leaveRoom", new { roomId, expectedRoomRevision = pending.RoomRevision(),
+                replaceWithBot = claimant == Claimant.Released })).Ok();
+            var departed = await dealer.Snapshot(s => !s.Connected(2) && s.GameRevision() == accepted.GameRevision());
+            Assert.Equal(claimant == Claimant.Reserved ? "human" : "bot", departed.Chair(2).Text("kind"));
+            if (claimant == Claimant.Reserved)
+                Assert.Equal(1L, await Sql(server, participation + " AND ActivitySegment IS NULL AND ActivityTimestamp=0",
+                    ("$room", roomId)));
+            else Assert.Equal(0L, await Sql(server, participation, ("$room", roomId)));
+        }
+
+        await server.StopAsync();
+        await server.StartAsync();
+        using var restoredBlocker = await otherUser.Connect();
+        var claim = await Sync(restoredBlocker, roomId);
+        Assert.Equal("claim", claim.Table().Text("phase"));
+        Assert.False(claim.Connected(2));
+        (await restoredBlocker.Command("choose", Choice(claim, "pass"))).Ok();
+        var finished = await restoredBlocker.Snapshot(s => s.Status() == "complete");
+        Assert.Equal(2, Assert.Single(finished.At("game", "settlement").GetProperty("winners").EnumerateArray())
+            .GetProperty("seat").GetInt32());
+        var scored = claimant == Claimant.Reserved ? 1 : 0;
+        var hostScored = claimant != Claimant.PreUpgrade ? 1 : 0;
+        Score(await Read(winningUser, Stats), "mahjong", 1, scored, scored, 0, 0);
+        Score(await Read(hostUser, Stats), "mahjong", 1, hostScored, 0, hostScored, 0);
+
+        using var resumed = await winningUser.Connect();
+        var replay = await resumed.Command("choose", hu, huId, huLease);
+        Assert.Equal(accepted.GetRawText(), replay.GetRawText());
+        if (claimant != Claimant.Released)
+            Assert.Equal(finished.GameRevision(), (await Sync(resumed, roomId)).GameRevision());
+        else Assert.Equal("room_not_found", (await resumed.Sync(roomId)).Error());
+        Score(await Read(winningUser, Stats), "mahjong", 1, scored, scored, 0, 0);
+        Assert.Equal(0L, await Sql(server, "SELECT COUNT(*) FROM PlayerStatUnits WHERE Game = 'mahjong'"));
+
+        static async Task Ready(Client client, JsonElement snapshot) =>
+            (await client.Command("setReady", new { roomId = snapshot.Text("roomId"),
+                expectedRoomRevision = snapshot.RoomRevision(), ready = true })).Ok();
+
+        static async Task AssertPlayed(User user, int expected)
+        {
+            var stats = await Read(user, Stats);
+            if (expected == 0) Assert.Empty(stats.GetProperty("games").EnumerateArray());
+            else Score(stats, "mahjong", expected, 0, 0, 0, 0);
+        }
+    }
+
+    private static async Task SeedMahjongDiscardAsync(Kestrel server, string roomId)
+    {
+        var row = new RoomRow { Id = roomId, Checkpoint = Assert.IsType<string>(
+            await Sql(server, "SELECT Checkpoint FROM Rooms WHERE Id=$room", ("$room", roomId))) };
+        var room = RoomCheckpoint.Read(row);
+        var dealt = Assert.IsType<GameState>(room.Game);
+        // Use the known b7 → Hu position from the recovery tests, keeping the actual hand's
+        // identity so the real deal-time enrollment is used when the fixture settles.
+        var game = ChangshaEngine.StartHand(dealt.Start with { DealerSeat = 0, Seed = new(218119, 29) },
+            DateTimeOffset.UtcNow);
+        if (game.Window is { Kind: DecisionKind.Opening } opening)
+            foreach (var decision in opening.Decisions)
+            {
+                var pass = ChangshaEngine.ViewSeat(game, decision.Seat).LegalOptions.Single(option => option.Kind == "pass");
+                var move = ChangshaEngine.Apply(game, new Choose(decision.Seat, opening.Id, pass.OptionId), game.AdvancedAtGameTime);
+                Assert.Equal(MoveStatus.Accepted, move.Status);
+                game = move.State;
+            }
+        room.Game = game with { Start = game.Start with { Seed = dealt.Start.Seed } };
+        room.WindowAnchor = room.GameRevision;
+        room.NextBotGameTime = null;
+        room.Store(row);
+        await Sql(server, "UPDATE Rooms SET Checkpoint=$checkpoint WHERE Id=$room",
+            ("$room", roomId), ("$checkpoint", row.Checkpoint));
+    }
+
+    private static async Task<JsonElement> Sync(Client client, string roomId)
+    {
+        (await client.Sync(roomId)).Ok();
+        return await client.Snapshot();
+    }
+
+    private static object ExpectedRoom(JsonElement snapshot) =>
+        new { roomId = snapshot.Text("roomId"), expectedRoomRevision = snapshot.RoomRevision() };
+
+    private static object Choice(JsonElement snapshot, string kind, string? face = null)
+    {
+        var option = Assert.Single(snapshot.At("self", "legalOptions").EnumerateArray(), choice =>
+            choice.Text("kind") == kind && (face is null || choice.GetProperty("faces")[0].GetString() == face));
+        return new
+        {
+            roomId = snapshot.Text("roomId"), windowId = snapshot.Window().Text("windowId"),
+            anchorGameRevision = snapshot.Window().GetProperty("anchorGameRevision").GetInt64(), optionId = option.Text("optionId")
+        };
     }
 
     private static async Task ResignRatedAsync(User winner, User loser)
