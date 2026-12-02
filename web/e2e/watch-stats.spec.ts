@@ -214,8 +214,11 @@ test.describe("mounted watch and stats", () => {
       await fitsPhone(playing);
       await tap(playing, "Mark ready");
       await page.bringToFront();
+      await expect(page.getByText("South · Online · Ready", { exact: true })).toBeVisible();
       await tap(page, "Mark ready");
-      await tap(page, "Start match");
+      const start = page.getByRole("button", { name: "Start match", exact: true });
+      await expect(start).toBeEnabled();
+      await start.tap();
       await expect(page.getByRole("region", { name: "Mahjong table" })).toBeVisible();
       await expect(page.getByRole("button", { name: "Watch sharing" })).toBeEnabled();
       await viewer.bringToFront();
