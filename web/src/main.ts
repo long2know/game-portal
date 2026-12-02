@@ -26,6 +26,8 @@ const mahjongPath = `${appPath}mahjong/`;
 const fromPortal = document.querySelector("#app")!.hasAttribute("data-portal-mahjong") && location.pathname.startsWith(mahjongPath);
 const newTableRules = fromPortal ? twoTileKongRules : undefined;
 const handoffError = "Couldn’t verify the accepted Mahjong seat. Try again, or ask your friend for their full invite link.";
+const mahjongWatch = () => fromPortal
+  ? watchSharing(appPath, "mahjong", button("Watch sharing", "btn secondary")) : undefined;
 
 class LanternTable {
   private readonly root = el("div", "shell");
@@ -40,8 +42,8 @@ class LanternTable {
   private readonly modal = new Modal(() => this.modalClosed());
   private readonly chatButton = iconButton("chat", "Table chat", () => this.openChat());
   private readonly settingsButton = iconButton("settings", "Settings", () => this.openSettings());
-  private readonly watch = fromPortal
-    ? watchSharing(appPath, "mahjong", iconButton("watch", "Watch sharing", () => {})) : undefined;
+  private readonly waitingWatch = mahjongWatch();
+  private readonly liveWatch = mahjongWatch();
   private chat?: ChatPanel;
   private readonly home = new HomeScreen({
     quick: () => void this.enter({ op: "createRoom",
@@ -59,6 +61,7 @@ class LanternTable {
     invite: () => this.openInvite(),
     invitePlayers: fromPortal ? opener => this.social?.open(opener, true) : undefined,
     makePublic: fromPortal ? opener => this.openWaitingTableDialog("makePublic", opener) : undefined,
+    watch: this.waitingWatch?.trigger,
     leave: opener => fromPortal ? this.openWaitingTableDialog("leave", opener) : this.leave(),
   });
   private readonly session = new TableSession({
@@ -101,10 +104,6 @@ class LanternTable {
     const rulesButton = iconButton("book", "Changsha rules", () => void this.openForm(({ rulesContent }) =>
       this.modal.show("rules", "Changsha rules", rulesContent(this.session.snapshot?.room.rulesVersion, fromPortal), rulesButton)));
     const actions = el("div", "header-actions", this.connection, rulesButton, this.chatButton, this.settingsButton);
-    if (this.watch) {
-      this.watch.trigger.classList.add("watch-sharing");
-      actions.insertBefore(this.watch.trigger, this.chatButton);
-    }
     if (fromPortal) {
       const control = iconButton("globe", "Online lobby", () => {});
       control.classList.add("court-lobby-trigger");
@@ -286,7 +285,10 @@ class LanternTable {
       }
     }
     const available = this.session.available && !this.profileBusy && !this.handoffFailed;
-    this.watch?.update(state && state.room.hostSeat === state.self.seat ? state.roomId : undefined, available);
+    const waiting = state?.room.status === "waiting";
+    const hosted = state && state.room.hostSeat === state.self.seat ? state.roomId : undefined;
+    this.waitingWatch?.update(waiting ? hosted : undefined, available);
+    this.liveWatch?.update(waiting ? undefined : hosted, available);
     const restarted = this.restartPending && available;
     if (restarted) this.restartPending = false;
     this.social?.update({
@@ -296,7 +298,6 @@ class LanternTable {
         state.room.seats.some(seat => seat.kind === "open")
         ? { game: "mahjong", tableId: state.roomId } : undefined,
     });
-    const waiting = state?.room.status === "waiting";
     if (waiting || state?.game) this.tableLoad ??= this.loadTable();
     const scene = waiting ? "waiting" : state?.game ? this.table ? "play" : "loading" : "home";
     const interrupted = this.connectionBefore === "online" && this.session.status !== "online" ||
@@ -520,7 +521,7 @@ class LanternTable {
     void this.openForm(({ showTableDialog }) => {
       if (results ? key !== this.resultKey : !this.session.available) return;
       if (this.modal.kind === "settings") this.modalClosed();
-      showTableDialog(this.tableDialog(opener), results, fromPortal);
+      showTableDialog({ ...this.tableDialog(opener), watch: this.liveWatch?.trigger }, results, fromPortal);
     }, explicit);
   }
 }

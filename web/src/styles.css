@@ -489,7 +489,6 @@ a.brand::before { content: "‹"; color: var(--gold); }
     position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%);
   }
   [data-portal-mahjong] .brand-symbol { width: 28px; height: 28px; }
-  [data-portal-mahjong] .site-header:has(.watch-sharing:not([hidden])) { flex-wrap: wrap; }
 }
 
 @media (max-width: 365px) {

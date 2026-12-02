@@ -95,7 +95,7 @@ export function watchShare(mount: string, table: { game: string; tableId: string
     writing?.abort();
     input.value = "";
     dialog.remove();
-    if (opener.isConnected && !opener.hidden && !opener.disabled) opener.focus({ preventScroll: true });
+    if (opener.isConnected && !opener.closest("[hidden], dialog:not([open])") && !opener.disabled) opener.focus({ preventScroll: true });
     else document.querySelector("main")?.focus({ preventScroll: true });
     closed();
   }, { once: true });

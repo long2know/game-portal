@@ -67,7 +67,6 @@ const iconPaths = {
   lock: "M6 10h12v10H6zm2 0V7a4 4 0 0 1 8 0v3m-4 4v2",
   globe: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18m-9-9c-5 5-5 13 0 18 5-5 5-13 0-18Z",
   pause: "M9 5v14m6-14v14",
-  watch: "M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12Zm10-3a3 3 0 1 0 0 6 3 3 0 1 0 0-6Z",
 } as const;
 
 export function icon(name: keyof typeof iconPaths): SVGSVGElement {

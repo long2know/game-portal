@@ -239,6 +239,7 @@ interface TableDialog {
   snapshot: () => Snapshot | null;
   actions: (update: (available: boolean) => void) => void;
   command: (action: Action) => boolean;
+  watch?: HTMLButtonElement;
 }
 
 const matchActions = {
@@ -400,6 +401,9 @@ export function showTableDialog(dialog: TableDialog, results: boolean, portal: b
       current => shared(current) && current.room.hostSeat === current.self.seat);
     if (portal) addConfirm("leave", shared);
     else addControl(button("Leave table", "btn subtle", () => send("leaveRoom")), shared);
+  }
+  if (dialog.watch && (!results || complete && !managed)) {
+    addControl(dialog.watch, current => current.room.hostSeat === current.self.seat);
   }
   const content = results ? resultsContent(state, nextHand, controls, managed)
     : el("div", "form", detail, reservation, el("div", "row-actions", ...controls));

@@ -15,7 +15,7 @@ export function watchSharing(mount: string, game: string, trigger = button("Watc
     trigger.setAttribute("aria-busy", "true");
     try {
       const { watchShare } = await import("./watch-share");
-      if (id !== tableId || trigger.disabled) return;
+      if (id !== tableId || trigger.disabled || !trigger.isConnected || trigger.closest("[hidden], dialog:not([open])")) return;
       trigger.removeAttribute("title");
       rename(label);
       const close = watchShare(mount, { game, tableId: id }, trigger, () => { if (dismiss === close) dismiss = undefined; });

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { Page, Response } from "@playwright/test";
+import type { Locator, Page, Response } from "@playwright/test";
 import type { ClientMessage, ServerMessage, Snapshot } from "../src/protocol";
 import { accountButton, accountDialog, recovered } from "./account-support";
 import { fitsPhone, receive, tap, urls } from "./portal-support";
@@ -21,8 +21,9 @@ async function body<T>(response: Response): Promise<T> {
   return response.json();
 }
 
-async function share(page: Page, url: Url, game: string, tableId: string) {
-  await tap(page, "Watch sharing");
+async function share(page: Page, url: Url, game: string, tableId: string,
+  trigger: Locator = page.getByRole("button", { name: "Watch sharing", exact: true })) {
+  await trigger.tap();
   await expect(shareDialog(page)).toBeVisible();
   await expect(shareDialog(page).getByText(/Watch links are off by default/)).toBeVisible();
   const saved = receive(page, url("api/watch/link"), "POST");
@@ -220,7 +221,19 @@ test.describe("mounted watch and stats", () => {
       await expect(start).toBeEnabled();
       await start.tap();
       await expect(page.getByRole("region", { name: "Mahjong table" })).toBeVisible();
-      await expect(page.getByRole("button", { name: "Watch sharing" })).toBeEnabled();
+      const tools = page.getByRole("button", { name: "Table options", exact: true });
+      await tools.tap();
+      const options = page.getByRole("dialog", { name: "Table options", exact: true });
+      const watch = options.getByRole("button", { name: "Watch sharing", exact: true });
+      const liveLink = await share(page, url, "mahjong", room, watch);
+      expect(liveLink.href === href).toBe(true);
+      await expect(watch).toBeFocused();
+      await options.getByRole("button", { name: "Close dialog", exact: true }).tap();
+      await expect(tools).toBeFocused();
+      await tap(playing, "Table options");
+      const peerOptions = playing.getByRole("dialog", { name: "Table options", exact: true });
+      await expect(peerOptions.getByRole("button", { name: "Watch sharing" })).toHaveCount(0);
+      await peerOptions.getByRole("button", { name: "Close dialog", exact: true }).tap();
       await viewer.bringToFront();
       await expect(viewer.getByText(/^Hand 1 ·/)).toBeVisible();
       await expect(viewer.getByText(/concealed tiles? ·/)).toHaveCount(4);
