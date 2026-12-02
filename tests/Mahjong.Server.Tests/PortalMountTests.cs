@@ -32,6 +32,13 @@ public sealed class PortalMountTests
         using var image = await http.GetAsync(imageUrl);
         await AssertShareImage(image);
         Assert.NotEqual(portal, mahjong);
+        foreach (var feature in new[] { "watch", "stats", "leaderboards" })
+        {
+            Assert.Equal(portal, await ReadShell(mount + "/" + feature + "/"));
+            using var bare = await http.GetAsync(mount + "/" + feature + "?from=shortcut&mode=private");
+            Assert.Equal(HttpStatusCode.PermanentRedirect, bare.StatusCode);
+            Assert.Equal(mount + "/" + feature + "/?from=shortcut&mode=private", bare.Headers.Location?.OriginalString);
+        }
         Assert.Contains("Changsha Mahjong</title>", mahjong);
         Assert.DoesNotContain("og:image", mahjong);
         Assert.Equal(mahjong, await ReadShell(mount + "/mahjong/play/reconnect"));
@@ -61,7 +68,7 @@ public sealed class PortalMountTests
             }
         }
         foreach (var path in new[] { "/big-two/", "/daily-court/", "/koi-koi/", "/nonograms/", "/jade-harbors/", "/minesweeper/", "/seal-dash/",
-            "/conquest/" })
+            "/conquest/", "/watch/", "/stats/", "/leaderboards/" })
         {
             using var head = await http.SendAsync(new HttpRequestMessage(HttpMethod.Head, mount + path));
             Assert.Equal("text/html", head.Content.Headers.ContentType?.MediaType);
@@ -78,7 +85,9 @@ public sealed class PortalMountTests
             mount + "/windward-ledger-extra/", "/windward-ledger/", "/api/solo/windward-ledger",
             mount + "/minesweeper/private-table/", mount + "/minesweeper-extra/", mount + "/api/minesweeper", "/minesweeper/",
             mount + "/seal-dash/private-table/", mount + "/seal-dash-extra/", mount + "/api/seal-dash", "/seal-dash/",
-            mount + "/conquest/private-table/", mount + "/conquest-extra/", "/conquest/", "/api/conquest/resume" })
+            mount + "/conquest/private-table/", mount + "/conquest-extra/", "/conquest/", "/api/conquest/resume",
+            mount + "/watch/private-table/", mount + "/watch-extra/", "/watch/", mount + "/stats/unknown",
+            mount + "/leaderboards/unknown" })
         {
             using var missing = await http.GetAsync(path);
             Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
@@ -152,6 +161,17 @@ public sealed class PortalMountTests
         Assert.Equal(standalone, await http.GetStringAsync("/mahjong/conquest/"));
         await BoardTableTests.Error(await http.GetAsync("/mahjong/api/conquest/resume"),
             HttpStatusCode.NotFound, "invalid_request");
+        foreach (var feature in new[] { "watch", "stats", "leaderboards" })
+            Assert.Equal(standalone, await http.GetStringAsync($"/mahjong/{feature}/"));
+        foreach (var route in new[] { "link", "read" })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"/mahjong/api/watch/{route}")
+            {
+                Content = JsonContent.Create(new { })
+            };
+            request.Headers.Add("Origin", server.Origin);
+            await BoardTableTests.Error(await http.SendAsync(request), HttpStatusCode.NotFound, "invalid_request");
+        }
     }
 
     [Theory]

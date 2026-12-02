@@ -8,6 +8,7 @@ using Mahjong.Server.Mail;
 using Mahjong.Server.Seated;
 using Mahjong.Server.Social;
 using Mahjong.Server.Solo;
+using Mahjong.Server.Spectating;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Data.Sqlite;
@@ -68,6 +69,7 @@ if (portalEnabled)
     builder.Services.AddSingleton<SoloTables>();
     builder.Services.AddSingleton<SocialPresence>();
     builder.Services.AddSingleton<SocialService>();
+    builder.Services.AddSingleton<WatchLinks>();
 }
 
 builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
@@ -108,6 +110,7 @@ builder.Services.AddRateLimiter(rate =>
         rate.AddPolicy(PortalApi.Read, context => PortalApi.PerGuest(context, 90, 120));
         rate.AddPolicy(PortalApi.Write, context => PortalApi.PerGuest(context, 60, 60));
         rate.AddPolicy(SocialApi.Rate, context => PortalApi.PerGuest(context, 90, 120));
+        rate.AddPolicy(WatchApi.ReadRate, context => PerAddress(context, 240));
     }
 });
 
@@ -160,6 +163,7 @@ if (portalEnabled)
     SoloApi.Map(app);
     SavesApi.Map(app);
     SocialApi.Map(app);
+    WatchApi.Map(app);
 }
 app.MapGet("/ws", (HttpContext context, Realtime realtime) => realtime.InvokeAsync(context)).RequireRateLimiting("read");
 app.MapGet("/health/live", () => Results.Json(new { status = "live" }, Wire.Json));

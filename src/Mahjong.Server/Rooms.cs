@@ -405,7 +405,11 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
                     else room.ResetReadiness();
                     room.TouchRevision();
                     delete = nextHost is null;
-                    if (nextHost is { } successor && room.HostSeat == member.Seat) room.HostSeat = successor;
+                    if (nextHost is { } successor && room.HostSeat == member.Seat)
+                    {
+                        room.HostSeat = successor;
+                        if (options.PortalEnabled) room.InvalidateWatch();
+                    }
                     if (delete) db.Rooms.Remove(live.Row);
                 }
             }
@@ -537,6 +541,10 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
     private static int AvailableBotSeat(RoomCheckpoint room) => room.BotAdmissionCapped()
         ? -1 : Array.FindIndex(room.Seats, chair => chair.IsBot && !chair.GuestId.HasValue);
 
+    internal static bool CanWatchTakeBot(RoomCheckpoint room, Guid? guest) =>
+        room.Visibility == "public" && IsTakeoverPhase(room) && AvailableBotSeat(room) >= 0
+        && (guest is not { } id || room.ReleasedGuests?.Contains(id) != true);
+
     private static void SeatHuman(MahjongDb db, RoomCheckpoint room, GuestRow guest, int seat)
     {
         room.ReplaceChair(seat, Chair.Human(guest.Id, guest.DisplayName));
@@ -646,9 +654,11 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
                 return null;
             case "rematch" when room.Status == "complete":
                 RoomGame.Rematch(room);
+                if (options.PortalEnabled) room.InvalidateWatch();
                 return null;
             case "restartMatch" when IsRestartableBotRoom(room):
                 game.RestartMatch(room, utc);
+                if (options.PortalEnabled) room.InvalidateWatch();
                 return null;
             case "makePublic" when room.Visibility == "invite" && room.Status is ("waiting" or "playing" or "betweenHands"):
                 room.Visibility = "public";

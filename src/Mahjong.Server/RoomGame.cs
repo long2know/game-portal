@@ -53,6 +53,8 @@ internal sealed class RoomCheckpoint
     public int? NextDealerSeat { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid[]? ReleasedGuests { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long WatchEpoch { get; set; }
 
     public DateTimeOffset GameTime(DateTimeOffset utc)
     {
@@ -65,6 +67,7 @@ internal sealed class RoomCheckpoint
 
     public void TouchRevision() => RoomRevision = Increment(RoomRevision);
     public void AdvanceGameRevision() => GameRevision = Increment(GameRevision);
+    public void InvalidateWatch() => WatchEpoch = Increment(WatchEpoch);
 
     public void ReplaceChair(int seat, Chair chair)
     {
@@ -95,7 +98,7 @@ internal sealed class RoomCheckpoint
             ?? throw new InvalidOperationException("Missing room checkpoint.");
         if (room.CheckpointVersion != 1 || !ChangshaEngine.SupportsProfile(room.RulesVersion)
             || room.Id != roomId || room.Seats.Length != 4 || room.Totals.Length != 4 || room.TableTotals.Length != 4
-            || room.NextDealerSeat is < 0 or > 3
+            || room.NextDealerSeat is < 0 or > 3 || room.WatchEpoch is < 0 or > Wire.MaxRevision
             || room.Game is { } game && (game.CheckpointVersion != ChangshaEngine.CheckpointVersion
                 || game.ShuffleVersion != ChangshaEngine.ShuffleVersion || game.Start.Profile != room.RulesVersion)
             || room.Status is not ("waiting" or "playing" or "betweenHands" or "complete")
