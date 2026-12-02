@@ -428,7 +428,7 @@ test.describe("Account browser interactions with synthetic mail responses", () =
   });
 });
 
-test("320px catalog keeps previews, copy and both hero actions usable", async ({ page, baseURL }) => {
+test("320px catalog keeps previews, copy and all hero actions usable in tab order", async ({ page, baseURL }) => {
   const href = (path: string) => new URL(path, baseURL).href;
   await page.setViewportSize({ width: 320, height: 740 });
   // Keep the showcase cold throughout the responsive sweep and tab-order check.
@@ -439,16 +439,19 @@ test("320px catalog keeps previews, copy and both hero actions usable", async ({
 
   const choose = page.getByRole("link", { name: "Choose a game ↓", exact: true });
   const play = page.getByRole("link", { name: "Play Mahjong", exact: true });
+  const leaderboards = page.getByRole("link", { name: "Leaderboards", exact: true });
   const browse = page.getByRole("button", { name: "Browse scenes", exact: true });
   const daily = page.getByRole("link", { name: "Open Daily Court", exact: true });
   const featured = page.getByRole("link", { name: "Take a seat", exact: true });
   const chess = page.getByRole("link", { name: "Set up Chess", exact: true });
-  for (const control of [choose, play, browse, daily, featured, chess]) {
+  for (const control of [choose, play, leaderboards, browse, daily, featured, chess]) {
     const { width, height } = (await control.boundingBox())!;
     expect(Math.min(width, height)).toBeGreaterThanOrEqual(44);
   }
   await expect(choose).toBeInViewport({ ratio: 1 });
   await expect(play).toBeInViewport({ ratio: 1 });
+  await expect(leaderboards).toBeInViewport({ ratio: 1 });
+  await expect(leaderboards).toHaveJSProperty("href", href("leaderboards/"));
   const introInkBottom = await page.locator(".hero-copy .intro").evaluate(intro => {
     const copy = document.createRange();
     copy.selectNodeContents(intro);
@@ -475,11 +478,16 @@ test("320px catalog keeps previews, copy and both hero actions usable", async ({
   }
   await page.setViewportSize({ width: 320, height: 740 });
   await choose.focus();
-  for (const control of [play, browse, daily, featured, chess]) {
+  for (const control of [play, leaderboards, browse, daily, featured, chess]) {
     await page.keyboard.press("Tab");
     await expect(control).toBeFocused();
     await expect(control).toHaveCSS("outline-style", "solid");
-    if (control === browse || control === daily) {
+    if (control === leaderboards || control === browse || control === daily) {
+      // Native focus scrolling can leave the bottom edge less than one pixel outside the viewport.
+      if (control === daily) await daily.evaluate(link => {
+        const clipped = link.getBoundingClientRect().bottom - window.innerHeight;
+        if (clipped > 0 && clipped < 1) window.scrollBy(0, 1);
+      });
       await expect(control).toBeInViewport({ ratio: 1 });
       await expect(control).toHaveCSS("outline-width", "3px");
     }
