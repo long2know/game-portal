@@ -12,7 +12,7 @@ Run one portal process per data directory. The `long2know/game-portal` Linux/amd
 | `GAME_PORTAL_PRODUCTION_IMAGE` | Published tag or digest; default `ghcr.io/long2know/game-portal:latest`. |
 | `GAME_PORTAL_PULL_POLICY` | `always` by default. Set to `never` only for a verified image already loaded locally. |
 | `GAME_PORTAL_IMAGE` | Local named-volume Compose build; default `game-portal:local`, no registry pull of the application image. |
-| `BUILD_VERSION`, `SOURCE_COMMIT` | Build-time identity (defaults `0.7.0` and `unknown`). Use a full SHA from a clean checkout; `/portal/api/version` and the OCI labels report it. |
+| `BUILD_VERSION`, `SOURCE_COMMIT` | Build-time identity (defaults `0.8.0` and `unknown`). Use a full SHA from a clean checkout; `/portal/api/version` and the OCI labels report it. |
 | `GamePortal__DataDirectory` | Directory holding the SQLite database and key ring. The image defaults to `/data`. |
 | `GamePortal__BehindHttpsProxy` | Defaults to `false`. Set `true` only behind a TLS edge that preserves `Host` and the path and has exclusive access to the HTTP upstream. |
 | `Mahjong__AllowHttpLoopbackOrigin` | Local quickstart only; allows HTTP from a matching loopback browser origin through Docker. Omit in production. |
@@ -253,7 +253,7 @@ The `proxy_pass` URL has **no trailing slash**: Nginx sends `/portal/...` unchan
 
 The app checks exactly one matching HTTPS `Origin` on guest writes, moves, and WebSocket upgrades. The proxy must pass the supplied `Origin`, not invent it. Guest cookies are host-only, `Secure`, `HttpOnly`, `SameSite=Lax`, with `Path=/portal`; don't rewrite their path or domain. No app hostname, proxy IP, JWT, CORS, or forwarded-headers configuration is needed. Do not enable `ASPNETCORE_FORWARDEDHEADERS_ENABLED` or set `Mahjong__TrustedProxies__*` with this mode. It does not authenticate the proxy or encrypt its HTTP hop: restrict that hop to your trusted proxy. Apps sharing an origin are not a security boundary; use a separate origin if the other apps aren't trusted.
 
-From the matching source checkout, run `node scripts/smoke-portal.mjs seed https://YOUR-HOST/portal/ <version> <full-commit> <new-state-file>` only against an isolated staging deployment. It creates disposable guests and plays real games over the configured mount (also supports `/game-portal/`). After restarting only that staging instance, use `resume` in place of `seed` with the same state file to check restored play. Use a trusted certificate (or add the staging CA via `NODE_EXTRA_CA_CERTS`), not disabled certificate verification. Delete the smoke state file afterward; don't log cookies or invite codes.
+From the matching source checkout, run `node scripts/smoke-portal.mjs seed https://YOUR-HOST/portal/ <version> <full-commit> <new-state-file>` only against an isolated staging deployment with fresh data. It creates disposable guests and plays real games over the configured mount (also supports `/game-portal/`). After restarting only that staging instance, use `resume` in place of `seed` with the same state file to check restored play. Use a trusted certificate (or add the staging CA via `NODE_EXTRA_CA_CERTS`), not disabled certificate verification. Delete the smoke state file afterward; don't log cookies, invite codes or watch codes.
 
 ## Stop, back up, update, and restore
 
@@ -319,10 +319,12 @@ CI uses pinned action/tool and base-image versions, locked dependencies, and two
 
 Both gates run the shared portal smoke against their built artifacts and recover the games from an offline backup restored to fresh storage. It checks the canonical Xiangqi, Gomoku, Big Two and Mahjong Solitaire routes, plays Xiangqi and Gomoku with legal bot replies, and verifies a four-seat Big Two bot deal, legal actions, and private hands. It also checks the canonical Jade Harbors route, plays the setup and one server roll with two bots, and verifies private holdings, Continue, and the exact rolled position after offline restore. The saved positions and caller-scoped Continue entries must survive restore. Mahjong Solitaire is browser-local and is not listed by the server saves API. Both jobs must pass before any promotion.
 
+The shared smoke also checks canonical routes for [Watch](spectating.md), [Stats and Leaderboards](player-stats.md). Anonymous stats return only an authentication error, and the public Chess Elo leaderboard must be empty on fresh smoke data. The existing Chess bot match doubles as a spectator test: an anonymous read shows the committed board without legal moves, and revoking the link stops access. These anonymous responses must not set cookies or allow caching.
+
 For local use, publish from a clean checkout with .NET SDK 10.0.404 (`net10.0`) and Node 26.13.1 after building the client with `npm --prefix web ci && npm --prefix web run build`:
 
 ```bash
-version=0.7.0
+version=0.8.0
 revision="$(git rev-parse HEAD)"
 publish="artifacts/publish-$revision"
 dotnet restore src/Mahjong.Server/Mahjong.Server.csproj -p:RestoreLockedMode=true

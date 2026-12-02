@@ -17,6 +17,7 @@ const mount = pathname.slice(0, -1);
 const extraClientRoutes = [
   'holdem', 'solitaire', 'sudoku', 'word-tiles', 'farkle', 'backgammon', 'lantern-run', 'seal-dash', 'mahjong-solitaire', 'big-two',
   'daily-court', 'koi-koi', 'nonograms', 'jade-harbors', 'minesweeper', 'conquest',
+  'watch', 'stats', 'leaderboards',
 ];
 const newBoards = { xiangqi: 'standard', gomoku: 'freestyle' };
 assert(['http:', 'https:'].includes(app.protocol) && ['/portal', '/game-portal'].includes(mount)
@@ -50,12 +51,18 @@ async function json(path, { cookie, body, requestOrigin = origin, status = 200, 
   if (path.startsWith('api/')) {
     assert.match(response.headers.get('cache-control') ?? '', /\bno-store\b/i, path);
   }
-  const value = await response.json();
+  const value = await response.json().catch(() => assert.fail(`${path} did not return valid JSON`));
   if (error) assert.equal(value.error?.code, error, path);
   return { value, response };
 }
 
 const jsonValue = async (...args) => (await json(...args)).value;
+
+async function jsonWithoutSetCookie(path, options) {
+  const { value, response } = await json(path, options);
+  assert(!response.headers.has('set-cookie'), `${path} must not set cookies`);
+  return value;
+}
 
 async function checkShell(path, title) {
   const response = checkResponse(await fetchApp(path), /^text\/html\b/i, path);
@@ -109,6 +116,12 @@ async function checkApplication() {
   const { value: anonymous, response: savesResponse } = await json('api/saves');
   assert(isDeepStrictEqual(anonymous, { saves: [] }), 'Anonymous GET /api/saves must return no saves');
   assert(!savesResponse.headers.has('set-cookie'), 'GET /api/saves must not issue a guest cookie');
+  const stats = await jsonWithoutSetCookie('api/account/stats', { status: 401 });
+  assert(isDeepStrictEqual(stats, { error: { code: 'not_authenticated' } }),
+    'Anonymous GET /api/account/stats must return only the authentication error');
+  const leaderboard = await jsonWithoutSetCookie('api/leaderboards?game=chess&metric=elo');
+  assert(isDeepStrictEqual(leaderboard, { game: 'chess', metric: 'elo', players: [] }),
+    'Public Chess Elo leaderboard must not contain players in the smoke data');
 
   const types = { js: /^(application|text)\/javascript\b/i, css: /^text\/css\b/i, svg: /^image\/svg\+xml\b/i };
   const assets = new Map([...html.matchAll(/\b(?:src|href)=(["'])([^"'?#]+\.(js|css|svg))\1/g)]
@@ -181,6 +194,34 @@ const createBoard = (game, variant, bots, cookie) =>
   jsonValue(tables, { cookie, body: { game, variant, players: 2, bots } });
 const submitMove = (table, cookie, moveId) =>
   jsonValue(`${tablePath(table)}/moves`, { cookie, body: { revision: table.revision, moveId } });
+
+async function checkChessWatch(table, cookie) {
+  const linkPath = 'api/watch/link';
+  const readPath = 'api/watch/read';
+  const target = { game: table.game, tableId: table.id };
+  const link = await jsonWithoutSetCookie(linkPath, { cookie, body: { ...target, enabled: true } });
+  const code = link?.code;
+  assert(typeof code === 'string' && code.length > 0 && isDeepStrictEqual(link, { code }),
+    'Chess host did not receive an opaque watch code');
+
+  const { rows, columns, cells, winners, scores = null } = table.position;
+  const watch = await jsonWithoutSetCookie(readPath, { body: { code } });
+  assert(isDeepStrictEqual(watch, {
+    game: table.game,
+    revision: table.revision,
+    status: table.status,
+    seats: table.seats,
+    turnSeat: table.position.turn,
+    position: { rows, columns, cells, winners, scores },
+  }), 'Anonymous Chess watch must show the committed board and roster without credentials or legal moves');
+
+  const disabled = await jsonWithoutSetCookie(linkPath, { cookie, body: { ...target, enabled: false } });
+  assert(isDeepStrictEqual(disabled, { code: null }), 'Revoking Chess watch must not return a code');
+  const revoked = await jsonWithoutSetCookie(readPath, { body: { code }, status: 404 });
+  assert(isDeepStrictEqual(revoked, { error: { code: 'watch_unavailable' } }),
+    'Revoked Chess watch must return only a not-found error');
+}
+
 const play = async (table, cookie) => {
   const moveId = table.position.moves[0]?.id;
   assert(typeof moveId === 'string' && moveId.length > 0, `${table.game} offered no playable move`);
@@ -309,6 +350,7 @@ if (phase === 'seed') {
   const blackCells = table => table.position.cells.filter(cell => cell.piece && cell.owner === 1);
   assert(blackCells(solo).length > 0, 'Chess was missing its opposing pieces');
   assert.notDeepEqual(blackCells(botReply), blackCells(solo), 'Chess bot did not move an opposing piece');
+  await checkChessWatch(botReply, host);
 
   const variant = games.find(game => game.id === 'reversi').variants[0].id;
   const { value: waiting } = await json(tables, {
@@ -344,7 +386,7 @@ if (phase === 'seed') {
   await writeFile(stateFile, JSON.stringify({
     host, visitor, outsider, botReply, visitorMove, reversiInvite: waiting.invite, boards, expansion,
   }), { mode: 0o600, flag: 'wx' });
-  console.log('Verified portal routes, cookies and WebSocket admission; played a Chess bot and two guests exchanged Reversi moves.');
+  console.log('Verified portal routes, cookies and WebSocket admission; played and watched Chess, revoked the watch link, and exchanged Reversi moves.');
 } else {
   const { host, visitor, outsider, botReply, visitorMove, reversiInvite, boards, expansion } =
     JSON.parse(await readFile(stateFile, 'utf8'));
