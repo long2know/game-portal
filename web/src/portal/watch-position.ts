@@ -7,7 +7,6 @@ import type { BoardId } from "./catalog";
 import { el, svg } from "./dom";
 import { cardFace, suits } from "./games/cards";
 import { gameName, number } from "./insights";
-import "./watch.css";
 
 type SeatName = (seat: number) => string;
 type Board = { rows: number; columns: number; cells: Cell[]; scores: number[] | null; winners: number[] };

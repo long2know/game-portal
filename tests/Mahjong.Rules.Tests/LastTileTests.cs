@@ -64,6 +64,7 @@ public sealed class LastTileTests
     [InlineData(ChangshaEngine.Profile)]
     [InlineData(ChangshaEngine.TwoBirdProfile)]
     [InlineData(ChangshaEngine.TwoTileKongProfile)]
+    [InlineData(ChangshaEngine.TwoTileKongV2Profile)]
     public void SeabedMissForcesThatTileAndAllowsMultipleHuButNoMelds(string profile)
     {
         var state = Offer(AtTurn(

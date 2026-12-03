@@ -20,6 +20,12 @@ internal static class WatchApi
                 return Json(new { code = await links.SetAsync(guest.Id, request.Game, request.TableId, request.Enabled, stop) });
             })).RequireRateLimiting(Write);
         routes.MapPost("/read", ReadAsync).RequireRateLimiting(ReadRate);
+        routes.MapGet("/public", (HttpContext context, WatchLinks links) =>
+            ReadResultAsync(async () => new { tables = await links.ListPublicAsync(context.RequestAborted) }))
+            .RequireRateLimiting(ReadRate);
+        routes.MapGet("/public/{roomId}", (string roomId, HttpContext context, WatchLinks links) =>
+            ReadResultAsync(() => links.ReadPublicAsync(roomId, AccountIdentity.Current(context).Guest?.Id,
+                context.RequestAborted))).RequireRateLimiting(ReadRate);
     }
 
     private static LinkRequest? ReadLink(JsonElement body) =>
@@ -34,9 +40,15 @@ internal static class WatchApi
         var code = await HttpApi.ReadJsonAsync(context, body => Wire.Fields(body, "code")
             && body.Get("code").AsString() is { } candidate && IsKey(candidate) ? candidate : null);
         if (code is null) return Invalid();
+        return await ReadResultAsync(() => links.ReadAsync(code, AccountIdentity.Current(context).Guest?.Id,
+            context.RequestAborted));
+    }
+
+    private static async Task<IResult> ReadResultAsync<T>(Func<Task<T>> read) where T : notnull
+    {
         try
         {
-            return Json(await links.ReadAsync(code, AccountIdentity.Current(context).Guest?.Id, context.RequestAborted));
+            return Json(await read());
         }
         catch (PortalFault fault)
         {

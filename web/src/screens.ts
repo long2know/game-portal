@@ -3,8 +3,9 @@
 import { button, el, icon, reconcile, text, winds } from "./dom";
 import heroTiles from "./hero-tiles.svg?raw";
 import { canMakePublic } from "./mahjong-lifecycle";
-import { isBotRoomId } from "./portal/watch-link";
 import { rulesProfile } from "./mahjong-profile";
+import { appPath } from "./paths";
+import { fragmentPath, isMahjongRoomId } from "./portal/watch-link";
 import type { Guest, PublicRoom, RoomSeat, Seat, Snapshot } from "./protocol";
 
 export function iconButton(name: Parameters<typeof icon>[0], label: string, run: () => void): HTMLButtonElement {
@@ -145,7 +146,7 @@ export class HomeScreen {
     this.root.append(hero);
     const takeover = portal ? new URLSearchParams(location.hash.slice(1)).get("takeBot") : null;
     if (takeover !== null) {
-      const id = isBotRoomId(takeover) ? takeover : null;
+      const id = isMahjongRoomId(takeover) ? takeover : null;
       const control = button("Take a bot seat", "btn primary", () => { if (id && this.ready) hooks.publicJoin(id, true); });
       const note = el("p", "detail");
       note.setAttribute("role", "status");
@@ -215,9 +216,12 @@ export class HomeScreen {
       portal ? "No joinable public tables. Create one or use an invitation." : "No open public tables. Create one or use an invitation.";
     this.listStatus.hidden = !portal && !description;
     text(this.listStatus, description);
-    reconcile(this.list, items, item => item.roomId, () => el("li", "room-row",
-      portal ? el("div", "small room-summary", el("span", "chip"), el("p"), el("p")) : el("span", "small"),
-      button("Join table", "btn secondary")), (node, item) => {
+    reconcile(this.list, items, item => item.roomId, () => {
+      const join = button("Join table", "btn secondary");
+      return el("li", "room-row",
+        portal ? el("div", "small room-summary", el("span", "chip"), el("p"), el("p")) : el("span", "small"),
+        portal ? el("div", "room-choices", join, el("a", "btn subtle", "Watch")) : join);
+    }, (node, item) => {
       const profile = item.rulesVersion && rulesProfile(item.rulesVersion).label;
       const summary = node.firstElementChild!;
       const playing = item.status === "playing";
@@ -232,6 +236,12 @@ export class HomeScreen {
         text(badge, playing ? "In progress" : "Waiting");
         text(name, host ? `Host: ${host}` : "");
         text(counts, detail + botDetail);
+        const watch = node.querySelector("a")!;
+        watch.hidden = !isMahjongRoomId(item.roomId);
+        if (!watch.hidden) {
+          watch.href = fragmentPath(appPath, "watch", "table", item.roomId).href;
+          watch.setAttribute("aria-label", host ? `Watch ${host}’s table` : "Watch this table");
+        }
       } else text(summary, detail);
 
       const takeBot = portal && !openSeat && (bots ?? 0) > 0;

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { Locator, Page, Response } from "@playwright/test";
+import type { Locator, Page, Request, Response } from "@playwright/test";
 import type { ClientMessage, ServerMessage, Snapshot } from "../src/protocol";
 import { accountButton, accountDialog, recovered } from "./account-support";
 import { fitsPhone, receive, tap, urls } from "./portal-support";
@@ -13,6 +13,9 @@ type Poker = {
 type Witness = {
   game: string; status: string; revision: number; seats: { name: string; bot: boolean }[];
   position: { board?: Card[] } | null; takeBotRoomId?: string;
+};
+type MahjongWitness = Omit<Witness, "position"> & {
+  position: { handNumber: number; paused: boolean; wallCount: number; seats: { concealedCount: number }[] } | null;
 };
 
 const shareDialog = (page: Page) => page.getByRole("dialog", { name: "Share a watch link" });
@@ -170,6 +173,187 @@ test.describe("mounted watch and stats", () => {
       await expect(board.getByRole("button")).toHaveCount(0);
       await fitsPhone(viewer);
     } finally { await anonymous.close(); }
+  });
+
+  test("lobby Spectate opens mounted public Mahjong, follows committed play and clears a closed table", async ({
+    page, browser, baseURL,
+  }) => {
+    const url = urls(baseURL!);
+    const listing = url("api/watch/public");
+    const host = mahjongWire(page);
+    const hostName = `Reed ${crypto.randomUUID().slice(0, 8)}`;
+    const observer = await browser.newContext({ viewport: { width: 320, height: 730 }, hasTouch: true });
+    try {
+      await page.goto(url("mahjong/"));
+      await page.getByLabel("Display name").fill(hostName);
+      await tap(page, "Play with friends");
+      const create = page.getByRole("dialog", { name: "Create a table" });
+      await create.getByLabel("Who can join?").selectOption("public");
+      await create.getByRole("button", { name: "Create table" }).tap();
+      await expect(page.getByRole("heading", { name: "Take a seat." })).toBeVisible();
+      const { roomId } = host.state();
+      const detail = `${listing}/${roomId}`;
+
+      // An unrelated existing cookie makes a regression to fetch's default credentials observable.
+      await observer.addCookies([{ name: "watch_probe", value: "non-identity", url: url() }]);
+      const originalCookies = await observer.cookies();
+      const viewer = await observer.newPage();
+      const saves = receive(viewer, url("api/saves"), "GET");
+      await viewer.goto(url());
+      await saves;
+      const reads: Request[] = [];
+      let sockets = 0;
+      viewer.on("request", request => { if (new URL(request.url()).pathname.includes("/api/")) reads.push(request); });
+      viewer.on("websocket", () => { sockets++; });
+      const openDirectory = receive(viewer, listing, "GET");
+      const spectate = viewer.getByRole("link", { name: "Spectate", exact: true });
+      await expect(spectate).toHaveAttribute("href", new URL(url("watch/")).pathname);
+      await spectate.tap();
+      const directoryReply = await openDirectory;
+      expect(await directoryReply.headerValue("set-cookie")).toBeNull();
+      const { tables } = await body<{ tables: { roomId: string }[] }>(directoryReply);
+      expect(tables.find(table => table.roomId === roomId)).toEqual({
+        roomId, hostName, status: "waiting", occupiedSeats: 1, botSeats: 0, matchHands: 1,
+      });
+      await expect(viewer.getByRole("heading", { name: "Spectate", exact: true })).toBeVisible();
+      await expect(viewer.getByText(/without an account or a seat/)).toBeVisible();
+      const watch = viewer.getByRole("list", { name: "Public Mahjong tables" })
+        .getByRole("link", { name: `Watch ${hostName}’s table` });
+      const bookmark = url(`watch/#table=${roomId}`);
+      await expect(watch).toHaveAttribute("href", bookmark);
+      await expect(watch).toHaveAccessibleDescription("Waiting · 1 / 4 seats · 0 bots · One hand");
+      await fitsPhone(viewer);
+
+      const opening = receive(viewer, detail, "GET");
+      await watch.press("Enter");
+      const waiting = await opening;
+      expect(await waiting.headerValue("set-cookie")).toBeNull();
+      expect(await body<MahjongWitness>(waiting)).toMatchObject({ game: "mahjong", status: "waiting", position: null });
+      await expect(viewer).toHaveURL(bookmark);
+      const heading = viewer.getByRole("heading", { name: "Watch Changsha Mahjong", exact: true });
+      await expect(heading).toBeFocused();
+      const seats = viewer.getByRole("list", { name: "Table seats" });
+      await expect(seats).toContainText(hostName);
+      await expect(seats.getByText("Open seat", { exact: true })).toHaveCount(3);
+      const claim = viewer.getByRole("link", { name: "Take a bot seat (opens in a new tab)", exact: true });
+      await expect(claim).toHaveCount(0);
+      await viewer.reload();
+      await expect(seats).toContainText(hostName);
+      await expect(claim).toHaveCount(0);
+
+      await page.bringToFront();
+      for (const seat of ["South", "West", "North"]) await tap(page, `Add bot to ${seat} seat`);
+      await tap(page, "Mark ready");
+      await tap(page, "Start match");
+      await expect(page.getByRole("region", { name: "Mahjong table" })).toBeVisible();
+      const activeRead = viewer.waitForResponse(async response => response.url() === detail && response.ok() &&
+        (await response.json()).status === "playing");
+      await viewer.bringToFront();
+      const active = await body<MahjongWitness>(await activeRead);
+      expect(active.position).toMatchObject({ handNumber: 1, paused: false });
+      await expect(viewer.getByText(/^Hand 1 · .* tiles? in wall$/)).toBeVisible();
+      await expect(claim).toHaveAttribute("href", url(`mahjong/#takeBot=${roomId}`));
+      await expect(claim).toHaveAttribute("target", "_blank");
+      await expect(claim).toHaveAttribute("rel", "noopener noreferrer");
+      await expect(viewer.getByRole("button", { name: /account|music|online lobby|discard|pause/i })).toHaveCount(0);
+
+      await page.bringToFront();
+      await tap(page, "Pause");
+      await expect(page.getByRole("button", { name: "Resume", exact: true })).toBeVisible();
+      const committed = host.state().game!;
+      const pauseRead = viewer.waitForResponse(async response => response.url() === detail && response.ok() &&
+        (await response.json()).position?.paused === true);
+      await viewer.bringToFront();
+      const paused = await body<MahjongWitness>(await pauseRead);
+      expect(paused.revision).toBeGreaterThan(active.revision);
+      expect(paused.position).toMatchObject({ handNumber: committed.handNumber, paused: true, wallCount: committed.wallCount });
+      expect(paused.position?.seats.map(seat => seat.concealedCount)).toEqual(committed.seats.map(seat => seat.concealedCount));
+      expect(paused.position).not.toHaveProperty("window");
+      expect(paused).not.toHaveProperty("self");
+      await expect(viewer.getByText(`Hand 1 · Paused · ${committed.wallCount} tiles in wall`)).toBeVisible();
+      await fitsPhone(viewer);
+
+      const back = viewer.getByRole("link", { name: "Back to public tables" });
+      await expect(back).toHaveAttribute("href", new URL(url("watch/")).pathname);
+      await back.press("Enter");
+      await expect(watch).toHaveAccessibleDescription("In progress · 4 / 4 seats · 3 bots · One hand");
+      await watch.press("Enter");
+      await expect(viewer.getByText(`Hand 1 · Paused · ${committed.wallCount} tiles in wall`)).toBeVisible();
+
+      await page.bringToFront();
+      await tap(page, "Table options");
+      await page.getByRole("dialog", { name: "Table options", exact: true }).getByRole("button", { name: "Quit table" }).tap();
+      const unavailable = viewer.waitForResponse(response => response.url() === detail && response.status() === 404);
+      await page.getByRole("dialog", { name: "Quit table?", exact: true }).getByRole("button", { name: "Quit table" }).tap();
+      await expect(page.getByRole("heading", { name: "Find your fourth." })).toBeVisible();
+      await viewer.bringToFront();
+      expect(await (await unavailable).json()).toEqual({ error: { code: "watch_unavailable" } });
+      await expect(viewer.getByRole("status")).toHaveText("This public table is no longer available.");
+      await expect(viewer.getByText(hostName, { exact: true })).toHaveCount(0);
+      await expect(seats).toHaveCount(0);
+      await expect(viewer.getByRole("heading", { name: "Public play" })).toHaveCount(0);
+      await expect(claim).toHaveCount(0);
+      const refreshed = receive(viewer, listing, "GET");
+      await back.press("Enter");
+      expect((await body<{ tables: { roomId: string }[] }>(await refreshed)).tables.some(table => table.roomId === roomId)).toBe(false);
+      await expect(viewer.getByRole("heading", { name: "Spectate", exact: true })).toBeFocused();
+      await expect(watch).toHaveCount(0);
+      expect([...new Set(reads.map(read => `${read.method()} ${read.url()}`))]).toEqual([`GET ${listing}`, `GET ${detail}`]);
+      expect((await Promise.all(reads.map(read => read.headerValue("cookie")))).every(cookie => cookie === null)).toBe(true);
+      expect(sockets).toBe(0);
+      expect(await observer.cookies()).toEqual(originalCookies);
+    } finally { await observer.close(); }
+  });
+
+  test("fixture: the directory refreshes manually and ignores invalid watch selectors", async ({ page, baseURL }) => {
+    const url = urls(baseURL!);
+    const roomId = "r".repeat(22);
+    const hostName = "<em>Ming</em>";
+    let directoryState: "error" | "empty" | "full" = "error";
+    let release!: () => void;
+    const loading = new Promise<void>(resolve => { release = resolve; });
+    await page.route(url("api/watch/public"), async route => {
+      await loading;
+      await route.fulfill(directoryState === "error" ? { status: 503 } : { json: { tables: directoryState === "empty" ? [] : [
+        { roomId, hostName, status: "betweenHands", occupiedSeats: 4, botSeats: 0, matchHands: 4 },
+      ] } });
+    });
+    await page.clock.install();
+    const reads: string[] = [];
+    const playBundles: string[] = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path.includes("/api/")) reads.push(request.url());
+      if (/\/assets\/(?:watch-position|tile-suits|mahjong)-/.test(path)) playBundles.push(path);
+    });
+    await page.goto(url("watch/"));
+    const refresh = page.getByRole("button", { name: "Refresh public tables" });
+    const status = page.getByRole("status");
+    await expect(status).toHaveText("Loading public tables…");
+    await expect(refresh).toBeDisabled();
+    release();
+    await expect(status).toHaveText("Couldn’t load public tables. Use Refresh public tables to try again.");
+    directoryState = "empty";
+    await refresh.press("Enter");
+    await expect(status).toHaveText("No public Mahjong tables to watch right now.");
+    await expect(refresh).toBeFocused();
+    directoryState = "full";
+    await refresh.press("Enter");
+    const full = page.getByRole("list", { name: "Public Mahjong tables" }).getByRole("listitem");
+    await expect(full).toContainText(hostName);
+    await expect(full.locator("em")).toHaveCount(0);
+    await expect(full.getByRole("link", { name: `Watch ${hostName}’s table` }))
+      .toHaveAccessibleDescription("Between hands · 4 / 4 seats · 0 bots · Four hands");
+    await page.clock.fastForward(12_000);
+    for (const selector of ["invite=abcdefghijklmnop", "table=too-short", "watch=not-hex",
+      `table=${roomId}&watch=${"a".repeat(32)}`]) {
+      await page.goto(url(`watch/#${selector}`));
+      await expect(status).toContainText("This watch link is invalid.");
+      await expect(page.getByRole("link", { name: "Back to public tables" })).toBeVisible();
+      await expect(full).toHaveCount(0);
+    }
+    expect(reads).toEqual(Array(3).fill(url("api/watch/public")));
+    expect(playBundles).toEqual([]);
   });
 
   test("a Mahjong watch link opens a separate, explicit bot-seat claim", async ({ page, browser, baseURL }) => {

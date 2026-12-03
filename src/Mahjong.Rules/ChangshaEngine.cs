@@ -7,10 +7,13 @@ public static partial class ChangshaEngine
     public const string Profile = "changsha-v1";
     public const string TwoBirdProfile = "changsha-two-bird-v1";
     public const string TwoTileKongProfile = "changsha-two-tile-kong-v1";
+    public const string TwoTileKongV2Profile = "changsha-two-tile-kong-v2";
     public const int CheckpointVersion = 1;
     public const int ShuffleVersion = Determinism.ShuffleVersion;
 
-    public static bool SupportsProfile(string? profile) => profile is Profile or TwoBirdProfile or TwoTileKongProfile;
+    public static bool IsTwoTileKongProfile(string? profile) => profile is TwoTileKongProfile or TwoTileKongV2Profile;
+
+    public static bool SupportsProfile(string? profile) => profile is Profile or TwoBirdProfile || IsTwoTileKongProfile(profile);
 
     public static GameState StartHand(HandStart input, DateTimeOffset gameNow)
     {
@@ -272,7 +275,7 @@ public static partial class ChangshaEngine
 
     private static GameState Supplement(GameState state, int seat, string kind, DateTimeOffset at)
     {
-        if (kind == "gang" && state.Start.Profile == TwoTileKongProfile)
+        if (kind == "gang" && IsTwoTileKongProfile(state.Start.Profile))
             return BeginKongReplacement(state, seat, at);
 
         if (state.Wall.Length == 1)
@@ -314,23 +317,28 @@ public static partial class ChangshaEngine
         foreach (var tile in discards)
             options.Add(Option("discard", [tile], [tile]));
 
-        if (!forcedDiscard && state.Wall.Length > 0 && holder.Drawn is { } drawn)
+        // Only a committed Cha or Peng opens a turn with DrawKind.None.
+        if (!forcedDiscard && !state.Wall.IsEmpty && (holder.Drawn is not null ||
+            (draw == DrawKind.None && state.Start.Profile == TwoTileKongV2Profile)))
         {
             foreach (var group in holder.Hand.GroupBy(tile => tile.FaceIndex).Where(group => group.Count() == 4))
             {
                 var tiles = group.ToImmutableArray();
                 AddKongOptions(options, holder, Option("bu", tiles, tiles, "concealed"), null, null);
             }
-            var additions = state.Start.Profile == TwoTileKongProfile ? holder.Hand : [drawn];
-            foreach (var peng in holder.Melds.Where(meld => meld.Kind == "peng"))
+            if (holder.Drawn is { } drawn)
             {
-                foreach (var fourth in additions)
+                var additions = IsTwoTileKongProfile(state.Start.Profile) ? holder.Hand : [drawn];
+                foreach (var peng in holder.Melds.Where(meld => meld.Kind == "peng"))
                 {
-                    if (fourth.FaceIndex != peng.Tiles[0].FaceIndex)
-                        continue;
-                    var added = Option("bu", [fourth], Tiles.Sort(peng.Tiles.Add(fourth)), "added");
-                    AddKongOptions(options, holder, added, null, null);
-                    break;
+                    foreach (var fourth in additions)
+                    {
+                        if (fourth.FaceIndex != peng.Tiles[0].FaceIndex)
+                            continue;
+                        var added = Option("bu", [fourth], Tiles.Sort(peng.Tiles.Add(fourth)), "added");
+                        AddKongOptions(options, holder, added, null, null);
+                        break;
+                    }
                 }
             }
         }

@@ -16,6 +16,129 @@ public sealed class TwoTileKongTests
     private static readonly RoundSeed SumSeed = new(0x0123456789abcdef, 0xfedcba9876543210);
 
     [Theory]
+    [InlineData("peng")]
+    [InlineData("chi")]
+    public void CommittedCallAllowsOnlyTheHeldQuadToSupplementOrRoll(string lastCall)
+    {
+        var state = AfterTwoCalls(ChangshaEngine.TwoTileKongV2Profile, lastCall);
+        var table = ChangshaEngine.ViewPublic(state);
+        var own = ChangshaEngine.ViewSeat(state, 0);
+        Assert.Equal((DecisionKind.Turn, 0, DrawKind.None), (state.Window!.Kind, state.Window.Seat, state.Window.DrawKind));
+        Assert.Null(own.DrawnTileId);
+        Assert.Null(own.KongReplacements);
+        Assert.Null(table.Window!.Trigger);
+        Assert.Null(table.KongRoll);
+        Assert.Equal(new[] { "b6", "b6", "b6", "b6", "c3", "c4", "c5", "c5" }, own.Hand.Select(tile => tile.Face));
+        Assert.Equal(lastCall, table.Seats[0].Melds[^1].Kind);
+        Assert.Equal(new[] { "b1", "b2", "b3" }, table.Seats[0].Melds.Single(meld => meld.Kind == "chi").Tiles);
+        Assert.Equal(new[] { "d9", "d9", "d9" }, table.Seats[0].Melds.Single(meld => meld.Kind == "peng").Tiles);
+        Assert.True(Winning.IsWinning(state.Seats[1], Tiles.Parse("b6")));
+        Assert.DoesNotContain(own.LegalOptions, option => option.Kind == "hu");
+        var kongs = own.LegalOptions.Where(option => option.Kind is "bu" or "gang").ToArray();
+        Assert.Equal(new[] { "bu", "gang" }, kongs.Select(option => option.Kind));
+        Assert.All(kongs, option =>
+        {
+            Assert.Equal(own.Hand.Take(4).Select(tile => tile.TileId), option.TileIds);
+            Assert.Equal(new[] { "b6", "b6", "b6", "b6" }, option.Faces);
+        });
+        Reject(state, new Choose(1, state.Window.Id, kongs[0].OptionId), state.AdvancedAtGameTime, MoveStatus.IllegalChoice);
+        var restored = RoundTrip(state);
+        AssertInventory(restored);
+        Assert.Equal(Checkpoint(own), Checkpoint(ChangshaEngine.ViewSeat(restored, 0)));
+
+        var bu = Select(restored, 0, "bu");
+        AssertConcealedKong(bu, "bu");
+        Assert.Equal(DrawKind.Supplement, bu.Window!.DrawKind);
+        Assert.Equal(state.Wall.Take(state.Wall.Length - 1), bu.Wall);
+        Assert.Equal(state.Wall[^1].Tile, bu.Seats[0].Drawn);
+        var afterBu = ChangshaEngine.ViewSeat(bu, 0);
+        Assert.Equal(own.Hand.Skip(4), afterBu.Hand.Where(tile => tile.TileId != afterBu.DrawnTileId));
+        Assert.Equal("c5", Assert.Single(afterBu.Hand, tile => tile.TileId == afterBu.DrawnTileId).Face);
+        Assert.Null(afterBu.KongReplacements);
+        Assert.Null(ChangshaEngine.ViewPublic(bu).KongRoll);
+        var won = Select(bu, 0, "hu");
+        Assert.Equal("plain", Assert.Single(Assert.Single(won.Settlement!.Winners).Patterns).Code);
+        Assert.Equal(state.Wall.Take(2).Select(tile => tile.Tile), won.Birds);
+
+        var rolled = Select(restored, 0, "gang");
+        AssertConcealedKong(rolled, "gang");
+        Assert.True(rolled.Seats[0].FrozenAfterGang);
+        Assert.Equal((DecisionKind.Turn, DrawKind.RolledSupplement), (rolled.Window!.Kind, rolled.Window.DrawKind));
+        var rolledTable = ChangshaEngine.ViewPublic(rolled);
+        Assert.Null(rolledTable.Window!.Trigger);
+        Assert.Equal("sum", rolledTable.KongRoll!.StackMethod);
+        var afterRoll = ChangshaEngine.ViewSeat(rolled, 0);
+        Assert.Null(afterRoll.DrawnTileId);
+        Assert.Equal(own.Hand.Skip(4), afterRoll.Hand);
+        var candidates = afterRoll.KongReplacements!.Value;
+        var physical = rolled.Window.KongTiles!.Value;
+        Assert.Equal(2, candidates.Length);
+        Assert.Equal(state.Wall.Where(tile => !physical.Contains(tile.Tile)), rolled.Wall);
+        Assert.Equal(physical.Select(tile => Determinism.TileId(state.Start, 0, tile)), candidates.Select(tile => tile.TileId));
+        Assert.Equal(candidates.Select(tile => tile.TileId), Option(rolled, 0, "discardKong").TileIds);
+        Assert.DoesNotContain(afterRoll.LegalOptions, option => option.Kind is "discard" or "bu" or "gang");
+        var publicJson = Checkpoint(rolledTable);
+        foreach (var seat in new[] { 1, 2, 3 })
+        {
+            var other = ChangshaEngine.ViewSeat(rolled, seat);
+            Assert.Empty(other.LegalOptions);
+            Assert.Null(other.KongReplacements);
+            var otherJson = Checkpoint(other);
+            Assert.All(afterRoll.Hand.Concat(candidates), tile =>
+            {
+                Assert.DoesNotContain(tile.TileId, publicJson);
+                Assert.DoesNotContain(tile.TileId, otherJson);
+            });
+        }
+        var thrown = Expire(rolled);
+        Assert.Equal(state.Seats[0].Discards.AddRange(physical).AsEnumerable(), thrown.Seats[0].Discards);
+        Assert.Equal(rolled.DiscardCount + 1, thrown.DiscardCount);
+        Assert.Null(ChangshaEngine.ViewSeat(thrown, 0).KongReplacements);
+        Assert.Null(ChangshaEngine.ViewPublic(thrown).KongRoll);
+
+        void AssertConcealedKong(GameState result, string kind)
+        {
+            var meld = result.Seats[0].Melds[^1];
+            Assert.Equal(state.Seats[0].Hand.Take(4), meld.Tiles);
+            Assert.Equal((kind, "concealed", (int?)null), (meld.Kind, meld.Method, meld.FromSeat));
+            Assert.Equal(new string?[4], ChangshaEngine.ViewPublic(result).Seats[0].Melds[^1].Tiles);
+        }
+    }
+
+    [Theory]
+    [InlineData(ChangshaEngine.Profile)]
+    [InlineData(ChangshaEngine.TwoBirdProfile)]
+    [InlineData(Profile)]
+    public void OriginalProfilesKeepBothPostClaimTurnsDiscardOnly(string profile)
+    {
+        foreach (var lastCall in new[] { "peng", "chi" })
+        {
+            var state = RoundTrip(AfterTwoCalls(profile, lastCall));
+            var own = ChangshaEngine.ViewSeat(state, 0);
+            Assert.Equal(profile, state.Start.Profile);
+            Assert.Null(own.DrawnTileId);
+            Assert.Equal(own.Hand.Select(tile => tile.TileId), own.LegalOptions.Select(option =>
+            {
+                Assert.Equal("discard", option.Kind);
+                return Assert.Single(option.TileIds);
+            }));
+        }
+    }
+
+    [Fact]
+    public void PostPengSupplementDoesNotRequireReadyAndIsNeverChosenOnTimeout()
+    {
+        var state = AfterTwoCalls(ChangshaEngine.TwoTileKongV2Profile, "peng", "c3 c6 c9 c9");
+        var own = ChangshaEngine.ViewSeat(state, 0);
+        Assert.Equal(4, Assert.Single(own.LegalOptions, option => option.Kind == "bu").TileIds.Length);
+        Assert.DoesNotContain(own.LegalOptions, option => option.Kind is "gang" or "hu");
+        var expired = Expire(state);
+        var firstDiscard = Option(state, 0, "discard");
+        Assert.Equal(firstDiscard.TileIds[0], Determinism.TileId(state.Start, 0, expired.Seats[0].Discards[^1]));
+        Assert.Equal(2, expired.Seats[0].Melds.Length);
+    }
+
+    [Theory]
     [InlineData(true, "c5 d5 b5 d7 d8 c6 b7 b8 d6 d9", "sum", 5, "d5 c5")]
     [InlineData(true, "c5 b5 d7 d8 c6 b7 b8 d6 d9", "sum", 5, "c5")]
     [InlineData(false, "b5 d7 c5 d8 c6 b7 b8 d6 d9 c7", "lower", 4, "d8 c5")]
@@ -358,6 +481,41 @@ public sealed class TwoTileKongTests
         Assert.Equal(birds.Split(' ', StringSplitOptions.RemoveEmptyEntries), won.Settlement.Birds);
         Assert.Equal(rolled.Window!.KongTiles!.Value[0], Assert.Single(won.ClaimedKongWinTiles!.Value));
         AssertBalanced(won.Settlement, -points, 0, points, 0);
+    }
+
+    private static GameState AfterTwoCalls(string profile, string lastCall, string rest = "c3 c4 c5 c5")
+    {
+        var pengLast = lastCall == "peng";
+        var state = Deal(
+            [$"b2 b3 d9 d9 b6 b6 b6 b6 {rest} d4", "b4 b5 c1 c2 c3 d1 d2 d3 d4 d5 d6 b8 b8",
+                "d7 d8 c2 c3 c4 b2 b3 b4 d1 d2 d3 c8 c8", pengLast ? "b1" : "d9"],
+            front: pengLast ? "d9" : "d1 c1 b1", rearDrawOrder: "c5", dealer: 3, profile: profile);
+        state = Expire(state);
+        state = Call(state, 3, pengLast ? "chi" : "peng");
+        state = PassClaims(Select(state, 0, "discard", "d4"));
+        var lastSource = pengLast ? 1 : 3;
+        for (var seat = 1; seat < lastSource; seat++)
+        {
+            Assert.Equal((seat, DrawKind.Ordinary), (state.Window!.Seat, state.Window.DrawKind));
+            state = PassClaims(Expire(state));
+        }
+        return Call(state, lastSource, lastCall);
+
+        static GameState Call(GameState turn, int source, string kind)
+        {
+            var face = kind == "peng" ? "d9" : "b1";
+            var claims = Select(turn, source, "discard", face);
+            var chosen = Select(claims, 0, kind, face);
+            if (kind == "peng")
+            {
+                Assert.Equal(claims.Window!.Id, chosen.Window!.Id);
+                Assert.True(Has(chosen, 2, "hu"));
+                Assert.Empty(ChangshaEngine.ViewSeat(chosen, 0).LegalOptions);
+            }
+            return PassClaims(chosen);
+        }
+
+        static GameState PassClaims(GameState after) => after.Window?.Kind == DecisionKind.Discard ? Expire(after) : after;
     }
 
     private static GameState RollCannon(string stock = Stock, bool identical = false) => Select(AtTurn(

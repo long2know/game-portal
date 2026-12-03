@@ -7,6 +7,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Mahjong.Server.Spectating;
 
+internal sealed record PublicWatchTable(string RoomId, string HostName, string Status, int OccupiedSeats, int BotSeats,
+    int MatchHands);
+
 internal sealed class WatchLinks(IDbContextFactory<MahjongDb> factory, BoardRegistry boards, Rooms rooms,
     IDataProtectionProvider protection, ILogger<WatchLinks> log)
 {
@@ -63,14 +66,50 @@ internal sealed class WatchLinks(IDbContextFactory<MahjongDb> factory, BoardRegi
         return code;
     }
 
-    public async Task<WatchSnapshot> ReadAsync(string code, Guid? viewer, CancellationToken stop)
+    public Task<WatchSnapshot> ReadAsync(string code, Guid? viewer, CancellationToken stop) =>
+        ReadSnapshotAsync(async (db, transaction, now) =>
+        {
+            var link = await FindAsync(transaction, "Digest = $digest AND ExpiresAtTicks > $now", stop,
+                ("$digest", Digest(code)), ("$now", now)) ?? throw Missing();
+            var target = await TargetAsync(db, link.Kind, link.Game, link.TableId, now, viewer, stop);
+            return target is not null && Matches(link, target) ? target : null;
+        }, stop);
+
+    public Task<WatchSnapshot> ReadPublicAsync(string id, Guid? viewer, CancellationToken stop)
+    {
+        if (id.Length != 22 || !id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) throw Missing();
+        return ReadSnapshotAsync((db, _, now) => MahjongTargetAsync(db, id, now, viewer, publicOnly: true, stop), stop);
+    }
+
+    public Task<List<PublicWatchTable>> ListPublicAsync(CancellationToken stop) => ProjectAsync(async () =>
+    {
+        await using var db = await factory.CreateDbContextAsync(stop);
+        // Rooms enforces a global bound of 64 rows, including rooms ineligible for the join directory.
+        var saved = await CurrentMahjongRooms(db, rooms.IdentityNow.UtcTicks, publicOnly: true)
+            .OrderBy(row => row.Id).Select(row => new { row.Id, row.Checkpoint }).ToArrayAsync(stop);
+        var tables = new List<PublicWatchTable>(saved.Length);
+        foreach (var row in saved)
+            if (ReadMahjongCheckpoint(row.Id, row.Checkpoint, publicOnly: true)
+                is { Status: "waiting" or "playing" or "betweenHands" } room)
+                tables.Add(new(room.Id, room.Seats[room.HostSeat].DisplayName ?? "Guest", room.Status,
+                    room.Seats.Count(chair => !chair.IsOpen), room.Seats.Count(chair => chair.IsBot), room.MatchHands));
+        return tables;
+    });
+
+    private Task<WatchSnapshot> ReadSnapshotAsync(Func<MahjongDb, SqliteTransaction, long, Task<Target?>> find,
+        CancellationToken stop) => ProjectAsync(async () =>
+    {
+        var target = await ReadTargetAsync(find, stop);
+        // Replay/project detached state after releasing the read lock; never run game commands or bots.
+        stop.ThrowIfCancellationRequested();
+        return target.Project();
+    });
+
+    private async Task<T> ProjectAsync<T>(Func<Task<T>> read)
     {
         try
         {
-            var target = await ReadTargetAsync(Digest(code), viewer, stop);
-            // Replay/project detached state after releasing the read lock; never run game commands or bots.
-            stop.ThrowIfCancellationRequested();
-            return target.Project();
+            return await read();
         }
         catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or JsonException or ArgumentException)
         {
@@ -79,20 +118,39 @@ internal sealed class WatchLinks(IDbContextFactory<MahjongDb> factory, BoardRegi
         }
     }
 
-    private async Task<Target> ReadTargetAsync(byte[] digest, Guid? viewer, CancellationToken stop)
+    private async Task<Target> ReadTargetAsync(Func<MahjongDb, SqliteTransaction, long, Task<Target?>> find,
+        CancellationToken stop)
     {
         await using var db = await factory.CreateDbContextAsync(stop);
         await db.Database.OpenConnectionAsync(stop);
         var connection = (SqliteConnection)db.Database.GetDbConnection();
         await using var transaction = connection.BeginTransaction(deferred: true);
         await db.Database.UseTransactionAsync(transaction, stop);
-        var now = rooms.IdentityNow.UtcTicks;
-        var link = await FindAsync(transaction, "Digest = $digest AND ExpiresAtTicks > $now", stop,
-            ("$digest", digest), ("$now", now)) ?? throw Missing();
-        var target = await TargetAsync(db, link.Kind, link.Game, link.TableId, now, viewer, stop);
-        if (target is null || !Matches(link, target)) throw Missing();
+        var target = await find(db, transaction, rooms.IdentityNow.UtcTicks) ?? throw Missing();
         await transaction.CommitAsync(stop);
         return target;
+    }
+
+    private static IQueryable<RoomRow> CurrentMahjongRooms(MahjongDb db, long now, bool publicOnly) =>
+        db.Rooms.AsNoTracking().Where(row => row.ExpiresAtTicks > now && (!publicOnly || row.IsPublic));
+
+    private static RoomCheckpoint? ReadMahjongCheckpoint(string id, string checkpoint, bool publicOnly)
+    {
+        var room = RoomCheckpoint.Read(id, checkpoint);
+        return !publicOnly || room.Visibility == "public" ? room : null;
+    }
+
+    private static async Task<Target?> MahjongTargetAsync(MahjongDb db, string id, long now, Guid? viewer, bool publicOnly,
+        CancellationToken stop)
+    {
+        var row = await CurrentMahjongRooms(db, now, publicOnly).Where(r => r.Id == id)
+            .Select(r => new { r.Checkpoint, r.IsPublic }).SingleOrDefaultAsync(stop);
+        if (row is null || ReadMahjongCheckpoint(id, row.Checkpoint, publicOnly) is not { } room) return null;
+        var canTakeBot = row.IsPublic && Rooms.CanWatchTakeBot(room, viewer);
+        if (canTakeBot && viewer is { } guest)
+            canTakeBot = !await db.Memberships.AnyAsync(m => m.GuestId == guest
+                && db.Rooms.Any(r => r.Id == m.RoomId && r.ExpiresAtTicks > now), stop);
+        return new(room.Seats[room.HostSeat].GuestId!.Value, room.WatchEpoch, () => WatchPositions.Mahjong(room, canTakeBot));
     }
 
     private async Task<Target?> TargetAsync(MahjongDb db, Kind kind, string game, string id, long now, Guid? viewer,
@@ -101,18 +159,7 @@ internal sealed class WatchLinks(IDbContextFactory<MahjongDb> factory, BoardRegi
         switch (kind)
         {
             case Kind.Mahjong when game == "mahjong":
-            {
-                var row = await db.Rooms.AsNoTracking().Where(r => r.Id == id && r.ExpiresAtTicks > now)
-                    .Select(r => r.Checkpoint).SingleOrDefaultAsync(stop);
-                if (row is null) return null;
-                var room = RoomCheckpoint.Read(id, row);
-                var canTakeBot = Rooms.CanWatchTakeBot(room, viewer);
-                if (canTakeBot && viewer is { } guest)
-                    canTakeBot = !await db.Memberships.AnyAsync(m => m.GuestId == guest
-                        && db.Rooms.Any(r => r.Id == m.RoomId && r.ExpiresAtTicks > now), stop);
-                return new(room.Seats[room.HostSeat].GuestId!.Value, room.WatchEpoch,
-                    () => WatchPositions.Mahjong(room, canTakeBot));
-            }
+                return await MahjongTargetAsync(db, id, now, viewer, publicOnly: false, stop);
             case Kind.Board when boards.Find(game) is { } engine:
             {
                 var table = await db.BoardTables.AsNoTracking().AsSingleQuery().Include(t => t.Members).ThenInclude(m => m.Guest)

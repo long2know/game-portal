@@ -41,14 +41,20 @@ Mahjong table lifecycle commands use the [authenticated Mahjong WebSocket
 protocol](protocol.md#commands) at `/portal/ws`, not the HTTP table routes below.
 A sole human host can restart a bot match in place or explicitly abandon the room
 without a reservation; an ordinary leave from an ongoing match still reserves the seat.
-The [public Mahjong list](protocol.md#http) also shows full waiting and live public
+The [public Mahjong join list](protocol.md#http) also shows full waiting and live public
 tables with a claimable bot. Use `joinRoom` with `takeBot:true` to take one. A human
 who uses `leaveRoom` with `replaceWithBot:true` in `playing` or `betweenHands`
 permanently gives up their seat if another human remains. The same match continues
 and the departing host role transfers. The attached host can `makePublic` with
 `{roomId,expectedRoomRevision}` while waiting, playing, or between hands. This
-preserves the match and revokes the share link. Listing and admission remain
+preserves the match and invalidates the old invite URL. Join listing and admission remain
 unavailable between hands. Recipient-bound invites are unchanged.
+
+For watching instead of joining, `GET /api/watch/public` lists explicitly public
+Mahjong tables anonymously, including full human tables and hand breaks.
+`GET /api/watch/public/{roomId}` returns only the [watch snapshot](spectating.md#snapshot).
+These routes are portal-only and separate from `/api/rooms`. Invite-only Mahjong
+and other games still need a [host watch link](spectating.md).
 
 ## Accounts
 

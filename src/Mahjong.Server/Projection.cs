@@ -19,7 +19,7 @@ internal static class Projection
     {
         var table = room.Game is null ? null : ChangshaEngine.ViewPublic(room.Game);
         var view = room.Game is null ? null : ChangshaEngine.ViewSeat(room.Game, seat);
-        ImmutableArray<HandTile>? replacements = room.RulesVersion == ChangshaEngine.TwoTileKongProfile
+        ImmutableArray<HandTile>? replacements = ChangshaEngine.IsTwoTileKongProfile(room.RulesVersion)
             && table is { Phase: "turn", Window: { Reason: "turn", Trigger: null }, KongRoll.Seat: var kongSeat }
             && kongSeat == seat && table.TurnSeat == seat
             && view?.KongReplacements is { IsDefaultOrEmpty: false } candidates ? candidates : null;

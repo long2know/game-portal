@@ -5,7 +5,7 @@ import { button, el, places, reconcile, text, wind } from "./dom";
 import { center, seatSpot, TableEffects } from "./effects";
 import { LastTurns, type PublicTurn } from "./last-turns";
 import { isOngoing } from "./mahjong-lifecycle";
-import { canManageMatch, rulesProfile, tableScore, twoTileKongRules } from "./mahjong-profile";
+import { canManageMatch, isTwoTileKongProfile, rulesProfile, tableScore } from "./mahjong-profile";
 import { meldKey, meldNames, publicMelds, setMelds } from "./melds";
 import { MeldViewer } from "./meld-viewer";
 import type { Game, GameSeat, Meld, Option, OptionKind, RoomSeat, Seat, Snapshot, Tile } from "./protocol";
@@ -437,7 +437,7 @@ export class TableView {
     text(this.gameInfo, `${wind(self.seat, game.dealerSeat)}${self.seat === game.dealerSeat ? " · Dealer" : ""}`);
     if (this.hooks.portal) text(this.profile, rulesProfile(room.rulesVersion).label);
     const trigger = game.window?.trigger;
-    const twoTile = room.rulesVersion === twoTileKongRules;
+    const twoTile = isTwoTileKongProfile(room.rulesVersion);
     const river = trigger && game.seats.find(item => item.seat === trigger.seat)?.discards;
     // A Kong response can be a rob offer, which has no committed river tiles.
     const residue = twoTile && game.phase === "claim" && game.window?.reason === "kong" && trigger?.faces.length &&

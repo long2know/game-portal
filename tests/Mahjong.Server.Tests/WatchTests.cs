@@ -14,6 +14,7 @@ public sealed class WatchTests
 {
     private const string Link = "/api/watch/link";
     private const string Read = "/api/watch/read";
+    private const string Public = "/api/watch/public";
     private const string Board = "/api/board/tables";
 
     [Fact]
@@ -47,6 +48,8 @@ public sealed class WatchTests
         Assert.NotEqual(id, code);
         await Unavailable(anonymous, Read, new { code = invite });
         await Unavailable(anonymous, Read, new { code = id });
+        Assert.Empty(await PublicTables(anonymous));
+        await UnavailablePublic(anonymous, id);
         const string fingerprint = """
             SELECT json_array((SELECT group_concat(ExpiresAtTicks) FROM (SELECT ExpiresAtTicks FROM Guests ORDER BY Id)),
                 (SELECT count(*) FROM BoardMemberships), (SELECT count(*) FROM Receipts),
@@ -182,6 +185,66 @@ public sealed class WatchTests
     }
 
     [Fact]
+    public async Task PublicDirectoryAndSelectionOnlyReadCurrentExplicitlyPublicTables()
+    {
+        const string mount = "/game-portal";
+        await using var server = Mounted(mount);
+        await server.StartAsync();
+        var viewer = new User(server, mount);
+        Assert.Empty(await PublicTables(viewer));
+        var owner = await Guest(server, mount, "Open host");
+        var other = await Guest(server, mount, "Bot table host");
+        using var host = await owner.Connect();
+        using var full = await other.Connect();
+        (await host.Command("createRoom", new { visibility = "public", matchHands = 1 })).Ok();
+        var id = (await host.Snapshot()).Text("roomId");
+        (await full.Command("createRoom", new { visibility = "public", matchHands = 4, fillBots = true })).Ok();
+        var fullId = (await full.Snapshot()).Text("roomId");
+
+        var openState = await MahjongState(server, id);
+        var fullState = await MahjongState(server, fullId);
+        var tables = await PublicTables(viewer);
+        Assert.Equal(new[] { id, fullId }.Order(StringComparer.Ordinal), tables.Select(row => row.Text("roomId")));
+        AssertPublicTable(Assert.Single(tables, row => row.Text("roomId") == id),
+            id, "Open host", "waiting", occupied: 1, bots: 0, hands: 1);
+        AssertPublicTable(Assert.Single(tables, row => row.Text("roomId") == fullId),
+            fullId, "Bot table host", "waiting", occupied: 4, bots: 3, hands: 4);
+        var waiting = await PublicWatch(viewer, id);
+        Assert.Equal("mahjong", waiting.Text("game"));
+        Assert.Equal("waiting", waiting.Text("status"));
+        Assert.Equal(JsonValueKind.Null, Position(waiting).ValueKind);
+        Assert.Equal(JsonValueKind.Null, waiting.GetProperty("turnSeat").ValueKind);
+        Assert.Equal("Open host", Assert.Single(waiting.GetProperty("seats").EnumerateArray(),
+            seat => seat.GetProperty("occupied").GetBoolean()).Text("name"));
+        Assert.Equal(fullId, (await PublicWatch(viewer, fullId, handoff: true)).Text("takeBotRoomId"));
+        await PublicWatch(owner, fullId);
+        Assert.Empty(viewer.Cookies.GetAllCookies());
+        Assert.Equal(openState, await MahjongState(server, id));
+        Assert.Equal(fullState, await MahjongState(server, fullId));
+        await BoardTableTests.Error(await viewer.Request(HttpMethod.Get, "/api/rooms", includeOrigin: false),
+            HttpStatusCode.Unauthorized, "not_authenticated");
+
+        foreach (var path in new[] { Public, $"{Public}/{id}" })
+        {
+            using var stripped = await new User(server).Request(HttpMethod.Get, path, includeOrigin: false);
+            Assert.Equal(HttpStatusCode.NotFound, stripped.StatusCode);
+        }
+        await UnavailablePublic(viewer, "AAAAAAAAAAAAAAAAAAAAAA");
+        await UnavailablePublic(viewer, "!AAAAAAAAAAAAAAAAAAAAA");
+        await Sql(server, "UPDATE Rooms SET IsPublic=0 WHERE Id=$id", ("$id", fullId));
+        AssertPublicTable(Assert.Single(await PublicTables(viewer)),
+            id, "Open host", "waiting", occupied: 1, bots: 0, hands: 1);
+        await UnavailablePublic(viewer, fullId);
+
+        await Sql(server, "UPDATE Rooms SET IsPublic=1 WHERE Id=$id", ("$id", fullId));
+        await PublicWatch(viewer, fullId, handoff: true);
+        await Sql(server, "UPDATE Rooms SET ExpiresAtTicks=1 WHERE Id=$id", ("$id", fullId));
+        AssertPublicTable(Assert.Single(await PublicTables(viewer)),
+            id, "Open host", "waiting", occupied: 1, bots: 0, hands: 1);
+        await UnavailablePublic(viewer, fullId);
+    }
+
+    [Fact]
     public async Task WatchOfLiveMahjongCanOnlyOfferTheExistingAvailablePublicBotSeat()
     {
         const string mount = "/portal";
@@ -200,6 +263,14 @@ public sealed class WatchTests
         paused = await host.Snapshot(s => s.RoomRevision() > paused.RoomRevision());
         var code = await Enable(owner, "mahjong", id);
         Assert.Empty(viewer.Cookies.GetCookies(server.Address));
+        Assert.Empty(await PublicTables(viewer));
+        foreach (var locator in new[] { id, paused.Private().Text("inviteCode"), code })
+            await UnavailablePublic(viewer, locator);
+        await Sql(server, "UPDATE Rooms SET IsPublic=1 WHERE Id=$id", ("$id", id));
+        Assert.Empty(await PublicTables(viewer));
+        await UnavailablePublic(viewer, id);
+        await Sql(server, "UPDATE Rooms SET IsPublic=0 WHERE Id=$id", ("$id", id));
+
         var read = await Watch(viewer, code);
         Assert.Equal("playing", read.Text("status"));
         var position = Position(read);
@@ -220,7 +291,13 @@ public sealed class WatchTests
         var published = await host.Snapshot();
         read = await Watch(viewer, code, handoff: true);
         Assert.Equal(id, read.Text("takeBotRoomId"));
+        AssertPublicTable(Assert.Single(await PublicTables(viewer)),
+            id, "Mahjong host", "playing", occupied: 4, bots: 3, hands: 4);
+        var publicState = await MahjongState(server, id);
+        Assert.True(JsonElement.DeepEquals(read, await PublicWatch(viewer, id, handoff: true)));
+        Assert.Equal(publicState, await MahjongState(server, id));
         await Watch(owner, code);
+        await PublicWatch(owner, id);
         Assert.Equal("room_not_found", (await player.Sync(id)).Error());
         Assert.Null((await prospective.Guest()).Text("resumeRoomId"));
         (await player.Command("joinRoom", new { roomId = read.Text("takeBotRoomId"), takeBot = true })).Ok();
@@ -229,6 +306,7 @@ public sealed class WatchTests
         Assert.Equal(published.Table().GetRawText(), joined.Table().GetRawText());
         Assert.Equal(id, (await prospective.Guest()).Text("resumeRoomId"));
         await Watch(prospective, code);
+        await PublicWatch(prospective, id);
 
         var released = await player.Command("leaveRoom", new
         {
@@ -236,23 +314,40 @@ public sealed class WatchTests
         });
         released.Ok();
         await Watch(prospective, code);
+        await PublicWatch(prospective, id);
         await Watch(viewer, code, handoff: true);
         Assert.Equal("seat_released", (await player.Command("joinRoom", new { roomId = id, takeBot = true })).Error());
         var after = await host.Snapshot(s => s.RoomRevision() == released.RoomRevision());
         (await host.Command("restartMatch", Expected(after))).Ok();
-        await host.Snapshot(s => s.GameRevision() > after.GameRevision());
+        var restarted = await host.Snapshot(s => s.GameRevision() > after.GameRevision());
+        (await host.Command("setPaused", new { roomId = id, expectedRoomRevision = restarted.RoomRevision(), paused = true })).Ok();
         await Unavailable(viewer, Read, new { code });
         var next = await Enable(owner, "mahjong", id);
-        var nextView = await Watch(viewer, next, handoff: true);
+        var nextView = await PublicWatch(viewer, id, handoff: true);
         (await player.Command("joinRoom", new { roomId = nextView.Text("takeBotRoomId"), takeBot = true })).Ok();
-        joined = await player.Snapshot();
-        (await host.Command("leaveRoom", new { roomId = id, expectedRoomRevision = joined.RoomRevision(),
+        using var third = await (await Guest(server, mount, "Third player")).Connect();
+        using var fourth = await (await Guest(server, mount, "Fourth player")).Connect();
+        (await third.Command("joinRoom", new { roomId = id, takeBot = true })).Ok();
+        var filled = await fourth.Command("joinRoom", new { roomId = id, takeBot = true });
+        filled.Ok();
+        AssertPublicTable(Assert.Single(await PublicTables(viewer)),
+            id, "Mahjong host", "playing", occupied: 4, bots: 0, hands: 4);
+        var joins = await Json(prospective.Request(HttpMethod.Get, "/api/rooms"));
+        Assert.Empty(joins.GetProperty("rooms").EnumerateArray());
+        Assert.All((await PublicWatch(viewer, id)).GetProperty("seats").EnumerateArray(),
+            seat => Assert.False(seat.GetProperty("bot").GetBoolean()));
+
+        (await host.Command("leaveRoom", new { roomId = id, expectedRoomRevision = filled.RoomRevision(),
             replaceWithBot = true, nextHostSeat = 1 })).Ok();
         await Unavailable(viewer, Read, new { code = next });
         await Unavailable(owner, Link, new { game = "mahjong", tableId = id, enabled = true });
         var ownLink = await Enable(prospective, "mahjong", id);
         var current = await Watch(viewer, ownLink, handoff: true);
         Assert.Equal("New player", current.GetProperty("seats")[1].Text("name"));
+        Assert.True(JsonElement.DeepEquals(current, await PublicWatch(viewer, id, handoff: true)));
+        Assert.Null(await SetLink(prospective, "mahjong", id, enabled: false));
+        await Unavailable(viewer, Read, new { code = ownLink });
+        Assert.True(JsonElement.DeepEquals(current, await PublicWatch(viewer, id, handoff: true)));
     }
 
     [Fact]
@@ -271,6 +366,9 @@ public sealed class WatchTests
         (await between.Sync(id)).Ok();
         var waiting = await between.Snapshot();
         var settled = await Watch(viewer, code);
+        AssertPublicTable(Assert.Single(await PublicTables(viewer)),
+            id, "Host", "betweenHands", occupied: 4, bots: 3, hands: 4);
+        Assert.True(JsonElement.DeepEquals(settled, await PublicWatch(viewer, id)));
         Assert.Equal("playing", settled.Text("status"));
         Assert.Equal("settled", Position(settled).Text("phase"));
         Assert.NotEqual(JsonValueKind.Null, Position(settled).GetProperty("settlement").ValueKind);
@@ -284,6 +382,8 @@ public sealed class WatchTests
         (await complete.Sync(id)).Ok();
         var finished = await complete.Snapshot();
         var terminal = await Watch(viewer, code);
+        Assert.Empty(await PublicTables(viewer));
+        Assert.True(JsonElement.DeepEquals(terminal, await PublicWatch(viewer, id)));
         Assert.Equal("finished", terminal.Text("status"));
         Assert.Equal(JsonValueKind.Null, terminal.GetProperty("turnSeat").ValueKind);
         Assert.Equal(4, Position(terminal).GetProperty("handNumber").GetInt32());
@@ -296,6 +396,8 @@ public sealed class WatchTests
         var newRoom = await complete.Snapshot();
         (await complete.Command("leaveRoom", new { roomId = id, expectedRoomRevision = newRoom.RoomRevision(), abandon = true })).Ok();
         await Unavailable(viewer, Read, new { code = again });
+        Assert.Empty(await PublicTables(viewer));
+        await UnavailablePublic(viewer, id);
     }
 
     [Fact]
@@ -322,6 +424,7 @@ public sealed class WatchTests
             var table = await CreateSeated(owner, api, players, bots: slug is not ("holdem" or "word-tiles"));
             var id = table.Text("id");
             var code = await Enable(owner, slug, id);
+            await UnavailablePublic(viewer, id);
             var tablePath = $"{api}/tables/{id}";
             if (slug is "holdem" or "word-tiles")
                 table = await Post(other, api + "/join", new { invite = table.Text("invite") });
@@ -421,7 +524,9 @@ public sealed class WatchTests
 
     private static Task<object?> MahjongState(Kestrel server, string id) => Sql(server, """
         SELECT json_array(Checkpoint, ExpiresAtTicks, (SELECT count(*) FROM Memberships),
-            (SELECT count(*) FROM Receipts), (SELECT count(*) FROM Guests))
+            (SELECT count(*) FROM Receipts),
+            (SELECT group_concat(Id || ':' || ExpiresAtTicks) FROM (SELECT Id, ExpiresAtTicks FROM Guests ORDER BY Id)),
+            (SELECT ExpiresAtTicks FROM WatchLinks WHERE Kind=0 AND TableId=$id))
         FROM Rooms WHERE Id=$id
         """, ("$id", id));
 
@@ -465,10 +570,36 @@ public sealed class WatchTests
     private static async Task<JsonElement> Watch(User viewer, string code, bool handoff = false)
     {
         var reply = await Post(viewer, Read, new { code });
-        Keys(reply, "game revision status seats turnSeat position" + (handoff ? " takeBotRoomId" : ""));
-        Assert.All(reply.GetProperty("seats").EnumerateArray(), seat => Keys(seat, "seat name bot occupied"));
+        AssertWatchKeys(reply, handoff);
         Assert.DoesNotContain(code, reply.GetRawText());
         return reply;
+    }
+
+    private static async Task<JsonElement[]> PublicTables(User viewer)
+    {
+        var reply = await Json(viewer.Request(HttpMethod.Get, Public, includeOrigin: false));
+        Keys(reply, "tables");
+        var tables = reply.GetProperty("tables").EnumerateArray().ToArray();
+        Assert.All(tables, table => Keys(table, "roomId hostName status occupiedSeats botSeats matchHands"));
+        return tables;
+    }
+
+    private static void AssertPublicTable(JsonElement table, string id, string host, string status, int occupied,
+        int bots, int hands) => Assert.Equal((id, host, status, occupied, bots, hands),
+        (table.Text("roomId"), table.Text("hostName"), table.Text("status"), table.GetProperty("occupiedSeats").GetInt32(),
+            table.GetProperty("botSeats").GetInt32(), table.GetProperty("matchHands").GetInt32()));
+
+    private static async Task<JsonElement> PublicWatch(User viewer, string id, bool handoff = false)
+    {
+        var reply = await Json(viewer.Request(HttpMethod.Get, $"{Public}/{id}", includeOrigin: false));
+        AssertWatchKeys(reply, handoff);
+        return reply;
+    }
+
+    private static void AssertWatchKeys(JsonElement reply, bool handoff)
+    {
+        Keys(reply, "game revision status seats turnSeat position" + (handoff ? " takeBotRoomId" : ""));
+        Assert.All(reply.GetProperty("seats").EnumerateArray(), seat => Keys(seat, "seat name bot occupied"));
     }
 
     private static void Keys(JsonElement value, string keys) => Assert.Equal(
@@ -487,12 +618,22 @@ public sealed class WatchTests
         return await response.Content.ReadFromJsonAsync<JsonElement>();
     }
 
-    private static async Task Unavailable(User user, string path, object body)
+    private static Task UnavailablePublic(User user, string id) =>
+        Unavailable(user.Request(HttpMethod.Get, $"{Public}/{id}", includeOrigin: false));
+
+    private static Task Unavailable(User user, string path, object body) =>
+        Unavailable(user.Request(HttpMethod.Post, path, body));
+
+    private static async Task Unavailable(Task<HttpResponseMessage> pending)
     {
-        using var response = await user.Request(HttpMethod.Post, path, body);
+        using var response = await pending;
         Assert.True(response.Headers.CacheControl?.NoStore);
         Assert.False(response.Headers.Contains("Set-Cookie"));
-        await BoardTableTests.Error(response, HttpStatusCode.NotFound, "watch_unavailable");
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        var reply = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Keys(reply, "error");
+        Keys(reply.GetProperty("error"), "code");
+        Assert.Equal("watch_unavailable", reply.Error());
     }
 
     private static string Database(Kestrel server) => Path.Combine(server.DataDirectory, "portal", "mahjong.db");

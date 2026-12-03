@@ -172,6 +172,9 @@ public sealed class PortalMountTests
             request.Headers.Add("Origin", server.Origin);
             await BoardTableTests.Error(await http.SendAsync(request), HttpStatusCode.NotFound, "invalid_request");
         }
+        foreach (var route in new[] { "public", "public/AAAAAAAAAAAAAAAAAAAAAA" })
+            await BoardTableTests.Error(await http.GetAsync($"/mahjong/api/watch/{route}"),
+                HttpStatusCode.NotFound, "invalid_request");
     }
 
     [Theory]

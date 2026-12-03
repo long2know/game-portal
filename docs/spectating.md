@@ -1,42 +1,60 @@
 # Watch a table
 
 Watching is available only in Jade Court. It does not create an account, guest,
-seat, or subscription. Share links to a single table; there is no watch
-directory, and public Mahjong still requires a host's watch link to see play.
-Browser-local games and private solo saves cannot be shared.
+seat, or subscription. Open `/portal/watch/` (or `/game-portal/watch/`) to find
+explicitly public Mahjong tables without a host link. The watch directory is
+separate from the [Mahjong join directory](protocol.md#http) and includes
+tables with no seat available.
 
-The canonical shell is `/portal/watch/` (or `/game-portal/watch/` with that
-mount). The host shares `watch/#watch=<code>` relative to the portal mount.
-The fragment stays in the browser; the watcher sends the code only in a POST
-body. Treat the link as a bearer secret: anyone who receives it can forward it.
+Invite-only Mahjong and other supported games require a host's watch link.
+Private tables aren't discoverable by player or friendship; that would require
+a separate, mutual opt-in access model. Browser-local games and private solo
+saves cannot be shared.
+
+The host shares `watch/#watch=<code>` relative to the portal mount. The fragment
+stays in the browser; the watcher sends the code only in a POST body. Treat the
+link as a bearer secret: anyone who receives it can forward it.
 
 ## HTTP
 
 Both POSTs require one same-origin `Origin` and a JSON object of at most 4 KiB.
-All responses use `Cache-Control: no-store`. Neither endpoint sets cookies.
+Reads do not require credentials, and the GETs do not require `Origin`.
+All responses use `Cache-Control: no-store`; none sets cookies. The GETs share
+the same per-address rate limit as `POST /api/watch/read`.
 
 | Route (relative to mount) | Request → success |
 | --- | --- |
+| `GET /api/watch/public` | `200 {tables:[{roomId,hostName,status,occupiedSeats,botSeats,matchHands}]}` for public Mahjong only. |
+| `GET /api/watch/public/{roomId}` | The watch snapshot below, for one current public Mahjong room. |
 | `POST /api/watch/link` | `{game,tableId,enabled}` → `{code}`. The current host must already be signed in as a guest or account. `enabled:true` returns a 32-character lower-case hex code; `enabled:false` returns `null`. |
 | `POST /api/watch/read` | `{code}` → the watch snapshot below. No identity is required. |
+
+The directory sorts up to 64 tables by room ID. It includes unexpired `waiting`,
+`playing` and `betweenHands` rooms, even when all seats are human. It returns no
+player names except the public host's, and no credentials. `botSeats` counts
+seated bots, not seats available to join. Public reads recheck visibility and
+expiry each time. A selected room can still be read once it is `complete`, until
+it expires or closes, even though it is no longer listed. The 22-character
+`roomId` is a locator, not authorization to take a seat.
 
 Use the catalog slug, including `holdem` and `word-tiles`, not the player API's
 `poker` and `words` adapter names. Host controls act on the exact table. Reissuing
 an active link returns the same code without extending its 24-hour lifetime.
 Revoking commits before the response; re-enabling gives a new independent code.
-Polls don't renew a link or table, advance clocks, or run bots. Links survive a
-server restart with the database and keys, but stop working when the table
-expires, closes, is abandoned, or changes hosts. A former host regaining the
-role cannot restore the old capability. A Mahjong rematch or restart also
-invalidates the link; ordinary hand transitions don't. A committed terminal
-position remains readable until invalidation, including Chess resignation and
-Mahjong completion.
+Revocation only closes bearer-link access, not viewing of an explicitly public
+Mahjong table. Reads don't renew a guest, link or table, advance clocks, or run
+bots. Links survive a server restart with the database and keys, but stop
+working when the table expires, closes, is abandoned, or changes hosts. A
+former host regaining the role cannot restore the old capability. A Mahjong
+rematch or restart also invalidates the link; ordinary hand transitions don't.
+A committed terminal position remains readable until invalidation, including
+Chess resignation and Mahjong completion.
 
 Errors use `{error:{code}}`: `400 invalid_request` for malformed bodies,
 `401 not_authenticated` for host control without a current identity,
 `403 forbidden` for an invalid origin, and `404 watch_unavailable` for absent,
-expired, inaccessible or invalidated capabilities/targets. Rate limits and
-temporary database contention return `429 busy`.
+expired, inaccessible or invalidated capabilities/targets, including malformed
+public room IDs. Rate limits and temporary database contention return `429 busy`.
 
 ## Snapshot
 
@@ -49,7 +67,7 @@ or `null`, and `position` is `null` while waiting. The revision is the outer
 table revision (for Mahjong, the combined room and game revisions); it is for
 display/polling, not a revision to submit on a player command.
 
-The only room locator returned is `takeBotRoomId`, when the corresponding
+The only room locator in a snapshot is `takeBotRoomId`, when the corresponding
 public Mahjong room has a currently claimable bot. With a valid watcher
 identity, a live Mahjong membership or release in the current hand hides this
 option. The value is not a reservation or join credential. In the mounted

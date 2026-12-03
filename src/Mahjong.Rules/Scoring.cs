@@ -24,7 +24,8 @@ internal static class Scoring
     internal static GameState Settle(GameState state, ImmutableArray<WinClaim> claims, int? source, WinContext context)
     {
         var winners = claims.Select(claim => Classify(state, claim.Seat, claim.Tile, source, context)).ToImmutableArray();
-        var revealCount = state.Start.Profile is ChangshaEngine.TwoBirdProfile or ChangshaEngine.TwoTileKongProfile ? 2 : 1;
+        var revealCount = state.Start.Profile == ChangshaEngine.TwoBirdProfile ||
+            ChangshaEngine.IsTwoTileKongProfile(state.Start.Profile) ? 2 : 1;
         ImmutableArray<PhysicalTile> birds = context == WinContext.LastTile ? [claims[0].Tile] :
             [.. state.Wall.Take(revealCount).Select(entry => entry.Tile)];
         if (context != WinContext.LastTile && !birds.IsEmpty)

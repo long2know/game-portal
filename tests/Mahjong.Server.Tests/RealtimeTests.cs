@@ -200,6 +200,8 @@ public sealed class RealtimeTests
     [InlineData(true, "changsha-two-bird-v1")]
     [InlineData(false, "changsha-two-tile-kong-v1")]
     [InlineData(true, "changsha-two-tile-kong-v1")]
+    [InlineData(false, "changsha-two-tile-kong-v2")]
+    [InlineData(true, "changsha-two-tile-kong-v2")]
     public async Task RulesProfilesAreStrictlyOptInAndOnlyPublicVariantRowsAdvertiseThem(bool portalEnabled, string rulesVersion)
     {
         await using var server = new Kestrel().WithSetting("Portal__Enabled", portalEnabled ? "true" : "false");
@@ -253,7 +255,7 @@ public sealed class RealtimeTests
         Assert.False(variantRoom.Private().TryGetProperty("kongReplacements", out _));
         Assert.Equal("request_conflict", (await variant.Command("createRoom", create with { rulesVersion = "changsha-v1" },
             createId)).Error());
-        var differentVariant = rulesVersion == "changsha-two-bird-v1" ? "changsha-two-tile-kong-v1" : "changsha-two-bird-v1";
+        var differentVariant = rulesVersion == "changsha-two-tile-kong-v1" ? "changsha-two-tile-kong-v2" : "changsha-two-tile-kong-v1";
         Assert.Equal("request_conflict", (await variant.Command("createRoom", create with { rulesVersion = differentVariant },
             createId)).Error());
         Assert.Equal(created.GetRawText(), (await variant.Command("createRoom", create, createId)).GetRawText());

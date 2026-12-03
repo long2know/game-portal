@@ -1283,23 +1283,30 @@ test.describe("mounted Jade Court Mahjong", () => {
     await tap(page, "Play with friends");
     const create = page.getByRole("dialog", { name: "Create a table" });
     const rules = create.getByLabel("Table rules");
-    await expect(rules).toHaveValue("changsha-two-tile-kong-v1");
+    await expect(rules).toHaveValue("changsha-two-tile-kong-v2");
     await expect(rules.locator("option")).toHaveText(["One bird (classic)", "Two birds (house rules)", "Two-tile Kong · Two birds"]);
     await expect(rules).toHaveAccessibleDescription(/up to two replacements.*one replacement.*up to one bird.*up to two/);
     const listing = create.getByText(/Public listings show the host’s display name/);
     await expect(listing).toBeHidden();
-    await create.getByLabel("Who can join?").selectOption("public");
+    const visibility = create.getByLabel("Who can join?");
+    await visibility.selectOption("public");
     await expect(listing).toContainText("Players can replace eligible bots, even during a hand.");
     await expect(listing).toBeVisible();
-    await create.getByLabel("Who can join?").selectOption("invite");
+    await expect(visibility).toHaveAccessibleDescription(/Anyone can watch public play in Spectate without a link or an account/);
+    await visibility.selectOption("invite");
     await expect(listing).toBeHidden();
     await create.getByRole("button", { name: "Create table" }).tap();
     const waiting = page.getByRole("main");
     await expect(waiting.getByRole("heading", { name: "Take a seat." })).toBeVisible();
     await expect(waiting.getByText("Two-tile Kong · Two birds", { exact: true })).toBeVisible();
-    const defaultPayload = { visibility: "invite", matchHands: 1, fillBots: false, rulesVersion: "changsha-two-tile-kong-v1" };
+    const defaultPayload = { visibility: "invite", matchHands: 1, fillBots: false, rulesVersion: "changsha-two-tile-kong-v2" };
     expect(created()).toEqual([defaultPayload]);
-    expect(latest().room.rulesVersion).toBe("changsha-two-tile-kong-v1");
+    expect(latest().room.rulesVersion).toBe("changsha-two-tile-kong-v2");
+    await tap(page, "Changsha rules");
+    const help = page.getByRole("dialog", { name: "Changsha rules" });
+    await expect(help.getByText(/four concealed matching tiles immediately after Cha or Peng/)).toBeVisible();
+    await expect(help.getByText(/adding a held fourth tile to a Peng still requires an eligible later draw/)).toBeVisible();
+    await tap(page, "Close dialog");
     await tap(page, "Invite friends");
     expect(await copied()).toEqual([]);
     await tap(page, "Copy invite link");
@@ -1348,7 +1355,7 @@ test.describe("mounted Jade Court Mahjong", () => {
       const publish = confirm.getByRole("button", { name: "Make public", exact: true });
       const cancel = confirm.getByRole("button", { name: "Cancel" });
       await expect(cancel).toBeFocused();
-      await expect(publish).toHaveAccessibleDescription(/old invite link will stop working.*open waiting seat or a claimable bot.*isn’t listed between hands/);
+      await expect(publish).toHaveAccessibleDescription(/old invite link will stop working.*anyone can watch public play without a link or an account.*open waiting seat or a claimable bot.*isn’t available between hands/);
       await expect(publish).toBeInViewport({ ratio: 1 });
       expect((await publish.boundingBox())!.height).toBeGreaterThanOrEqual(44);
       await fitsPhone(page);
@@ -1573,11 +1580,11 @@ test.describe("mounted Jade Court Mahjong", () => {
     await tap(page, "Play with bots");
     await expect(page.getByRole("heading", { name: "Take a seat." })).toBeVisible();
     expect(latest().roomId).not.toBe(paused.roomId);
-    expect(latest().room.rulesVersion).toBe("changsha-two-tile-kong-v1");
+    expect(latest().room.rulesVersion).toBe("changsha-two-tile-kong-v2");
     await expect(waiting.getByText("Two-tile Kong · Two birds", { exact: true })).toBeVisible();
     expect(latest().room.seats.map(seat => seat.kind)).toEqual(["human", "bot", "bot", "bot"]);
     expect(commands.at(-1)?.payload).toEqual({
-      visibility: "invite", matchHands: 1, fillBots: true, rulesVersion: "changsha-two-tile-kong-v1",
+      visibility: "invite", matchHands: 1, fillBots: true, rulesVersion: "changsha-two-tile-kong-v2",
     });
     await leaveWaitingMahjong(page);
   });
@@ -1611,7 +1618,9 @@ test.describe("mounted Jade Court Mahjong", () => {
     const first = list.getByRole("listitem").filter({ hasText: "Host: Test First" });
     const join = first.getByRole("button", { name: "Join public table with 3 of 4 seats, one hand, Two birds (house rules), hosted by Test First" });
     const claim = first.getByRole("button", { name: "Take a bot seat at the table hosted by Test First" });
+    const watch = first.getByRole("link", { name: "Watch Test First’s table" });
     await expect(join).toBeEnabled();
+    await expect(watch).toHaveAttribute("href", url(`watch/#table=${row.roomId}`));
     await expect(first.getByText("Waiting", { exact: true })).toBeVisible();
     await expect(first).toContainText("3 / 4 seats · One hand · Two birds (house rules) · 2 bots seated");
     await expect(list.getByText("In progress", { exact: true })).toBeVisible();
@@ -1630,6 +1639,10 @@ test.describe("mounted Jade Court Mahjong", () => {
     await expect(first.getByText("In progress", { exact: true })).toBeVisible();
     await expect(first).toContainText("3 bot seats available");
     await fitsPhone(page);
+    const watchBox = (await watch.boundingBox())!;
+    const claimBox = (await claim.boundingBox())!;
+    expect(Math.min(watchBox.width, watchBox.height)).toBeGreaterThanOrEqual(44);
+    expect(watchBox.y).toBeGreaterThanOrEqual(claimBox.y + claimBox.height);
     failed = true;
     await claim.tap();
     await expect.poll(() => joins[0]?.payload).toEqual({ roomId: row.roomId, takeBot: true });
@@ -1782,7 +1795,7 @@ test.describe("mounted Jade Court Mahjong", () => {
       await options.getByRole("button", { name: "Make public", exact: true }).tap();
       const publish = page.getByRole("dialog", { name: "Make public?", exact: true });
       await publish.getByRole("button", { name: "Make public", exact: true }).tap();
-      await expect(options.getByText("Public table. It’s listed while a bot is eligible for takeover.")).toBeVisible();
+      await expect(options.getByText("Public table. Anyone can watch in Spectate. The join list shows it while a bot is eligible for takeover.")).toBeVisible();
       await expect(options.getByRole("button", { name: "Make public" })).toHaveCount(0);
       const command = host.sent.find(message => message.type === "command" && message.op === "makePublic") as Command;
       expect(command.payload).toEqual({ roomId: beforePublication.roomId, expectedRoomRevision: beforePublication.roomRevision });
@@ -1792,7 +1805,7 @@ test.describe("mounted Jade Court Mahjong", () => {
         gameRevision: beforePublication.gameRevision, room: { paused: true, visibility: "public" }, self: { inviteCode: null } });
       expect(paused.game).toEqual(beforePublication.game);
       expect(paused.room.seats.map(seat => seat.kind)).toEqual(["human", "bot", "bot", "bot"]);
-      expect(paused.room.rulesVersion).toBe("changsha-two-tile-kong-v1");
+      expect(paused.room.rulesVersion).toBe("changsha-two-tile-kong-v2");
 
       await peer.goto(url("mahjong/"));
       await peer.getByLabel("Display name").fill("Test Guest");
@@ -1808,7 +1821,7 @@ test.describe("mounted Jade Court Mahjong", () => {
         op: "joinRoom", payload: { roomId: paused.roomId, takeBot: true },
       });
       expect(guest.latest()).toMatchObject({ roomId: paused.roomId, gameRevision: paused.gameRevision,
-        room: { rulesVersion: "changsha-two-tile-kong-v1" },
+        room: { rulesVersion: "changsha-two-tile-kong-v2" },
         self: { seat: 1 }, game: { window: { windowId: paused.game!.window!.windowId } } });
       await tap(peer, "Changsha rules");
       const help = peer.getByRole("dialog", { name: "Changsha rules" });

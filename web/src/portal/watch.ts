@@ -1,26 +1,50 @@
+import "./watch.css";
 import { apiCode, mountedJson } from "./api";
 import type { Seat } from "./api";
 import { button, el, link, text } from "./dom";
 import { gameName, insights, statusLine as liveStatus } from "./insights";
-import { isBotRoomId, isWatchCode, fragmentPath } from "./watch-link";
-import { watchPosition } from "./watch-position";
+import { fragmentPath, isMahjongRoomId, isWatchCode } from "./watch-link";
 
 type View = {
   game: string; revision: number; status: "waiting" | "playing" | "finished";
   turnSeat: number | null; seats: Seat[]; position: object | null; takeBotRoomId?: string | null;
 };
+const tableStatuses = { waiting: "Waiting", playing: "In progress", betweenHands: "Between hands" };
+type PublicTable = {
+  roomId: string; hostName: string; status: keyof typeof tableStatuses;
+  occupiedSeats: number; botSeats: number; matchHands: 1 | 4;
+};
+type Target = { kind: "directory" } | { kind: "invalid" } | { kind: "public"; roomId: string } | { kind: "link"; code: string };
+type RenderPosition = typeof import("./watch-position").watchPosition;
 const pollDelay = 4_000;
 
+function targetFrom(hash: string): Target {
+  if (!hash) return { kind: "directory" };
+  const entries = [...new URLSearchParams(hash.slice(1))];
+  if (entries.length === 1) {
+    const [[key, value]] = entries;
+    if (key === "table" && isMahjongRoomId(value)) return { kind: "public", roomId: value };
+    if (key === "watch" && isWatchCode(value)) return { kind: "link", code: value };
+  }
+  return { kind: "invalid" };
+}
+
 export function watch(main: HTMLElement, mount: string): void {
-  const root = insights(main, "Watch a table", "Watch only", "Watch public play without signing in or taking a seat.");
+  const root = insights(main, "Spectate", "Watch only", "");
   const heading = root.querySelector("h1")!;
   heading.tabIndex = -1;
+  const intro = root.querySelector(".muted")!;
   const json = mountedJson(mount, { credentials: "omit" });
   const notice = liveStatus();
   const result = liveStatus();
-  const retry = button("Retry watch link", "button secondary", () => void read());
-  retry.hidden = true;
+  const refresh = button("Refresh public tables", "button secondary", () => void read());
+  const back = link("Back to public tables", `${mount}watch/`, "button secondary");
+  const retry = button("", "button secondary", () => void read());
+  const directory = el("ul", "watch-directory");
+  directory.setAttribute("role", "list");
+  directory.setAttribute("aria-label", "Public Mahjong tables");
   const seats = el("ul", "watch-roster");
+  seats.setAttribute("role", "list");
   seats.setAttribute("aria-label", "Table seats");
   const board = el("section", "insights-panel");
   const takeSeat = link("Take a bot seat (opens in a new tab)", "", "button primary");
@@ -29,42 +53,62 @@ export function watch(main: HTMLElement, mount: string): void {
   const takeover = el("div", "insights-panel", el("p", "", "An eligible Mahjong bot seat is available to claim."),
     el("div", "insights-actions", takeSeat));
   const content = el("div", "watch-content", result, seats, board, takeover);
-  content.hidden = true;
-  takeover.hidden = true;
-  root.append(notice, el("div", "insights-actions", retry), content);
+  root.append(el("div", "insights-actions", back, refresh, retry), notice, directory, content);
 
-  let code: string | null = null;
+  let target: Target;
   let request: AbortController | undefined;
   let timer = 0;
   let rendered = "";
   let denied = false;
+  let directoryLoaded = false;
   let paused = false;
+
+  function hideTakeover(): void {
+    if (document.activeElement === takeSeat) heading.focus({ preventScroll: true });
+    takeover.hidden = true;
+    takeSeat.removeAttribute("href");
+  }
 
   function suspend(): void {
     window.clearTimeout(timer);
     request?.abort();
     request = undefined;
-    takeover.hidden = true;
+    refresh.removeAttribute("aria-disabled");
+    retry.removeAttribute("aria-disabled");
+    hideTakeover();
   }
 
-  function hide(): void {
+  function clearPlay(): void {
     if (content.contains(document.activeElement)) heading.focus({ preventScroll: true });
     text(result, "");
     seats.replaceChildren();
     board.replaceChildren();
     content.hidden = true;
-    takeSeat.removeAttribute("href");
-    text(heading, "Watch a table");
-    document.title = "Watch · Jade Court";
+    hideTakeover();
     rendered = "";
   }
 
-  function paint(view: View): void {
+  function paintDirectory(tables: PublicTable[]): void {
+    const rows = tables.filter(table => isMahjongRoomId(table.roomId)).map(table => {
+      const action = link("Watch", fragmentPath(mount, "watch", "table", table.roomId).href, "button secondary");
+      action.setAttribute("aria-label", `Watch ${table.hostName}’s table`);
+      const details = el("p", "muted", `${tableStatuses[table.status]} · ${table.occupiedSeats} / 4 seats · ${
+        table.botSeats} ${table.botSeats === 1 ? "bot" : "bots"} · ${table.matchHands === 1 ? "One hand" : "Four hands"}`);
+      details.id = `watch-table-${table.roomId}`;
+      action.setAttribute("aria-describedby", details.id);
+      return el("li", "", el("div", "", el("strong", "", table.hostName), details), action);
+    });
+    directory.replaceChildren(...rows);
+    text(notice, rows.length ? "" : "No public Mahjong tables to watch right now.");
+  }
+
+  function paint(view: View, renderPosition: RenderPosition | undefined): void {
     const name = (seat: number) => view.seats.find(item => item.seat === seat)?.name || `Seat ${seat + 1}`;
     const title = gameName(view.game);
     text(heading, `Watch ${title}`);
     document.title = `Watch ${title} · Jade Court`;
     const status = view.status === "waiting" ? "Waiting for players" : view.status === "finished" ? "Table finished" :
+      view.game === "mahjong" && view.position && "phase" in view.position && view.position.phase === "settled" ? "Between hands" :
       view.turnSeat === null ? "Game in progress" : `${name(view.turnSeat)}’s turn`;
     text(result, status);
     content.hidden = false;
@@ -78,81 +122,114 @@ export function watch(main: HTMLElement, mount: string): void {
         row.toggleAttribute("data-current", view.turnSeat === seat.seat);
         return row;
       }));
-      board.replaceChildren(el("h2", "", "Public play"), ...(view.position ?
-        watchPosition(view.game, view.position, name, view.status === "finished") :
+      board.replaceChildren(el("h2", "", "Public play"), ...(view.position && renderPosition ?
+        renderPosition(view.game, view.position, name, view.status === "finished") :
         [el("p", "muted", view.status === "waiting" ? "Play will appear here when the game starts." : "No moves have been played.")]));
     }
 
-    if (view.game === "mahjong" && isBotRoomId(view.takeBotRoomId)) {
+    if (view.game === "mahjong" && isMahjongRoomId(view.takeBotRoomId)) {
       takeSeat.href = fragmentPath(mount, "mahjong", "takeBot", view.takeBotRoomId).href;
       takeover.hidden = false;
-    } else {
-      if (document.activeElement === takeSeat) heading.focus({ preventScroll: true });
-      takeover.hidden = true;
-      takeSeat.removeAttribute("href");
-    }
-  }
-
-  function schedule(): void {
-    if (!document.hidden && !paused && !denied && code) timer = window.setTimeout(() => void read(), pollDelay);
+    } else hideTakeover();
   }
 
   async function read(): Promise<void> {
-    if (!code || request || denied || paused || document.hidden) return;
+    const selected = target;
+    if (selected.kind === "invalid" || request || denied || paused || document.hidden) return;
     clearTimeout(timer);
     const current = new AbortController();
     request = current;
-    if (!retry.hidden) retry.setAttribute("aria-disabled", "true");
-    let view: View;
+    if (selected.kind === "directory") {
+      refresh.setAttribute("aria-disabled", "true");
+      text(notice, directoryLoaded ? "Refreshing public tables…" : "Loading public tables…");
+      directoryLoaded = false;
+      if (directory.contains(document.activeElement)) refresh.focus({ preventScroll: true });
+      directory.replaceChildren();
+    } else if (!retry.hidden) retry.setAttribute("aria-disabled", "true");
+
     try {
-      view = await json<View>("api/watch/read", "POST", { code }, current.signal);
+      if (selected.kind === "directory") {
+        const { tables } = await json<{ tables: PublicTable[] }>("api/watch/public", "GET", undefined, current.signal);
+        if (current.signal.aborted) return;
+        paintDirectory(tables);
+        directoryLoaded = true;
+        return;
+      }
+      const view = await (selected.kind === "public" ?
+        json<View>(`api/watch/public/${selected.roomId}`, "GET", undefined, current.signal) :
+        json<View>("api/watch/read", "POST", { code: selected.code }, current.signal));
+      if (current.signal.aborted) return;
+      const renderPosition = view.position ? (await import("./watch-position")).watchPosition : undefined;
+      if (current.signal.aborted) return;
+      paint(view, renderPosition);
+      if (document.activeElement === retry) heading.focus({ preventScroll: true });
+      retry.hidden = true;
+      text(notice, "");
     } catch (error) {
       if (current.signal.aborted) return;
-      request = undefined;
-      retry.removeAttribute("aria-disabled");
-      if (apiCode(error) === "watch_unavailable") {
+      if (selected.kind === "directory") {
+        directoryLoaded = true;
+        text(notice, "Couldn’t load public tables. Use Refresh public tables to try again.");
+      } else if (apiCode(error) === "watch_unavailable") {
         denied = true;
         if (document.activeElement === retry) heading.focus({ preventScroll: true });
         retry.hidden = true;
-        hide();
-        text(notice, "This watch link is no longer available. Ask the host for a new link.");
+        clearPlay();
+        text(notice, selected.kind === "public" ? "This public table is no longer available." :
+          "This watch link is no longer available. Ask the host for a new link.");
       } else {
-        if (document.activeElement === takeSeat) heading.focus({ preventScroll: true });
-        takeover.hidden = true;
-        takeSeat.removeAttribute("href");
+        clearPlay();
         retry.hidden = false;
         text(notice, "Couldn’t refresh live play. Reconnecting…");
-        schedule();
       }
-      return;
+    } finally {
+      if (request === current) {
+        request = undefined;
+        refresh.removeAttribute("aria-disabled");
+        retry.removeAttribute("aria-disabled");
+        if (selected.kind !== "directory" && !denied && !paused && !document.hidden) {
+          timer = window.setTimeout(() => void read(), pollDelay);
+        }
+      }
     }
-    if (current.signal.aborted) return;
-    request = undefined;
-    retry.removeAttribute("aria-disabled");
-    if (document.activeElement === retry) heading.focus({ preventScroll: true });
-    retry.hidden = true;
-    text(notice, "");
-    paint(view);
-    schedule();
   }
 
-  function start(): void {
+  function start(moveFocus = false): void {
     suspend();
-    hide();
-    if (document.activeElement === retry) heading.focus({ preventScroll: true });
+    clearPlay();
+    target = targetFrom(location.hash);
+    const browsing = target.kind === "directory";
+    const title = browsing ? "Spectate" : target.kind === "public" ? `Watch ${gameName("mahjong")}` : "Watch a table";
+    text(heading, title);
+    document.title = `${title} · Jade Court`;
+    text(intro, browsing ? "Watch public Mahjong without an account or a seat. Private tables need a watch link from the host." :
+      "Watch live play without signing in or taking a seat.");
+    if (moveFocus) heading.focus();
+    directory.replaceChildren();
+    directory.hidden = refresh.hidden = !browsing;
+    back.hidden = browsing;
     retry.hidden = true;
-    retry.removeAttribute("aria-disabled");
+    text(retry, target.kind === "public" ? "Retry public table" : "Retry watch link");
+    directoryLoaded = false;
     denied = false;
-    const fragment = new URLSearchParams(location.hash.slice(1)).get("watch");
-    code = isWatchCode(fragment) ? fragment : null;
-    text(notice, code ? "Opening watch link…" : "Open the full watch link shared by the table’s host.");
-    if (code) void read();
+    text(notice, browsing ? "Loading public tables…" : target.kind === "public" ? "Opening public table…" :
+      target.kind === "link" ? "Opening watch link…" : "This watch link is invalid. Browse public tables or open the full link from the host.");
+    void read();
   }
 
-  document.addEventListener("visibilitychange", () => { if (document.hidden) suspend(); else void read(); });
-  window.addEventListener("pagehide", () => { paused = true; suspend(); hide(); });
+  back.addEventListener("click", event => {
+    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    history.pushState(null, "", back.href);
+    start(true);
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) suspend();
+    else if (target.kind !== "directory" || !directoryLoaded) void read();
+  });
+  window.addEventListener("pagehide", () => { paused = true; suspend(); clearPlay(); });
   window.addEventListener("pageshow", event => { if (event.persisted) { paused = false; start(); } });
-  window.addEventListener("online", () => void read());
-  window.addEventListener("hashchange", start);
+  window.addEventListener("online", () => { if (target.kind !== "directory") void read(); });
+  window.addEventListener("hashchange", () => start(true));
   start();
 }

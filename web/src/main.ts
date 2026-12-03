@@ -4,7 +4,7 @@ import type { AudioChoices } from "./audio";
 import { Modal } from "./dialog";
 import { button, el, text } from "./dom";
 import type { ChatPanel } from "./mahjong-forms";
-import { twoTileKongRules } from "./mahjong-profile";
+import { twoTileKongV2Rules } from "./mahjong-profile";
 import { appPath } from "./paths";
 import { rememberTable, tableEntry } from "./portal/invite-handoff";
 import { onlineLobby } from "./portal/social-entry";
@@ -24,7 +24,7 @@ const connectionText: Record<Connection, string> = {
 const nonDiscard = /[\u0000-\u001f\u007f-\u009f]/u;
 const mahjongPath = `${appPath}mahjong/`;
 const fromPortal = document.querySelector("#app")!.hasAttribute("data-portal-mahjong") && location.pathname.startsWith(mahjongPath);
-const newTableRules = fromPortal ? twoTileKongRules : undefined;
+const newTableRules = fromPortal ? twoTileKongV2Rules : undefined;
 const handoffError = "Couldn’t verify the accepted Mahjong seat. Try again, or ask your friend for their full invite link.";
 const mahjongWatch = () => fromPortal
   ? watchSharing(appPath, "mahjong", button("Watch sharing", "btn secondary")) : undefined;

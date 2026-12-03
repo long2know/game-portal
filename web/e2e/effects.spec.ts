@@ -400,9 +400,64 @@ for (const [width, height, method, label, roll] of [
   });
 }
 
+test("v2 sends a post-Peng concealed Kong choice and shows its released batch (controlled snapshots)", async ({ page, baseURL }) => {
+  const mount = new URL(baseURL!);
+  const entry = /^\/(?:game-)?portal\/$/.test(mount.pathname) ? new URL("mahjong/", mount).href : origin;
+  const afterPeng = frame(30, 1, false);
+  afterPeng.room.rulesVersion = "changsha-two-tile-kong-v2";
+  afterPeng.game!.turnSeat = 0;
+  afterPeng.game!.seats[0].melds = [
+    { kind: "chi", fromSeat: 3, tiles: ["b1", "b2", "b3"] },
+    { kind: "peng", fromSeat: 1, tiles: ["d9", "d9", "d9"] },
+  ];
+  const faces = ["b6", "b6", "b6", "b6", "c3", "c4", "c5", "c5"] as const;
+  const rack = afterPeng.self.hand = faces.map((face, i) => ({ tileId: `post-peng-${i}`, face }));
+  afterPeng.game!.seats[0].concealedCount = rack.length;
+  const quad = rack.slice(0, 4);
+  afterPeng.self.legalOptions = [
+    ...rack.map(tile => ({ kind: "discard" as const, optionId: `drop-${tile.tileId}`, tileIds: [tile.tileId], faces: [tile.face] })),
+    ...(["bu", "gang"] as const).map(kind => ({ kind, optionId: `quad-${kind}`,
+      tileIds: quad.map(tile => tile.tileId), faces: quad.map(tile => tile.face) })),
+  ];
+  const wire = await open(page, afterPeng, true, true, entry);
+  await expect(page.locator(".rack .hand-tile")).toHaveCount(8);
+  await expect(page.locator(".rack .is-drawn")).toHaveCount(0);
+  const options = page.getByRole("group", { name: "Available table actions" });
+  await expect(options.getByRole("button", { name: /^Supplement:/ })).toBeEnabled();
+  await options.getByRole("button", { name: /^Roll for Kong:/ }).tap();
+  await expect.poll(() => wire.commands[0]).toMatchObject(kongChoice(afterPeng, "quad-gang"));
+
+  const rolled = advance(afterPeng);
+  const game = rolled.game!;
+  game.wallCount -= 2;
+  game.window = { ...game.window!, windowId: "rolled-hidden-quad", anchorGameRevision: rolled.gameRevision };
+  game.kongRoll = { seat: 0, dice: [2, 5], lowerDie: 2, stackMethod: "sum", stackCount: 7 };
+  game.seats[0].melds.push({ kind: "gang", method: "concealed", fromSeat: null, tiles: [null, null, null, null] });
+  game.seats[0].concealedCount = 4;
+  rolled.self.hand = rack.slice(4);
+  rolled.self.kongReplacements = kongFaces;
+  const released = kongFaces.map(tile => tile.face);
+  rolled.self.legalOptions = [{ kind: "discardKong", optionId: "release-quad", tileIds: kongFaces.map(tile => tile.tileId), faces: released }];
+  wire.publish(rolled, wire.commands[0]);
+  const replacements = page.getByRole("group", { name: "Kong replacements" });
+  await expect(replacements).toBeVisible();
+  await expect(page.locator(".rack .hand-tile")).toHaveCount(4);
+  await expect(page.locator(".rack .is-drawn")).toHaveCount(0);
+  await replacements.getByRole("button", { name: "Discard both" }).tap();
+  await expect.poll(() => wire.commands[1]).toMatchObject(kongChoice(rolled, "release-quad"));
+  wire.publish(kongBatch(rolled, released, false), wire.commands[1]);
+  await expect(replacements).toBeHidden();
+  await expect(page.getByRole("group", { name: "Kong discards" })).toBeVisible();
+  await expect(page.locator(".river--near .last-discard")).toHaveCount(2);
+});
+
 test("short-wall Kong shows one real replacement and never submits after expiry or on reconnect (controlled snapshots)", async ({ page }) => {
   const offer = kongCandidate(25, "tail");
   const wire = await open(page, offer, true);
+  await page.getByRole("button", { name: "Changsha rules" }).tap();
+  await expect(page.getByRole("dialog", { name: "Changsha rules" })
+    .getByText("This original Two-tile Kong table requires a draw before a concealed Kong.")).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.clock.install();
   const replacements = page.getByRole("group", { name: "Kong replacements" });
   const discard = replacements.getByRole("button", { name: "Discard replacement", exact: true });
@@ -1941,7 +1996,7 @@ for (const [resultLabel, handNumber] of [["Hand results", 1], ["Match results", 
       await makePublic.tap();
       const publishDialog = page.getByRole("dialog", { name: "Make public?", exact: true });
       const publish = publishDialog.getByRole("button", { name: "Make public", exact: true });
-      await expect(publish).toHaveAccessibleDescription(/isn’t listed between hands/);
+      await expect(publish).toHaveAccessibleDescription(/anyone can watch public play without a link or an account.*joining.*isn’t available between hands/i);
       await publish.tap();
       await expect.poll(() => wire.commands[0]?.payload).toEqual({ roomId: initial.roomId, expectedRoomRevision: initial.roomRevision });
       const latest = { ...initial, roomRevision: initial.roomRevision + 1 };

@@ -694,8 +694,8 @@ test("a real published Mahjong game speaks a committed call", async ({ page, bas
   await button(page, "Create table").tap();
   await expect(page.getByRole("heading", { name: "Take a seat." })).toBeVisible();
   await expect(page.getByRole("main").getByText("Two-tile Kong · Two birds", { exact: true })).toBeVisible();
-  expect(current?.room).toMatchObject({ rulesVersion: "changsha-two-tile-kong-v1", matchHands: 4 });
-  expect(creates).toEqual([{ visibility: "invite", matchHands: 4, fillBots: true, rulesVersion: "changsha-two-tile-kong-v1" }]);
+  expect(current?.room).toMatchObject({ rulesVersion: "changsha-two-tile-kong-v2", matchHands: 4 });
+  expect(creates).toEqual([{ visibility: "invite", matchHands: 4, fillBots: true, rulesVersion: "changsha-two-tile-kong-v2" }]);
   const ready = button(page, "Mark ready");
   if (await ready.isVisible()) await ready.tap();
   await button(page, "Start match").tap();

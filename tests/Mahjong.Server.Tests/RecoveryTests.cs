@@ -123,12 +123,12 @@ public sealed class RecoveryTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task TwoTileKongRecoversPrivateCandidatesAndCommitsPublicBatchExactlyOnce(bool expire)
+    [InlineData(false, ChangshaEngine.TwoTileKongProfile)]
+    [InlineData(true, ChangshaEngine.TwoTileKongProfile)]
+    [InlineData(false, ChangshaEngine.TwoTileKongV2Profile)]
+    public async Task TwoTileKongRecoversPrivateCandidatesAndCommitsPublicBatchExactlyOnce(bool expire, string profile)
     {
         const string mount = "/game-portal";
-        const string profile = ChangshaEngine.TwoTileKongProfile;
         await using var server = new Kestrel(("TurnSeconds", 120), ("ClaimSeconds", 30))
             .WithSetting("BASE_URL", mount).WithSetting("Portal__Enabled", "true");
         server.WithSetting("GamePortal__DataDirectory", server.DataDirectory);
@@ -148,7 +148,7 @@ public sealed class RecoveryTests
         await server.StopAsync();
         await RewriteCheckpoint(server, roomId, room =>
         {
-            room["game"] = JsonSerializer.SerializeToNode(TwoTileKongTurn(), Wire.Json);
+            room["game"] = JsonSerializer.SerializeToNode(TwoTileKongTurn(profile), Wire.Json);
             room["windowAnchor"] = room["gameRevision"]!.GetValue<long>();
             room["nextBotGameTime"] = null;
         });
@@ -955,9 +955,9 @@ public sealed class RecoveryTests
         snapshot.Status() == "playing" && snapshot.Window().Text("reason") == "turn"
         && snapshot.Table().GetProperty("turnSeat").GetInt32() == 0;
 
-    private static GameState TwoTileKongTurn()
+    private static GameState TwoTileKongTurn(string profile)
     {
-        var state = ChangshaEngine.StartHand(new(2, 0, new(369045, 29), ChangshaEngine.TwoTileKongProfile,
+        var state = ChangshaEngine.StartHand(new(2, 0, new(369045, 29), profile,
             TimeSpan.FromSeconds(120), TimeSpan.FromSeconds(30)), DateTimeOffset.UtcNow);
         if (state.Window is { Kind: DecisionKind.Opening } opening)
             foreach (var decision in opening.Decisions)

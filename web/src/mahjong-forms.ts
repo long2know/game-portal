@@ -1,7 +1,8 @@
 import type { Modal } from "./dialog";
 import { button, el, reconcile, text, wind } from "./dom";
 import { canHandoff, canMakePublic, isOngoing } from "./mahjong-lifecycle";
-import { canManageMatch, classicRules, rulesProfile, rulesProfiles, tableScore, twoTileKongRules } from "./mahjong-profile";
+import { canManageMatch, classicRules, isTwoTileKongProfile, rulesProfile, tableScore,
+  twoBirdRules, twoTileKongV1Rules, twoTileKongV2Rules } from "./mahjong-profile";
 import { setMelds } from "./melds";
 import { mahjongHostDraft } from "./next-host";
 import type { Action, ChatMessage, Face, Payloads, RulesVersion, Seat, Snapshot } from "./protocol";
@@ -12,7 +13,7 @@ export function showCreate(modal: Modal, initialRules: RulesVersion | undefined,
   enter: (payload: Payloads["createRoom"]) => void): HTMLButtonElement {
   const visibility = el("select", "", new Option("Invite only", "invite"), new Option("Public", "public"));
   const hands = el("select", "", el("option", "", "One hand"), el("option", "", "Four hands"));
-  const profiles = (Object.keys(rulesProfiles) as RulesVersion[]).filter(version => portal || version !== twoTileKongRules);
+  const profiles: RulesVersion[] = portal ? [classicRules, twoBirdRules, twoTileKongV2Rules] : [classicRules, twoBirdRules];
   const rules = el("select", "", ...profiles.map(version => new Option(rulesProfile(version).label, version)));
   rules.value = initialRules ?? classicRules;
   const explanation = el("p", "note", portal
@@ -25,9 +26,14 @@ export function showCreate(modal: Modal, initialRules: RulesVersion | undefined,
   const form = el("form", "form", field("Who can join?", visibility), field("Match length", hands),
     field(portal ? "Table rules" : "Birds", rules), bots.field, explanation);
   if (portal) {
-    const listing = el("p", "note", "Public listings show the host’s display name. Players can replace eligible bots, even during a hand.");
+    const listing = el("p", "note", "Public listings show the host’s display name. Anyone can watch public play in Spectate without a link or an account. Players can replace eligible bots, even during a hand.");
+    listing.id = "create-visibility-note";
     listing.hidden = true;
-    visibility.addEventListener("change", () => { listing.hidden = visibility.value !== "public"; });
+    visibility.addEventListener("change", () => {
+      listing.hidden = visibility.value !== "public";
+      if (listing.hidden) visibility.removeAttribute("aria-describedby");
+      else visibility.setAttribute("aria-describedby", listing.id);
+    });
     form.append(listing);
   }
   form.append(el("div", "row-actions", create));
@@ -65,7 +71,7 @@ export function showShareLink(modal: Modal, path: string, state: Snapshot | null
 }
 
 export function rulesContent(profile?: RulesVersion, portal = false): HTMLElement {
-  const showTwoTile = portal || profile === twoTileKongRules;
+  const showTwoTile = portal || isTwoTileKongProfile(profile);
   const rules = showTwoTile ? "table rules" : "bird rules";
   return el("div", "form rules-content",
     el("p", "", profile ? `This table: ${rulesProfile(profile).label}. Local variations exist.` : `Local Changsha rules vary. Choose the ${rules} when you create a table.`),
@@ -77,7 +83,9 @@ export function rulesContent(profile?: RulesVersion, portal = false): HTMLElemen
     el("p", "", "Cha makes a sequence, Peng makes three matching tiles, and a Kong uses four. The table offers only the choices your seat can make; use Pass to decline an optional claim. Tap a seat name to inspect its melds and reveals, or open Exposed tiles to see all four seats. Concealed melds show only tile backs."),
     ...(showTwoTile ? [
       el("h3", "", "Rolling for Kong"),
-      el("p", "", "Peng leaves a fourth matching tile concealed. On a Two-tile Kong table, you can add that held tile on a later turn after you draw. Supplement draws one tile without a Kong Bloom bonus; Roll for Kong is available when the upgrade leaves you ready to win."),
+      el("p", "", profile === twoTileKongV1Rules ? "This original Two-tile Kong table requires a draw before a concealed Kong."
+        : "New Two-tile Kong tables let you declare four concealed matching tiles immediately after Cha or Peng, before discarding. Original Two-tile Kong tables require a draw."),
+      el("p", "", "In both versions, adding a held fourth tile to a Peng still requires an eligible later draw. Supplement draws one tail tile without a roll or Kong Bloom bonus. Roll for Kong requires a ready hand after forming the Kong."),
       el("p", "", "On the Two-tile Kong table, count stacks from the tail, starting at #1. Use the dice sum; if there aren’t enough stacks, use the lower die, then the rear stack if even that is too far. Take the tiles from that stack, up to two. The older profiles use a single rolled replacement."),
       el("p", "", "Each replacement is a separate choice for Hu, never part of a combined win. If you can’t win or decline, discard all the replacements together. Other players may pass or take one Kong Cannon win each, on one of those tiles."),
     ] : []),
@@ -228,7 +236,7 @@ function resultsContent(state: Snapshot, nextHand: HTMLButtonElement | null, act
     el("ul", "inline-list", ...settlement.transfers.map(transfer =>
       el("li", "", `${seatName(transfer.fromSeat)} → ${seatName(transfer.toSeat)}: ${transfer.points} (${transfer.reason})`)))));
   if (state.room.status === "complete") root.append(el("p", "note",
-    `A new match keeps the ${state.room.rulesVersion === twoTileKongRules ? "table rules" : "table’s bird rules"} and table total but resets match scores.`));
+    `A new match keeps the ${isTwoTileKongProfile(state.room.rulesVersion) ? "table rules" : "table’s bird rules"} and table total but resets match scores.`));
   if (!managed && actions.length) root.append(actionRow);
   return root;
 }
@@ -261,7 +269,7 @@ const matchActions = {
   },
   makePublic: {
     label: "Make public",
-    warning: "Keep the same table and match. The old invite link will stop working. The public list shows the host’s display name when there’s an open waiting seat or a claimable bot. During play, guests can take eligible bot seats. The table isn’t listed between hands.",
+    warning: "Keep the same table and match. The old invite link will stop working. Spectate lists the host’s display name; anyone can watch public play without a link or an account. Joining still requires an open waiting seat or a claimable bot and isn’t available between hands.",
   },
 } as const;
 type MatchAction = keyof typeof matchActions;
@@ -290,7 +298,7 @@ export function showTableConfirmation({ modal, opener, snapshot, actions, comman
   const { label, warning } = matchActions[change];
   const description = (current: Snapshot) => draft?.notice ? `${warning} ${draft.notice}` :
     change === "handoff" && current.room.hostSeat === current.self.seat ? `${warning} Another player becomes the host.` :
-      change === "restartMatch" && state.room.rulesVersion === twoTileKongRules ? warning.replace("bird rules", "table rules") : warning;
+      change === "restartMatch" && isTwoTileKongProfile(state.room.rulesVersion) ? warning.replace("bird rules", "table rules") : warning;
   const cancel = button("Cancel", "btn subtle", back);
   let submitted = false;
   const confirm = button(change === "restartMatch" ? "Start new game" : label, "btn primary", () => {
@@ -371,8 +379,8 @@ export function showTableDialog(dialog: TableDialog, results: boolean, portal: b
         ? "Start over with these bots or leave this table permanently."
         : current.room.status === "complete" ? "The match is complete."
         : current.room.visibility === "invite" ? "Invite-only table."
-        : current.room.status === "betweenHands" ? "Public table. It isn’t listed between hands."
-        : "Public table. It’s listed while a bot is eligible for takeover.");
+        : current.room.status === "betweenHands" ? "Public table. Anyone can watch in Spectate, but joining isn’t available between hands."
+        : "Public table. Anyone can watch in Spectate. The join list shows it while a bot is eligible for takeover.");
     });
   };
   const addConfirm = (change: MatchAction, when = (current: Snapshot) => !!tableAction(current, change)) => {

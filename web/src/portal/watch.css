@@ -1,6 +1,6 @@
 .watch-content, .watch-seat-card { display: grid; gap: .75rem; min-inline-size: 0; }
 .watch-content .insights-panel { justify-items: start; width: 100%; }
-.watch-roster, .watch-score-list, .watch-seat-cards {
+.watch-directory, .watch-roster, .watch-score-list, .watch-seat-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
   inline-size: 100%;
@@ -9,7 +9,14 @@
   gap: .5rem;
   list-style: none;
 }
-.watch-seat-card, .watch-roster li, .watch-score-list li {
+.watch-directory { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
+.watch-directory li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .6rem;
+}
+.watch-seat-card, .watch-directory li, .watch-roster li, .watch-score-list li {
   padding: .5rem .65rem;
   border: 1px solid var(--line);
   border-radius: .4rem;

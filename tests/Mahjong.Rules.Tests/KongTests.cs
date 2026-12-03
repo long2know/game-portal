@@ -258,6 +258,8 @@ public sealed class KongTests
     [InlineData(ChangshaEngine.TwoBirdProfile, "b8", false, false)]
     [InlineData(ChangshaEngine.TwoTileKongProfile, "b8", true, true)]
     [InlineData(ChangshaEngine.TwoTileKongProfile, "b1", true, false)]
+    [InlineData(ChangshaEngine.TwoTileKongV2Profile, "b8", true, true)]
+    [InlineData(ChangshaEngine.TwoTileKongV2Profile, "b1", true, false)]
     public void RetainedFourthCanOnlyUpgradeOnAnEligibleDrawAndOnlyGangRequiresReady(
         string profile, string drawn, bool canBu, bool canGang)
     {
@@ -350,13 +352,15 @@ public sealed class KongTests
         }
     }
 
-    [Fact]
-    public void LockOrEmptyWallPreventsAnUpgradeEvenWhenTheFourthIsStillHeld()
+    [Theory]
+    [InlineData(ChangshaEngine.TwoTileKongProfile)]
+    [InlineData(ChangshaEngine.TwoTileKongV2Profile)]
+    public void LockOrEmptyWallPreventsAnUpgradeEvenWhenTheFourthIsStillHeld(string profile)
     {
         string[] hands = ["b9 b9 b9 b9 b5 b6 b7 d1 d2 d3 c5", "", "", ""];
         TestMeld[] melds = [new(0, "peng", "b5 b5 b5", 3)];
         var state = AtTurn(hands, "c5 d1 c8 d5 d7 b7 c6 c7 d6 d9 c9 d4",
-            melds: melds, seed: RolledSeed, profile: ChangshaEngine.TwoTileKongProfile);
+            melds: melds, seed: RolledSeed, profile: profile);
         var held = Assert.Single(state.Seats[0].Hand, tile => Tiles.Face(tile) == "b5");
         Assert.Equal(Determinism.TileId(state.Start, 0, held), Assert.Single(Option(state, 0, "bu", "b5").TileIds));
         var rolled = Select(state, 0, "gang", "b9");
@@ -372,7 +376,7 @@ public sealed class KongTests
             option => option.Kind == "discard").TileIds));
         Assert.DoesNotContain(locked.LegalOptions, option => option.Kind is "bu" or "gang");
 
-        var shortWall = AtTurn(hands, "c5", melds: melds, profile: ChangshaEngine.TwoTileKongProfile);
+        var shortWall = AtTurn(hands, "c5", melds: melds, profile: profile);
         var lastBu = Select(shortWall, 0, "bu", "b9");
         Assert.False(lastBu.Seats[0].FrozenAfterGang);
         Assert.Empty(lastBu.Wall);
