@@ -27,6 +27,10 @@
     position: relative; inset: auto; transform: none; grid-row: 1; max-inline-size: none;
   }
   > .exposed-trigger { inline-size: 100%; }
+  @media (max-width: 400px) and (orientation: portrait) {
+    /* Once the labels become tabs, show the proof in the inspector instead. */
+    > :is(.seat-label--near, .seat-label--far) .edge-reveals { display: none; }
+  }
 }
 
 .exposed-panel {

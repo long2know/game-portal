@@ -492,6 +492,14 @@ a.brand::before { content: "‹"; color: var(--gold); }
   [data-portal-mahjong] .brand-symbol { width: 28px; height: 28px; }
 }
 
+@media (max-width: 400px) and (orientation: portrait) {
+  .board-stage { container-type: inline-size; }
+  :is(.seat-label--near, .seat-label--far) .edge-reveals {
+    /* A centered label leaves half the stage width minus half its padding-box width. */
+    max-width: min(105px, calc((100cqw - 100%) / 2 - 4px));
+  }
+}
+
 @media (max-width: 365px) {
   .brand-kicker { font-size: .64rem; }
   .connection { font-size: .72rem; white-space: normal; }

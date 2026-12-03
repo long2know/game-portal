@@ -2129,6 +2129,51 @@ test("bot-only hand results restart the match but keep table scores without repl
   await expect(page.locator(finale)).toHaveCount(0);
 });
 
+test("full opening proofs fit beside both centered seat labels at 320px", async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  const first = frame(110, 1, false);
+  const far: Face[] = ["b3", "b3", "c1", "c1", "c3", "c3", "c9", "d1", "d3", "d3", "d4", "d7", "d7"];
+  const near: Face[] = ["b1", "b1", "b4", "b4", "b6", "b6", "b7", "b9", "c7", "c7", "d6", "d9", "d9"];
+  first.room.seats[2].displayName = "Tallow";
+  const game = first.game!;
+  game.dealerSeat = 2;
+  game.wallCount = 54;
+  game.seats[2].discards = ["c6"];
+  game.seats[3].concealedCount = 14;
+  game.seats[2].revealedTiles = far;
+  game.seats[0].revealedTiles = near;
+  first.self.hand = near.map((face, i) => ({ tileId: `opening-${i}`, face }));
+  await open(page, first, true);
+
+  await expect(page.locator(".edge-reveals").getByRole("img")).toHaveCount(far.length + near.length);
+  await page.setViewportSize({ width: 320, height: 740 });
+  const facesOf = (tiles: Locator) => tiles.locator("use").evaluateAll(nodes =>
+    nodes.map(node => node.getAttribute("href")?.split("#")[1]));
+  for (const [place, faces] of [["far", far], ["near", near]] as const) {
+    const edge = page.locator(`.seat-label--${place} .edge-reveals`);
+    const tiles = edge.getByRole("img");
+    const right = await edge.evaluate(node => ({
+      stage: node.closest(".board-stage")!.getBoundingClientRect().right,
+      tile: Math.max(...Array.from(node.children, tile => tile.getBoundingClientRect().right)),
+    }));
+    expect(right.tile, `${place} proof must not extend past the board's right edge`).toBeLessThanOrEqual(right.stage);
+    await expect(tiles).toHaveCount(faces.length);
+    expect(await facesOf(tiles)).toEqual(faces.map(face => `lt-${face}`));
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+
+  const trigger = page.getByRole("button", { name: "Exposed tiles", exact: true });
+  await expect(trigger).toBeInViewport({ ratio: 1 });
+  await trigger.tap();
+  const viewer = page.getByRole("region", { name: "Exposed tiles" });
+  await expect(viewer.getByRole("heading", { name: "Exposed tiles" })).toBeFocused();
+  const revealed = viewer.getByRole("group", { name: "Revealed tiles" }).getByRole("img");
+  expect(await facesOf(revealed)).toEqual([...near, ...far].map(face => `lt-${face}`));
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".edge-reveals").getByRole("img")).toHaveCount(far.length + near.length);
+});
+
 for (const [width, height] of [[320, 730], [740, 320]]) {
   test(`committed opponent melds stay legible without moving the ${width}px table controls`, async ({ page }, info) => {
     await page.setViewportSize({ width, height });
