@@ -156,47 +156,49 @@ test.describe("mounted Jade Court table controls", () => {
       await fitsPhone(page);
     });
 
-    test("rated Chess links survive sign-in and require a separate explicit confirmation", async ({ page, baseURL }) => {
-      const url = urls(baseURL!);
-      const signedIn = await mockSignIn(page, url);
-      const bodies: unknown[] = [];
-      await page.route(url("api/guest"), async route => signedIn() ?
-        route.fulfill({ json: recovered }) : route.continue());
-      await page.route(url("api/board/join"), async route => {
-        const data = await postBody<{ acceptRated?: boolean }>(route);
-        bodies.push(data);
-        if (!signedIn()) return route.fulfill({ status: 403, json: { error: { code: "account_required" } } });
-        if (!data.acceptRated) return route.fulfill({ status: 409, json: { error: { code: "rated_confirmation_required" } } });
-        return route.fulfill({ json: ratedBoard() });
+    for (const kind of ["private", "public"] as const) {
+      test(`rated Chess ${kind} links survive sign-in and require a separate explicit confirmation`, async ({ page, baseURL }) => {
+        const url = urls(baseURL!);
+        const signedIn = await mockSignIn(page, url);
+        const bodies: unknown[] = [];
+        const target = kind === "private" ? { invite: shareCode } : { game: "chess", tableId: ratedTableId };
+        await page.route(url("api/guest"), async route => signedIn() ?
+          route.fulfill({ json: recovered }) : route.continue());
+        await page.route(url("api/board/join"), async route => {
+          const data = await postBody<{ acceptRated?: boolean }>(route);
+          bodies.push(data);
+          if (!signedIn()) return route.fulfill({ status: 403, json: { error: { code: "account_required" } } });
+          if (!data.acceptRated) return route.fulfill({ status: 409, json: { error: { code: "rated_confirmation_required" } } });
+          return route.fulfill({ json: ratedBoard() });
+        });
+        const link = url(`chess/?source=fixture#${kind === "private" ? `invite=${shareCode}` : `join=${ratedTableId}`}`);
+        await page.goto(link);
+        const join = page.getByRole("button", { name: "Join table", exact: true });
+        await join.click();
+        await expect(page.getByText(/This link will be here so you can choose to join again/)).toBeVisible();
+        await page.getByRole("button", { name: "Sign in for rated Chess" }).click();
+        await fixtureSignIn(page);
+        const account = accountDialog(page);
+        await expect(account.getByText("Signed in as Recovered Crane.")).toBeVisible();
+        await account.getByRole("button", { name: "Close", exact: true }).click();
+        await expect(account).not.toBeVisible();
+        await expect(page).toHaveURL(link);
+        await expect(page.getByRole("main").getByRole("textbox", { name: "Display name", exact: true })).toHaveValue(recovered.displayName);
+        expect(bodies).toEqual([target]);
+        await join.click();
+        const consent = page.getByRole("dialog", { name: "Join rated table?" });
+        await expect(consent).toHaveAccessibleDescription(/result can change your Human Elo/);
+        await expect(consent.getByRole("button", { name: "Cancel" })).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(join).toBeFocused();
+        expect(bodies).toEqual([target, target]);
+        await join.click();
+        await consent.getByRole("button", { name: "Join rated table", exact: true }).click();
+        await expect(page).toHaveURL(url("chess/?source=fixture"));
+        await expect(state(page)).toHaveText("Your turn");
+        expect(bodies).toEqual([target, target, target, { ...target, acceptRated: true }]);
       });
-      const link = url(`chess/?source=fixture#invite=${shareCode}`);
-      await page.goto(link);
-      const join = page.getByRole("button", { name: "Join table", exact: true });
-      await join.click();
-      await expect(page.getByText(/This link will be here so you can choose to join again/)).toBeVisible();
-      await page.getByRole("button", { name: "Sign in for rated Chess" }).click();
-      await fixtureSignIn(page);
-      const account = accountDialog(page);
-      await expect(account.getByText("Signed in as Recovered Crane.")).toBeVisible();
-      await account.getByRole("button", { name: "Close", exact: true }).click();
-      await expect(account).not.toBeVisible();
-      await expect(page).toHaveURL(link);
-      await expect(page.getByRole("main").getByRole("textbox", { name: "Display name", exact: true })).toHaveValue(recovered.displayName);
-      expect(bodies).toEqual([{ invite: shareCode }]);
-      await join.click();
-      const consent = page.getByRole("dialog", { name: "Join rated table?" });
-      await expect(consent).toHaveAccessibleDescription(/result can change your Human Elo/);
-      await expect(consent.getByRole("button", { name: "Cancel" })).toBeFocused();
-      await page.keyboard.press("Escape");
-      await expect(join).toBeFocused();
-      expect(bodies).toEqual([{ invite: shareCode }, { invite: shareCode }]);
-      await join.click();
-      await consent.getByRole("button", { name: "Join rated table", exact: true }).click();
-      await expect(page).toHaveURL(url("chess/?source=fixture"));
-      await expect(state(page)).toHaveText("Your turn");
-      expect(bodies).toEqual([{ invite: shareCode }, { invite: shareCode }, { invite: shareCode },
-        { invite: shareCode, acceptRated: true }]);
-    });
+    }
   });
 
   test("a waiting table closes on Leave and cannot be rejoined or resumed", async ({ page, browser, baseURL }) => {

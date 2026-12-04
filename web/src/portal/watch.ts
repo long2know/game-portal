@@ -4,6 +4,8 @@ import type { Seat } from "./api";
 import type { GameId } from "./catalog";
 import { button, el, link, text } from "./dom";
 import { gameName, insights, statusLine as liveStatus } from "./insights";
+import { isInviteGame, isInviteTable } from "./invite-handoff";
+import type { InviteGame, InviteTable } from "./invite-handoff";
 import { fragmentPath, isMahjongRoomId, isWatchCode } from "./watch-link";
 import type { MahjongWatch, MahjongWatchBoard } from "./watch-mahjong";
 
@@ -13,28 +15,58 @@ type View = (MahjongWatch | {
 }) & { revision: number; takeBotRoomId?: string | null };
 const tableStatuses = { waiting: "Waiting", playing: "In progress", betweenHands: "Between hands" };
 type PublicTable = {
-  roomId: string; hostName: string; status: keyof typeof tableStatuses;
-  occupiedSeats: number; botSeats: number; matchHands: 1 | 4;
+  tableId: string; hostName: string; status: keyof typeof tableStatuses;
+  occupiedSeats: number; totalSeats: number; botSeats: number; matchHands?: 1 | 4;
+  join?: "seat" | "bot" | "rated" | null;
 };
-type Target = { kind: "directory" } | { kind: "invalid" } | { kind: "public"; roomId: string } | { kind: "link"; code: string };
+type Group = { game: InviteGame; tables: PublicTable[] };
+type Target = { kind: "directory" } | { kind: "invalid" } | ({ kind: "public" } & InviteTable) | { kind: "link"; code: string };
 type RenderPosition = typeof import("./watch-position").watchPosition;
 type BoardConstructor = typeof import("./watch-mahjong").MahjongWatchBoard;
 const pollDelay = 4_000;
 const liveMahjongDelay = 2_500;
+
+const publicPath = (game: InviteGame, tableId: string) => game === "mahjong" ? tableId : `${game}/${tableId}`;
 
 function targetFrom(hash: string): Target {
   if (!hash) return { kind: "directory" };
   const entries = [...new URLSearchParams(hash.slice(1))];
   if (entries.length === 1) {
     const [[key, value]] = entries;
-    if (key === "table" && isMahjongRoomId(value)) return { kind: "public", roomId: value };
+    if (key === "table") {
+      const [game, tableId, extra] = value.split("/");
+      const table = { game, tableId };
+      if (extra === undefined && game !== "mahjong" && isInviteTable(table)) return { kind: "public", ...table };
+      if (isMahjongRoomId(value)) return { kind: "public", game: "mahjong", tableId: value };
+    }
     if (key === "watch" && isWatchCode(value)) return { kind: "link", code: value };
   }
   return { kind: "invalid" };
 }
 
+function validRow(game: InviteGame, table: PublicTable): boolean {
+  return isInviteTable({ game, tableId: table?.tableId }) && typeof table.hostName === "string" && !!table.hostName.trim() &&
+    typeof table.status === "string" && Object.hasOwn(tableStatuses, table.status) &&
+    [table.occupiedSeats, table.totalSeats, table.botSeats].every(Number.isSafeInteger) &&
+    table.botSeats >= 0 && table.botSeats <= table.occupiedSeats &&
+    table.totalSeats > 0 && table.occupiedSeats <= table.totalSeats;
+}
+
+function joinLink(mount: string, game: InviteGame, table: PublicTable): HTMLAnchorElement | undefined {
+  const { tableId, hostName, status, occupiedSeats, totalSeats, botSeats, join } = table;
+  const bot = join === "bot" && game === "mahjong" && botSeats > 0 &&
+    (status === "playing" || status === "waiting" && occupiedSeats === totalSeats);
+  const rated = join === "rated" && game === "chess";
+  if (!bot && !((join === "seat" || rated) && status === "waiting" && occupiedSeats < totalSeats)) return;
+  const label = bot ? "Take a bot seat" : rated ? "Join rated table" : "Join";
+  const action = link(label, fragmentPath(mount, game, bot ? "takeBot" : "join", tableId).href, "button primary");
+  action.setAttribute("aria-label", bot ? `Take a bot seat at ${hostName}’s table` :
+    `${rated ? "Join rated" : "Join"} ${hostName}’s table`);
+  return action;
+}
+
 export function watch(main: HTMLElement, mount: string): void {
-  const root = insights(main, "Spectate", "Watch only", "");
+  const root = insights(main, "Public Tables", "Jade Court", "");
   const heading = root.querySelector("h1")!;
   heading.tabIndex = -1;
   const intro = root.querySelector(".muted")!;
@@ -44,9 +76,7 @@ export function watch(main: HTMLElement, mount: string): void {
   const refresh = button("Refresh public tables", "button secondary", () => void read());
   const back = link("Back to public tables", `${mount}watch/`, "button secondary");
   const retry = button("", "button secondary", () => void read());
-  const directory = el("ul", "watch-directory");
-  directory.setAttribute("role", "list");
-  directory.setAttribute("aria-label", "Public Mahjong tables");
+  const directory = el("div", "watch-groups");
   const seats = el("ul", "watch-roster");
   seats.setAttribute("role", "list");
   seats.setAttribute("aria-label", "Table seats");
@@ -94,18 +124,38 @@ export function watch(main: HTMLElement, mount: string): void {
     rendered = "";
   }
 
-  function paintDirectory(tables: PublicTable[]): void {
-    const rows = tables.filter(table => isMahjongRoomId(table.roomId)).map(table => {
-      const action = link("Watch", fragmentPath(mount, "watch", "table", table.roomId).href, "button secondary");
-      action.setAttribute("aria-label", `Watch ${table.hostName}’s table`);
-      const details = el("p", "muted", `${tableStatuses[table.status]} · ${table.occupiedSeats} / 4 seats · ${
-        table.botSeats} ${table.botSeats === 1 ? "bot" : "bots"} · ${table.matchHands === 1 ? "One hand" : "Four hands"}`);
-      details.id = `watch-table-${table.roomId}`;
-      action.setAttribute("aria-describedby", details.id);
-      return el("li", "", el("div", "", el("strong", "", table.hostName), details), action);
-    });
-    directory.replaceChildren(...rows);
-    text(notice, rows.length ? "" : "No public Mahjong tables to watch right now.");
+  function paintDirectory(groups: Group[]): void {
+    if (!Array.isArray(groups)) throw new Error("Missing public table groups");
+    const sections: HTMLElement[] = [];
+    for (const group of groups) {
+      if (!isInviteGame(group?.game) || !Array.isArray(group.tables)) continue;
+      const { game } = group;
+      const name = gameName(game);
+      const rows = group.tables.filter(table => validRow(game, table)).map(table => {
+        const action = link("Watch", fragmentPath(mount, "watch", "table", publicPath(game, table.tableId)).href, "button secondary");
+        action.setAttribute("aria-label", `Watch ${table.hostName}’s table`);
+        const hands = game === "mahjong" ? (table.matchHands === 1 ? " · One hand" : table.matchHands === 4 ? " · Four hands" : "") : "";
+        const details = el("p", "muted", `${tableStatuses[table.status]} · ${table.occupiedSeats} / ${table.totalSeats} seats · ${
+          table.botSeats} ${table.botSeats === 1 ? "bot" : "bots"}${hands}`);
+        details.id = `watch-table-${game}-${table.tableId}`;
+        action.setAttribute("aria-describedby", details.id);
+        const join = joinLink(mount, game, table);
+        join?.setAttribute("aria-describedby", details.id);
+        return el("li", "", el("div", "", el("strong", "", table.hostName), details),
+          el("div", "watch-row-actions", action, ...(join ? [join] : [])));
+      });
+      if (!rows.length) continue;
+      const heading = el("h2", "", name);
+      heading.id = `public-tables-${game}`;
+      const list = el("ul", "watch-directory", ...rows);
+      list.setAttribute("role", "list");
+      list.setAttribute("aria-label", `Public ${name} tables`);
+      const section = el("section", "watch-group", heading, list);
+      section.setAttribute("aria-labelledby", heading.id);
+      sections.push(section);
+    }
+    directory.replaceChildren(...sections);
+    text(notice, sections.length ? "" : "No public tables right now. Refresh to check again.");
   }
 
   function paint(view: View, renderPosition?: RenderPosition, createBoard?: BoardConstructor): void {
@@ -169,16 +219,17 @@ export function watch(main: HTMLElement, mount: string): void {
 
     try {
       if (selected.kind === "directory") {
-        const { tables } = await json<{ tables: PublicTable[] }>("api/watch/public", "GET", undefined, current.signal);
+        const { groups } = await json<{ groups: Group[] }>("api/watch/directory", "GET", undefined, current.signal);
         if (current.signal.aborted) return;
-        paintDirectory(tables);
+        paintDirectory(groups);
         directoryLoaded = true;
         return;
       }
       const view = await (selected.kind === "public" ?
-        json<View>(`api/watch/public/${selected.roomId}`, "GET", undefined, current.signal) :
+        json<View>(`api/watch/public/${publicPath(selected.game, selected.tableId)}`, "GET", undefined, current.signal) :
         json<View>("api/watch/read", "POST", { code: selected.code }, current.signal));
       if (current.signal.aborted) return;
+      if (selected.kind === "public" && view.game !== selected.game) throw new Error("Unexpected public game");
       if (view.game === "mahjong" && view.position) {
         const { MahjongWatchBoard } = await import("./watch-mahjong");
         if (current.signal.aborted) return;
@@ -226,10 +277,10 @@ export function watch(main: HTMLElement, mount: string): void {
     clearPlay();
     target = targetFrom(location.hash);
     const browsing = target.kind === "directory";
-    const title = browsing ? "Spectate" : target.kind === "public" ? `Watch ${gameName("mahjong")}` : "Watch a table";
+    const title = browsing ? "Public Tables" : target.kind === "public" ? `Watch ${gameName(target.game)}` : "Watch a table";
     text(heading, title);
     document.title = `${title} · Jade Court`;
-    text(intro, browsing ? "Watch public Mahjong without an account or a seat. Private tables need a watch link from the host." :
+    text(intro, browsing ? "Watch any public table without signing in. Join where a seat is available. Private tables need a watch link from the host." :
       "Watch live play without signing in or taking a seat.");
     if (moveFocus) heading.focus();
     directory.replaceChildren();

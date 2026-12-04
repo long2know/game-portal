@@ -70,7 +70,7 @@ export class HomeScreen {
   private readonly resume: HTMLButtonElement;
   private readonly join = submit("Join", "btn secondary");
   private readonly refresh: HTMLButtonElement;
-  private takeover?: { id: string | null; panel: HTMLElement; control: HTMLButtonElement; note: HTMLElement };
+  private handoff?: { id: string | null; takeBot: boolean; panel: HTMLElement; control: HTMLButtonElement; note: HTMLElement };
   private ready = false;
   private guestName = "";
 
@@ -144,16 +144,21 @@ export class HomeScreen {
       panelHeading("By invitation", "Join friends"),
       el("p", "detail", "An invite-only table won’t appear in the public list."), inviteForm, this.inviteStatus);
     this.root.append(hero);
-    const takeover = portal ? new URLSearchParams(location.hash.slice(1)).get("takeBot") : null;
-    if (takeover !== null) {
-      const id = isMahjongRoomId(takeover) ? takeover : null;
-      const control = button("Take a bot seat", "btn primary", () => { if (id && this.ready) hooks.publicJoin(id, true); });
+    const publicLink = new URLSearchParams(portal ? location.hash.slice(1) : "");
+    const takeBot = !publicLink.has("join") && publicLink.has("takeBot");
+    const target = publicLink.get(takeBot ? "takeBot" : "join");
+    if (target !== null) {
+      const id = publicLink.size === 1 && isMahjongRoomId(target) ? target : null;
+      const control = button(takeBot ? "Take a bot seat" : "Join table", "btn primary", () => {
+        if (id && this.ready) hooks.publicJoin(id, takeBot);
+      });
       const note = el("p", "detail");
       note.setAttribute("role", "status");
       control.hidden = id === null;
-      const panel = el("section", "panel takeover-panel", panelHeading("From a watch link", "Join this table"), note, control);
+      const panel = el("section", "panel takeover-panel",
+        panelHeading(takeBot ? "From a watch link" : "From Public Tables", "Join this table"), note, control);
       panel.setAttribute("aria-label", "Join this table");
-      this.takeover = { id, panel, control, note };
+      this.handoff = { id, takeBot, panel, control, note };
       this.root.append(panel);
     }
     this.root.append(...(fragment ? [privatePanel, publicPanel] : [publicPanel, privatePanel]));
@@ -169,11 +174,13 @@ export class HomeScreen {
     text(this.inviteStatus, "");
   }
 
-  consumedTakeover(id: string | undefined): boolean {
-    if (!this.takeover || this.takeover.id !== id) return false;
-    this.takeover.panel.remove();
-    this.takeover = undefined;
-    return new URLSearchParams(location.hash.slice(1)).get("takeBot") === id;
+  get hasPublicJoin(): boolean { return !!this.handoff; }
+
+  consumedPublicJoin(id: string | undefined, takeBot: boolean): boolean {
+    if (!this.handoff || this.handoff.id !== id || this.handoff.takeBot !== takeBot) return false;
+    this.handoff.panel.remove();
+    this.handoff = undefined;
+    return new URLSearchParams(location.hash.slice(1)).get(takeBot ? "takeBot" : "join") === id;
   }
 
   controls(online: boolean, saved: boolean, hasGuest: boolean, message: string): void {
@@ -186,11 +193,12 @@ export class HomeScreen {
     this.refresh.disabled = !hasGuest;
     this.intro.hidden = !message;
     text(this.intro, message);
-    if (this.takeover) {
-      this.takeover.control.disabled = !this.ready || !this.takeover.id;
-      text(this.takeover.note, !this.takeover.id ? "This bot-seat link is invalid. Return to the watch page for a current link." : saved ?
+    if (this.handoff) {
+      const { control, id, note, takeBot } = this.handoff;
+      control.disabled = !this.ready || !id;
+      text(note, !id ? `This ${takeBot ? "bot-seat" : "public table"} link is invalid. Return to Public Tables for a current link.` : saved ?
         "You already have a saved Mahjong seat. This link won’t replace it." :
-        "When you’re ready, try to join this public table as a player. The bot seat may no longer be free.");
+        `When you’re ready, try to join this public table as a player. The ${takeBot ? "bot " : ""}seat may no longer be free.`);
     }
     this.list.querySelectorAll("button").forEach(control => {
       control.disabled = !this.ready || this.roomState !== "ready";

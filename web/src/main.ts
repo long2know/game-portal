@@ -111,7 +111,9 @@ class LanternTable {
       this.social = onlineLobby(control, { mount: appPath, openGuest: refresh => this.openGuest(refresh),
         saveName: async displayName => this.setGuest(await api.profile({ displayName })) });
       window.addEventListener("hashchange", () => {
-        if (this.accepted && new URLSearchParams(location.hash.slice(1)).has("invite")) location.reload();
+        const fragment = new URLSearchParams(location.hash.slice(1));
+        if (this.home.hasPublicJoin || fragment.has("join") || fragment.has("takeBot") || this.accepted && fragment.has("invite"))
+          location.reload();
       });
     }
     const header = el("header", "site-header", brand, actions);
@@ -135,7 +137,7 @@ class LanternTable {
     this.bootFailed = false;
     this.render();
     try {
-      const entry = fromPortal ? tableEntry(appPath, "mahjong") : undefined;
+      const entry = fromPortal && !this.home.hasPublicJoin ? tableEntry(appPath, "mahjong") : undefined;
       this.accepted = entry?.accepted ? entry.tableId : undefined;
       const guest = await this.openGuest(true);
       if (this.accepted && guest.resumeRoomId !== this.accepted) {
@@ -230,9 +232,9 @@ class LanternTable {
         history.replaceState(history.state, "", location.pathname + location.search);
       }
     }
-    if (fromPortal && command.op === "joinRoom" && command.payload.takeBot && this.home.consumedTakeover(command.payload.roomId)) {
+    if (fromPortal && command.op === "joinRoom" && this.home.consumedPublicJoin(command.payload.roomId, command.payload.takeBot === true)) {
       const fragment = new URLSearchParams(location.hash.slice(1));
-      fragment.delete("takeBot");
+      fragment.delete(command.payload.takeBot ? "takeBot" : "join");
       const rest = fragment.toString();
       history.replaceState(history.state, "", location.pathname + location.search + (rest ? `#${rest}` : ""));
     }

@@ -9,6 +9,7 @@ import { catalog } from "./catalog";
 import type { BoardId } from "./catalog";
 import { Confirmation } from "./confirm";
 import { button, el, text } from "./dom";
+import { publicTablesLink, tableVisibility } from "./table-setup";
 
 function field(label: string, input: HTMLInputElement | HTMLSelectElement): HTMLLabelElement {
   return el("label", "field", el("span", "", label), input);
@@ -27,6 +28,7 @@ export class SetupView {
   readonly variant = el("select");
   readonly players = el("select");
   readonly difficulty = el("select");
+  readonly visibility = tableVisibility();
   private readonly variantField = field("Variant", this.variant);
   private readonly playerField = field("Players", this.players);
   private readonly options = el("div", "setup-options", this.variantField, this.playerField);
@@ -48,7 +50,7 @@ export class SetupView {
   private unavailable = true;
   private guestName = "";
 
-  constructor(game: BoardId, private readonly invitation: boolean, submit: (mode: TableMode) => void,
+  constructor(game: BoardId, private readonly entry: "invite" | "public" | null, mount: string, submit: (mode: TableMode) => void,
     retry: () => void, openAccount: (opener: HTMLButtonElement) => void, retryRating: () => void) {
     const info = catalog[game];
     this.heading = el("h1", "", info.name);
@@ -66,8 +68,8 @@ export class SetupView {
     this.retry.addEventListener("click", retry);
     this.retry.hidden = true;
     this.players.addEventListener("change", () => this.setModeLabels());
-    const controls = invitation ? [this.join] : [this.bots, this.friends];
-    this.chessSetup = game === "chess" && !invitation;
+    const controls = entry ? [this.join] : [this.bots, this.friends];
+    this.chessSetup = game === "chess" && !entry;
     if (this.chessSetup) {
       this.difficultyHint.id = "bot-difficulty-hint";
       this.difficulty.setAttribute("aria-describedby", this.difficultyHint.id);
@@ -77,21 +79,22 @@ export class SetupView {
     const ratedSetup = el("section", "rated-setup", el("h3", "", "Rated Chess"),
       el("p", "muted", "Standard Chess for two signed-in players. Unlike bot and casual games, the result can change your Human Elo."),
       this.ratingInfo, el("div", "setup-actions", this.rated, this.signIn, this.retryRating));
-    const form = el("form", "setup-form", el("p", "eyebrow", invitation ? "Private invitation" : "New table"),
-      el("h2", "", invitation ? "A friend saved you a seat." : "Set the table."),
-      el("p", "muted", invitation ? "Join with the name your friends will see." :
-        "Start right away against a bot, or get a private link to share."),
+    const form = el("form", "setup-form", el("p", "eyebrow", entry === "public" ? "Public table" : entry ? "Private invitation" : "New table"),
+      el("h2", "", entry === "public" ? "Join this table" : entry ? "A friend saved you a seat." : "Set the table."),
+      el("p", "muted", entry === "public" ? "Join if there’s an open seat. Opening this link doesn’t reserve a seat." :
+        entry ? "Join with the name your friends will see." : "Start right away against a bot, or share a link to fill open seats."),
       el("div", "profile-field", field("Display name", this.name), this.nameHint),
-      ...(invitation ? [] : [this.options]),
+      ...(entry ? [] : [this.options, this.visibility.field, this.visibility.hint]),
       ...(this.chessSetup ? [field("Bot difficulty", this.difficulty), this.difficultyHint] : []),
-      el("div", "setup-actions", ...controls, ...(invitation ? [this.signIn] : []), this.retry),
+      el("div", "setup-actions", ...controls, ...(entry ? [this.signIn] : []), this.retry,
+        ...(entry === "public" ? [publicTablesLink(mount)] : [])),
       this.progress, ...(this.chessSetup ? [ratedSetup] : []));
     form.addEventListener("submit", event => {
       event.preventDefault();
       if (event.submitter === this.rated) {
         if (!this.rated.disabled && !this.rated.hidden) submit("rated");
       } else if (controls.some(control => !control.disabled)) {
-        submit(invitation || event.submitter === this.friends ? "casual" : "bots");
+        submit(entry || event.submitter === this.friends ? "casual" : "bots");
       }
     });
     const study = el("aside", "setup-study", tableau(game), el("div", "study-caption",
@@ -139,12 +142,12 @@ export class SetupView {
   }
 
   private renderRating(): void {
-    const { rating, invitation, ratedSupported, unavailable } = this;
+    const { rating, entry, ratedSupported, unavailable } = this;
     this.signIn.hidden = rating !== "account";
     this.retryRating.hidden = rating !== "unavailable" || !ratedSupported;
     this.rated.hidden = typeof rating !== "object" || !ratedSupported;
     this.rated.disabled = this.signIn.disabled = this.retryRating.disabled = unavailable;
-    if (!invitation) text(this.ratingInfo, !ratedSupported ? "" : rating === "checking" ? "Checking rating…" :
+    if (!entry) text(this.ratingInfo, !ratedSupported ? "" : rating === "checking" ? "Checking rating…" :
       rating === "account" ? "Sign in to see your Human Elo and create a rated table." :
       rating === "unavailable" ? "Couldn’t load your Human Elo. Casual and bot tables are still available." :
       `Human Elo: ${elo.format(rating.elo)} · ${elo.format(rating.ratedGames)} rated ${rating.ratedGames === 1 ? "game" : "games"}`);
@@ -152,7 +155,7 @@ export class SetupView {
 
   state(ready: boolean, busy: boolean, canRetry: boolean, message = ""): void {
     const unavailable = this.unavailable = !ready || busy;
-    this.name.disabled = this.variant.disabled = this.players.disabled = this.difficulty.disabled = unavailable;
+    this.name.disabled = this.variant.disabled = this.players.disabled = this.difficulty.disabled = this.visibility.control.disabled = unavailable;
     this.bots.disabled = this.friends.disabled = this.join.disabled = unavailable;
     this.retry.hidden = !canRetry;
     this.retry.disabled = busy;
@@ -194,7 +197,7 @@ export class TableView {
   private readonly onlineInvite = button("Invite players", "button secondary");
   private readonly copied = el("p", "copy-status");
   private readonly shareNote = el("p", "muted");
-  private readonly share = el("section", "match-card share-card", el("p", "eyebrow", "Private table"),
+  private readonly share = el("section", "match-card share-card", el("p", "eyebrow", "Table invitation"),
     el("h2", "", "Send the invitation"), this.shareNote,
     field("Invite link", this.inviteInput), el("div", "invite-actions", this.copy, this.onlineInvite), this.copied);
   private readonly art: HTMLElement;

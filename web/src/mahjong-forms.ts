@@ -26,7 +26,7 @@ export function showCreate(modal: Modal, initialRules: RulesVersion | undefined,
   const form = el("form", "form", field("Who can join?", visibility), field("Match length", hands),
     field(portal ? "Table rules" : "Birds", rules), bots.field, explanation);
   if (portal) {
-    const listing = el("p", "note", "Public listings show the host’s display name. Anyone can watch public play in Spectate without a link or an account. Players can replace eligible bots, even during a hand.");
+    const listing = el("p", "note", "Public listings show the host’s display name. Anyone can watch public play in Public Tables without a link or an account. Players can replace eligible bots, even during a hand.");
     listing.id = "create-visibility-note";
     listing.hidden = true;
     visibility.addEventListener("change", () => {
@@ -269,7 +269,7 @@ const matchActions = {
   },
   makePublic: {
     label: "Make public",
-    warning: "Keep the same table and match. The old invite link will stop working. Spectate lists the host’s display name; anyone can watch public play without a link or an account. Joining still requires an open waiting seat or a claimable bot and isn’t available between hands.",
+    warning: "Keep the same table and match. The old invite link will stop working. Public Tables lists the host’s display name; anyone can watch public play without a link or an account. Joining still requires an open waiting seat or a claimable bot and isn’t available between hands.",
   },
 } as const;
 type MatchAction = keyof typeof matchActions;
@@ -379,8 +379,8 @@ export function showTableDialog(dialog: TableDialog, results: boolean, portal: b
         ? "Start over with these bots or leave this table permanently."
         : current.room.status === "complete" ? "The match is complete."
         : current.room.visibility === "invite" ? "Invite-only table."
-        : current.room.status === "betweenHands" ? "Public table. Anyone can watch in Spectate, but joining isn’t available between hands."
-        : "Public table. Anyone can watch in Spectate. The join list shows it while a bot is eligible for takeover.");
+        : current.room.status === "betweenHands" ? "Public table. Anyone can watch it from Public Tables, but joining isn’t available between hands."
+        : "Public table. Anyone can watch it from Public Tables or take an eligible bot seat.");
     });
   };
   const addConfirm = (change: MatchAction, when = (current: Snapshot) => !!tableAction(current, change)) => {

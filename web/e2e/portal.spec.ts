@@ -1292,7 +1292,7 @@ test.describe("mounted Jade Court Mahjong", () => {
     await visibility.selectOption("public");
     await expect(listing).toContainText("Players can replace eligible bots, even during a hand.");
     await expect(listing).toBeVisible();
-    await expect(visibility).toHaveAccessibleDescription(/Anyone can watch public play in Spectate without a link or an account/);
+    await expect(visibility).toHaveAccessibleDescription(/Anyone can watch public play in Public Tables without a link or an account/);
     await visibility.selectOption("invite");
     await expect(listing).toBeHidden();
     await create.getByRole("button", { name: "Create table" }).tap();
@@ -1795,7 +1795,7 @@ test.describe("mounted Jade Court Mahjong", () => {
       await options.getByRole("button", { name: "Make public", exact: true }).tap();
       const publish = page.getByRole("dialog", { name: "Make public?", exact: true });
       await publish.getByRole("button", { name: "Make public", exact: true }).tap();
-      await expect(options.getByText("Public table. Anyone can watch in Spectate. The join list shows it while a bot is eligible for takeover.")).toBeVisible();
+      await expect(options.getByText("Public table. Anyone can watch it from Public Tables or take an eligible bot seat.")).toBeVisible();
       await expect(options.getByRole("button", { name: "Make public" })).toHaveCount(0);
       const command = host.sent.find(message => message.type === "command" && message.op === "makePublic") as Command;
       expect(command.payload).toEqual({ roomId: beforePublication.roomId, expectedRoomRevision: beforePublication.roomRevision });

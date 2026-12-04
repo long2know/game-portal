@@ -11,6 +11,7 @@ import { watchSharing } from "./watch-share-entry";
 import { reduceMotion, turnSteps } from "./motion";
 import { SetupView, TableView } from "./screens";
 import type { TableMode } from "./screens";
+import { invalidPublicJoin, publicJoinError, readPublicJoin } from "./table-setup";
 
 const invalidName = /[\u0000-\u001f\u007f-\u009f]/u;
 const pollDelay = 2500;
@@ -21,9 +22,10 @@ function boardApi(mount: string) {
   return {
     games: (game: BoardId) => json<BoardCatalog>(game === "chess" ? "api/board/games?game=chess" : "api/board/games"),
     rating: () => json<ChessRating>("api/board/chess/rating"),
-    create: (game: string, variant: string, players: number, bots: boolean, botDifficulty?: BotDifficulty, rated?: true) =>
-      json<Table>("api/board/tables", "POST", { game, variant, players, bots, botDifficulty, rated }),
-    join: (invite: string, acceptRated?: true) => json<Table>("api/board/join", "POST", { invite, acceptRated }),
+    create: (game: string, variant: string, players: number, bots: boolean, botDifficulty?: BotDifficulty, rated?: true,
+      visibility?: "public") => json<Table>("api/board/tables", "POST", { game, variant, players, bots, botDifficulty, rated, visibility }),
+    join: (target: { invite: string } | { game: BoardId; tableId: string }, acceptRated?: true) =>
+      json<Table>("api/board/join", "POST", { ...target, acceptRated }),
     resume: (game: string) => json<{ tableId: string | null }>(`api/board/resume?game=${encodeURIComponent(game)}`),
     read: (id: string, signal?: AbortSignal) => json<Table>(tablePath(id), "GET", undefined, signal),
     move: (id: string, revision: number, moveId: string) => json<MoveReply>(`${tablePath(id)}/moves`, "POST", { revision, moveId }),
@@ -40,7 +42,8 @@ export class GameRoom {
   private guest: Guest | null = null;
   private boardCatalog: BoardCatalog = { games: [] };
   private current: Table | null = null;
-  private invite = readInvite();
+  private publicJoin = readPublicJoin();
+  private invite = this.publicJoin === null ? readInvite() : null;
   private acceptedId?: string;
   private setup: SetupView;
   private match: TableView;
@@ -57,7 +60,7 @@ export class GameRoom {
     const { main } = host;
     this.api = boardApi(host.mount);
     this.watch = watchSharing(host.mount, game);
-    this.acceptedId = tableEntry(host.mount, game)?.tableId;
+    if (this.publicJoin === null) this.acceptedId = tableEntry(host.mount, game)?.tableId;
     this.setup = this.makeSetup();
     this.match = this.makeMatch();
     this.notice.setAttribute("role", "status");
@@ -87,7 +90,9 @@ export class GameRoom {
       this.online = false;
       this.show();
     });
-    window.addEventListener("hashchange", () => { if (readInvite() !== this.invite) location.reload(); });
+    window.addEventListener("hashchange", () => {
+      if (readPublicJoin() !== this.publicJoin || this.publicJoin === null && readInvite() !== this.invite) location.reload();
+    });
   }
 
   private get definition(): GameDefinition | undefined {
@@ -98,7 +103,8 @@ export class GameRoom {
 
   private makeSetup(): SetupView {
     document.title = `${catalog[this.game].name} · Jade Court`;
-    return new SetupView(this.game, this.invite !== null, mode => void this.enter(mode), () => void this.open(),
+    const entry = this.publicJoin !== null ? "public" : this.invite !== null ? "invite" : null;
+    return new SetupView(this.game, entry, this.host.mount, mode => void this.enter(mode), () => void this.open(),
       this.host.openAccount, () => void this.loadRating());
   }
 
@@ -147,7 +153,7 @@ export class GameRoom {
         const table = await api.read(this.acceptedId);
         if (table.id !== this.acceptedId || table.game !== this.game || table.status === "closed") throw new ApiError("room_not_found");
         this.adopt(table);
-      } else if (this.invite === null) {
+      } else if (this.invite === null && this.publicJoin === null) {
         const { tableId } = await api.resume(this.game);
         if (tableId) {
           const table = await api.read(tableId);
@@ -168,9 +174,11 @@ export class GameRoom {
       }
     } finally {
       this.busy = false;
-      const ready = !failed && !!this.guest && (this.invite !== null || !!this.definition);
+      const ready = !failed && !!this.guest && this.publicJoin !== "" &&
+        (this.invite !== null || this.publicJoin !== null || !!this.definition);
       this.opened = ready;
-      this.setup.state(ready, false, !ready, ready ? "" : "This table isn’t available yet.");
+      this.setup.state(ready, false, !ready && this.publicJoin !== "", this.publicJoin === "" ? invalidPublicJoin :
+        ready ? "" : "This table isn’t available yet.");
       this.show();
       if (this.acceptedId && this.current) this.match.heading.focus();
       if (ready) void this.loadRating();
@@ -179,7 +187,7 @@ export class GameRoom {
   }
 
   private async loadRating(): Promise<void> {
-    if (this.game !== "chess" || this.invite !== null || this.current || this.checkingRating) return;
+    if (this.game !== "chess" || this.invite !== null || this.publicJoin !== null || this.current || this.checkingRating) return;
     this.checkingRating = true;
     this.setup.setRating("checking");
     try {
@@ -193,7 +201,7 @@ export class GameRoom {
   }
 
   private async enter(mode: TableMode, acceptRated?: true): Promise<void> {
-    if (this.busy || this.current || !this.guest) return;
+    if (this.busy || this.current || !this.guest || this.publicJoin === "") return;
     const name = this.setup.name.value.trim() || this.guest.displayName;
     if (invalidName.test(name)) {
       this.message("Use a display name without control characters.");
@@ -209,7 +217,8 @@ export class GameRoom {
     this.message("");
     const variant = this.setup.variant.value;
     const players = Number(this.setup.players.value);
-    this.setup.state(true, true, false, this.invite ? "Taking your seat…" : "Setting the table…");
+    const joining = this.invite !== null || this.publicJoin !== null;
+    this.setup.state(true, true, false, joining ? "Taking your seat…" : "Setting the table…");
     let ready = true;
     let confirmRated = false;
     const { api } = this;
@@ -219,13 +228,18 @@ export class GameRoom {
       this.setup.remember(this.guest);
       const bots = mode === "bots";
       const difficulty = bots && this.game === "chess" ? this.setup.difficulty.value as BotDifficulty : undefined;
-      const table = this.invite ? await api.join(this.invite, acceptRated) : mode === "rated"
-        ? await api.create("chess", "standard", 2, false, undefined, true)
-        : await api.create(this.game, variant, players, bots, difficulty);
-      if (!isBoardId(table.game)) throw new ApiError("unavailable");
-      if (this.invite) {
+      const visibility = this.setup.visibility.control.value === "public" ? "public" : undefined;
+      const table = this.invite ? await api.join({ invite: this.invite }, acceptRated) :
+        this.publicJoin ? await api.join({ game: this.game, tableId: this.publicJoin }, acceptRated) : mode === "rated"
+          ? await api.create("chess", "standard", 2, false, undefined, true, visibility)
+          : await api.create(this.game, variant, players, bots, difficulty, undefined, visibility);
+      if (!isBoardId(table.game) || this.publicJoin && (table.id !== this.publicJoin || table.game !== this.game))
+        throw new ApiError("unavailable");
+      if (joining) {
+        history.replaceState(this.invite ? null : history.state, "", this.gamePath(table.game) + location.search);
+        if (this.publicJoin) rememberTable(this.host.mount, this.game, table.id);
         this.invite = null;
-        history.replaceState(null, "", this.gamePath(table.game) + location.search);
+        this.publicJoin = null;
         this.game = table.game;
         const setup = this.makeSetup();
         const match = this.makeMatch();
@@ -243,16 +257,16 @@ export class GameRoom {
       ready = problem !== "not_authenticated";
       if (!ready) this.host.forgetGuest();
       if (problem === "account_required") this.setup.setRating("account");
-      confirmRated = !!this.invite && !acceptRated && problem === "rated_confirmation_required";
-      this.message(problem === "account_required" ? this.invite ?
+      confirmRated = joining && !acceptRated && problem === "rated_confirmation_required";
+      this.message(problem === "account_required" ? joining ?
         "Sign in to join rated Chess. This link will be here so you can choose to join again." :
         "Sign in to create a rated Chess table." :
-        confirmRated ? "This invitation is for rated Chess." :
+        confirmRated ? (this.publicJoin ? "This public table is for rated Chess." : "This invitation is for rated Chess.") :
         !ready ? "Your player session ended. Try again to reconnect." :
         problem === "invalid_request" ? "Check your display name and table settings, then try again." :
         problem === "busy" ? "The court is busy. Give it a moment, then try again." :
         this.invite && problem && problem !== "unavailable" ? "This invitation couldn’t be accepted. Ask your friend for a fresh link." :
-        "Couldn’t open the table. Check your connection and try again.");
+        (this.publicJoin && publicJoinError(problem)) || "Couldn’t open the table. Check your connection and try again.");
     } finally {
       this.busy = false;
       this.setup.state(ready, false, !ready);

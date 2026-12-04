@@ -1,5 +1,8 @@
 .watch-content { display: grid; gap: .75rem; min-inline-size: 0; }
 .watch-content .insights-panel { justify-items: start; width: 100%; }
+.watch-groups, .watch-group { display: grid; min-inline-size: 0; }
+.watch-groups { gap: 1.4rem; }
+.watch-group { gap: .55rem; }
 .watch-directory, .watch-roster, .watch-score-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
@@ -12,10 +15,9 @@
 .watch-directory { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
 .watch-directory li {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
   gap: .6rem;
 }
+.watch-row-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
 .watch-directory li, .watch-roster li, .watch-score-list li {
   padding: .5rem .65rem;
   border: 1px solid var(--line);

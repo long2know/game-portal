@@ -8,6 +8,7 @@ import { button, el, text } from "../dom";
 import { readInvite } from "../host";
 import type { PortalHost } from "../host";
 import { rememberTable, tableEntry } from "../invite-handoff";
+import { invalidPublicJoin, publicJoinError, publicTablesLink, readPublicJoin, tableVisibility } from "../table-setup";
 import { watchSharing } from "../watch-share-entry";
 import { expired, field, gameFrame, invitationField, messageFor } from "./shared";
 
@@ -45,6 +46,7 @@ export class Multiplayer<P, A extends object> {
   private readonly confirm = new Confirmation();
   private readonly name = el("input");
   private readonly players = el("select");
+  private readonly visibility = tableVisibility();
   private readonly setup: HTMLFormElement;
   private readonly setupPanel: HTMLElement;
   private readonly setupActions: HTMLButtonElement[];
@@ -57,8 +59,9 @@ export class Multiplayer<P, A extends object> {
     void (this.current && this.guest ? this.sync() : this.open());
   });
   private readonly match: HTMLElement;
-  private invite = readInvite();
-  private readonly inviteSetup = this.invite !== null;
+  private publicJoin = readPublicJoin();
+  private invite = this.publicJoin === null ? readInvite() : null;
+  private readonly entry = this.publicJoin !== null ? "public" : this.invite !== null ? "invite" : null;
   private acceptedId?: string;
   private guest?: Guest;
   private current?: MultiplayerTable<P>;
@@ -69,7 +72,7 @@ export class Multiplayer<P, A extends object> {
   private read?: AbortController;
 
   constructor(private readonly host: PortalHost, private readonly options: Options<P, A>) {
-    this.acceptedId = tableEntry(host.mount, options.game)?.tableId;
+    if (this.publicJoin === null) this.acceptedId = tableEntry(host.mount, options.game)?.tableId;
     this.frame = gameFrame(options.game, "Jade Court table");
     this.watch = watchSharing(host.mount, options.game);
     const title = el("div", "seated-title");
@@ -83,11 +86,10 @@ export class Multiplayer<P, A extends object> {
     this.name.maxLength = 24;
     this.players.append(...options.playerCounts.map(count => new Option(`${count} players`, String(count))));
     if (options.defaultPlayers !== undefined) this.players.value = String(options.defaultPlayers);
-    const inviteOnly = this.inviteSetup;
     const bots = button("Play a bot", "button primary");
     const friends = button("Invite a friend", "button secondary");
     const join = button("Join table", "button primary");
-    this.setupActions = inviteOnly ? [join] : [bots, friends];
+    this.setupActions = this.entry ? [join] : [bots, friends];
     const labels = () => {
       const many = Number(this.players.value) > 2;
       text(bots, many ? "Play with bots" : "Play a bot");
@@ -96,19 +98,21 @@ export class Multiplayer<P, A extends object> {
     labels();
     this.players.addEventListener("change", labels);
     for (const control of this.setupActions) control.type = "submit";
-    const hint = el("p", "muted", inviteOnly ? "Join with the name your friends will see." : options.setupHint ??
+    const hint = el("p", "muted", this.entry === "public" ? "Join if there’s an open seat. Opening this link doesn’t reserve a seat." :
+      this.entry ? "Join with the name your friends will see." : options.setupHint ??
       (options.game === "big-two" ? "Play with three bots, or share a private invitation for four human seats." :
         options.game === "jade-harbors" ? "Play with two bots, or invite two friends to fill the three seats." :
           "Start with a bot or share a private invitation."));
-    if (!inviteOnly && options.setupHint) {
+    if (!this.entry && options.setupHint) {
       hint.id = `${options.game}-setup-hint`;
       this.players.setAttribute("aria-describedby", hint.id);
     }
     this.setup = el("form", "setup-form",
-      el("h2", "", inviteOnly ? "A friend saved you a seat." : "Set the table."),
+      el("h2", "", this.entry === "public" ? "Join this table" : this.entry ? "A friend saved you a seat." : "Set the table."),
       hint, field("Display name", this.name),
-      ...(inviteOnly || options.playerCounts.length < 2 ? [] : [field("Players", this.players)]),
-      el("div", "setup-actions", ...this.setupActions));
+      ...(this.entry || options.playerCounts.length < 2 ? [] : [field("Players", this.players)]),
+      ...(this.entry ? [] : [this.visibility.field, this.visibility.hint]),
+      el("div", "setup-actions", ...this.setupActions, ...(this.entry === "public" ? [publicTablesLink(host.mount)] : [])));
     this.setup.addEventListener("submit", event => {
       event.preventDefault();
       void this.enter(event.submitter !== friends);
@@ -135,7 +139,9 @@ export class Multiplayer<P, A extends object> {
       this.online = false;
       this.show();
     });
-    window.addEventListener("hashchange", () => { if (readInvite() !== this.invite) location.reload(); });
+    window.addEventListener("hashchange", () => {
+      if (readPublicJoin() !== this.publicJoin || this.publicJoin === null && readInvite() !== this.invite) location.reload();
+    });
   }
 
   private href(): string { return `${this.host.mount}${this.options.game}/`; }
@@ -153,8 +159,8 @@ export class Multiplayer<P, A extends object> {
     this.match.hidden = !table && !this.leftLocally;
     this.match.setAttribute("aria-busy", String(this.busy));
     const unavailable = !this.guest || this.busy || !this.online;
-    this.name.disabled = this.players.disabled = unavailable;
-    for (const control of this.setupActions) control.disabled = unavailable;
+    this.name.disabled = this.players.disabled = this.visibility.control.disabled = unavailable;
+    for (const control of this.setupActions) control.disabled = unavailable || this.entry === "public" && !this.publicJoin;
     this.retry.hidden = this.online && !!this.guest || this.busy;
     const previouslyFocused = document.activeElement;
     this.leave.hidden = !table || !isLive(table);
@@ -220,14 +226,14 @@ export class Multiplayer<P, A extends object> {
         if (table.id !== this.acceptedId || table.status === "closed") throw new ApiError("room_not_found");
         this.adopt(table);
         this.frame.heading.focus();
-      } else if (this.invite === null) {
+      } else if (this.invite === null && this.publicJoin === null) {
         const { tableId } = await this.json<{ tableId: string | null }>(`${this.path}/resume`);
         if (tableId) {
           const table = await this.json<MultiplayerTable<P>>(this.tablePath(tableId));
           if (table.status !== "closed") this.adopt(table);
         }
       }
-      this.frame.say("");
+      this.frame.say(this.publicJoin === "" ? invalidPublicJoin : "");
     } catch (error) {
       const missing = apiCode(error) === "room_not_found";
       if (this.acceptedId || !missing) this.offline(error);
@@ -238,7 +244,7 @@ export class Multiplayer<P, A extends object> {
   }
 
   private async enter(bots: boolean): Promise<void> {
-    if (!this.guest || this.busy || this.current || !this.online) return;
+    if (!this.guest || this.busy || this.current || !this.online || this.entry === "public" && !this.publicJoin) return;
     const displayName = this.name.value.trim() || this.guest.displayName;
     if (/[\u0000-\u001f\u007f-\u009f]/u.test(displayName)) {
       this.frame.say("Use a display name without control characters.");
@@ -250,15 +256,21 @@ export class Multiplayer<P, A extends object> {
       return;
     }
     this.busy = true;
-    this.frame.say(this.invite ? "Taking your seat…" : "Setting the table…");
+    const joining = this.invite !== null || this.publicJoin !== null;
+    this.frame.say(joining ? "Taking your seat…" : "Setting the table…");
     this.show();
     try {
       if (displayName !== this.guest.displayName) this.guest = await this.host.changeProfile(() => ({ displayName }));
-      const table = this.invite ? await this.json<MultiplayerTable<P>>(`${this.path}/join`, "POST", { invite: this.invite }) :
-        await this.json<MultiplayerTable<P>>(`${this.path}/tables`, "POST", { players: Number(this.players.value), bots });
-      if (this.invite) {
+      const visibility = this.visibility.control.value === "public" ? "public" : undefined;
+      const table = joining ? await this.json<MultiplayerTable<P>>(`${this.path}/join`, "POST", this.invite
+        ? { invite: this.invite } : { tableId: this.publicJoin }) :
+        await this.json<MultiplayerTable<P>>(`${this.path}/tables`, "POST", { players: Number(this.players.value), bots, visibility });
+      if (this.publicJoin && table.id !== this.publicJoin) throw new ApiError("unavailable");
+      if (joining) {
+        history.replaceState(this.invite ? null : history.state, "", this.href() + location.search);
+        if (this.publicJoin) rememberTable(this.host.mount, this.options.game, table.id);
         this.invite = null;
-        history.replaceState(null, "", this.href() + location.search);
+        this.publicJoin = null;
       }
       this.adopt(table);
       this.frame.say("");
@@ -267,16 +279,16 @@ export class Multiplayer<P, A extends object> {
       if (expired(error)) this.offline(error);
       this.frame.say(messageFor(error, this.invite && apiCode(error) && apiCode(error) !== "unavailable"
         ? "This invitation couldn’t be accepted. Ask your friend for a fresh link."
-        : "Couldn’t open the table. Check your connection and try again."));
+        : (this.publicJoin && publicJoinError(apiCode(error))) || "Couldn’t open the table. Check your connection and try again."));
     } finally { this.busy = false; this.show(); this.schedule(); }
   }
 
   private restartSetup(): void {
-    if (this.inviteSetup && this.invite === null) {
+    if (this.acceptedId || this.entry === "public") rememberTable(this.host.mount, this.options.game, null);
+    if (this.entry && this.invite === null && this.publicJoin === null) {
       location.reload();
       return;
     }
-    if (this.acceptedId) rememberTable(this.host.mount, this.options.game, null);
     this.acceptedId = undefined;
     this.current = undefined;
     this.leftLocally = false;

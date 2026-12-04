@@ -94,7 +94,7 @@ export function lobby(mount: string): HTMLElement {
     el("p", "intro", "Play board games, cards, and puzzles solo, against bots, or with friends."),
     el("div", "hero-actions", link("Choose a game ↓", "#games", "button primary"),
       link("Play Mahjong", `${mount}mahjong/`, "button secondary"),
-      link("Spectate", `${mount}watch/`, "button secondary"),
+      link("Public Tables", `${mount}watch/`, "button secondary"),
       link("Leaderboards", `${mount}leaderboards/`, "button secondary")),
   ), heroPlate());
   hero.setAttribute("aria-label", "Welcome to Jade Court");
