@@ -7,7 +7,8 @@ namespace Mahjong.Server.Seated;
 internal static class SeatedApi
 {
     public delegate bool TryReadAction<TAction>(JsonElement body, out TAction action);
-    private sealed record StartRequest(int Players, bool Bots);
+    private sealed record StartRequest(int Players, bool Bots, bool IsPublic);
+    private sealed record JoinRequest(string Key, bool ByTableId);
     private sealed record ActionRequest<TAction>(long Revision, TAction Action);
 
     public static void Map<TAction>(WebApplication app, SeatedRules rules, TryReadAction<TAction> parse,
@@ -16,11 +17,16 @@ internal static class SeatedApi
         var routes = app.MapGroup("/api/" + rules.Game);
         routes.MapPost("/tables", (HttpContext context, SeatedTables tables) => ForGuestAsync(context, true,
             async (guest, stop) => await HttpApi.ReadJsonAsync(context, ReadStart) is { } request
-                ? Json(await tables.CreateAsync(rules, guest, request.Players, request.Bots, stop)) : Invalid()))
+                ? Json(await tables.CreateAsync(rules, guest, request.Players, request.Bots, request.IsPublic, stop)) : Invalid()))
             .RequireRateLimiting(Write);
         routes.MapPost("/join", (HttpContext context, SeatedTables tables) => ForGuestAsync(context, true,
-            async (guest, stop) => await HttpApi.ReadJsonAsync(context, ReadInvite) is { } invite
-                ? Json(await tables.JoinAsync(rules, guest, invite, stop)) : Invalid())).RequireRateLimiting(Write);
+            async (guest, stop) =>
+            {
+                if (await HttpApi.ReadJsonAsync(context, ReadJoin) is not { } request) return Invalid();
+                return Json(request.ByTableId
+                    ? await tables.JoinPublicAsync(rules, guest, request.Key, stop)
+                    : await tables.JoinAsync(rules, guest, request.Key, stop));
+            })).RequireRateLimiting(Write);
         routes.MapGet("/resume", (HttpContext context, SeatedTables tables) => ForGuestAsync(context, false,
             async (guest, stop) => Json(new { tableId = await tables.ResumeAsync(rules, guest.Id, stop) })))
             .RequireRateLimiting(Read);
@@ -62,8 +68,12 @@ internal static class SeatedApi
                 })).RequireRateLimiting(Write);
     }
 
-    private static StartRequest? ReadStart(JsonElement body) => Wire.Fields(body, "players", "bots")
-        && body.Get("players").Int(out var players) && body.Get("bots").TryFlag(out var bots) ? new(players, bots) : null;
+    private static StartRequest? ReadStart(JsonElement body) => Wire.Fields(body, "players", "bots", "visibility")
+        && body.Get("players").Int(out var players) && body.Get("bots").TryFlag(out var bots)
+        && TryPublicVisibility(body, out var isPublic) ? new(players, bots, isPublic) : null;
+
+    private static JoinRequest? ReadJoin(JsonElement body) => ReadInvite(body) is { } invite ? new(invite, false)
+        : Wire.Fields(body, "tableId") && body.Get("tableId").AsString() is { } id && IsKey(id) ? new(id, true) : null;
 
     private static ActionRequest<TAction>? ReadAction<TAction>(JsonElement body, TryReadAction<TAction> parse) =>
         Wire.Fields(body, "revision", "action") && Wire.Revision(body.Get("revision"), out var revision)

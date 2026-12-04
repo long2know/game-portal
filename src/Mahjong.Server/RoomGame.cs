@@ -125,6 +125,15 @@ internal sealed class RoomCheckpoint
         row.InviteCode = InviteCode;
         row.OccupiedSeats = Seats.Count(seat => !seat.IsOpen);
         row.Waiting = Status == "waiting";
+        StoreDirectory(row);
+    }
+
+    public void StoreDirectory(RoomRow row)
+    {
+        row.PublicStatus = Visibility == "public" ? Status : null;
+        row.HostSeat = HostSeat;
+        row.BotSeats = Seats.Count(seat => seat.IsBot);
+        row.CanTakeBot = Rooms.CanWatchTakeBot(this, null);
     }
 }
 

@@ -11,6 +11,8 @@ internal sealed class BoardTableRow
     public int Players { get; init; }
     public bool Bots { get; init; }
     public bool Rated { get; init; }
+    public bool IsPublic { get; init; }
+    public bool IsFinished { get; init; }
     public string? BotDifficulty { get; init; }
     public long Revision { get; init; }
     public int? HostSeatOverride { get; init; }
@@ -44,8 +46,12 @@ internal static class BoardPersistence
         {
             table.ToTable("BoardTables");
             table.Property(t => t.Rated).HasDefaultValue(false);
+            table.Property(t => t.IsPublic).HasDefaultValue(false);
+            table.Property(t => t.IsFinished).HasDefaultValue(false);
             table.HasIndex(t => t.InviteCode).IsUnique();
             table.HasIndex(t => t.ExpiresAtTicks);
+            table.HasIndex(t => t.ExpiresAtTicks, "IX_BoardTables_PublicDirectory")
+                .HasFilter("\"IsPublic\" AND NOT \"IsFinished\" AND \"EndReason\" IS NULL");
         });
         builder.Entity<BoardMembershipRow>(member =>
         {

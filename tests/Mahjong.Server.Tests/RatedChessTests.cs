@@ -113,6 +113,65 @@ public sealed class RatedChessTests
     }
 
     [AccountTestMail.LinuxFact]
+    public async Task PublicRatedChessNeedsDistinctConsentingAccountsAndKeepsOnlyTheFinalWatch()
+    {
+        await using var server = Portal();
+        await server.StartAsync();
+        var white = await Account(server, "Public White", "public-white@example.test");
+        var black = await Account(server, "Public Black", "public-black@example.test");
+        var guest = await Guest(server, "Guest");
+        var viewer = new User(server, Mount);
+        const string directory = "/api/watch/directory";
+        const string join = Board + "/join";
+        var waiting = await Ok(Post(white, Board + "/tables", new
+        {
+            game = "chess", variant = "standard", players = 2, bots = false, rated = true, visibility = "public"
+        }));
+        var tableId = waiting.Text("id");
+        var target = new { game = "chess", tableId };
+        var consent = new { game = "chess", tableId, acceptRated = true };
+        var group = Assert.Single((await Read(viewer, directory)).GetProperty("groups").EnumerateArray());
+        Assert.Equal("chess", group.Text("game"));
+        var hint = Assert.Single(group.GetProperty("tables").EnumerateArray());
+        Assert.Equal((tableId, "Public White", "rated"), (hint.Text("tableId"), hint.Text("hostName"), hint.Text("join")));
+        await Fault(Post(guest, join, consent), HttpStatusCode.Forbidden, "account_required");
+        await Fault(Post(black, join, target), HttpStatusCode.Conflict, "rated_confirmation_required");
+        await Fault(Post(black, join, new { game = "chess", tableId, acceptRated = false }),
+            HttpStatusCode.Conflict, "rated_confirmation_required");
+        Assert.True(JsonElement.DeepEquals(waiting, await Ok(Post(white, join, consent))));
+        Assert.True(JsonElement.DeepEquals(waiting, await Read(white, TablePath(waiting))));
+
+        var playing = await Ok(Post(black, join, consent));
+        RatedTable(playing, "playing", 1);
+        Assert.Equal(1, playing.GetProperty("seat").GetInt32());
+        Assert.True(JsonElement.DeepEquals(playing, await Ok(Post(black, join, target))));
+        hint = Assert.Single(Assert.Single((await Read(viewer, directory)).GetProperty("groups").EnumerateArray())
+            .GetProperty("tables").EnumerateArray());
+        Assert.Equal((tableId, "playing", null), (hint.Text("tableId"), hint.Text("status"), hint.Text("join")));
+
+        var path = TablePath(waiting);
+        await Ok(Move(white, path, 1, "f2f3"));
+        await Ok(Move(black, path, 2, "e7e5"));
+        await Ok(Move(white, path, 3, "g2g4"));
+        var finished = await Ok(Move(black, path, 4, "d8h4"));
+        RatedTable(finished, "finished", 5, "turnMotion", "ratingResult");
+        Assert.Empty((await Read(viewer, directory)).GetProperty("groups").EnumerateArray());
+        var watchPath = $"/api/watch/public/chess/{tableId}";
+        var watch = await Read(viewer, watchPath);
+        Fields(watch, "game", "revision", "status", "seats", "turnSeat", "position");
+        Fields(watch.GetProperty("position"), "rows", "columns", "cells", "winners", "scores");
+        Assert.Equal(("chess", "finished", Revision(finished)), (watch.Text("game"), watch.Text("status"), Revision(watch)));
+        Assert.Equal(1, Assert.Single(watch.At("position", "winners").EnumerateArray()).GetInt32());
+        Assert.True(JsonElement.DeepEquals(finished.At("position", "cells"), watch.At("position", "cells")));
+
+        await server.StopAsync();
+        await server.StartAsync();
+        Assert.Empty((await Read(viewer, directory)).GetProperty("groups").EnumerateArray());
+        Assert.True(JsonElement.DeepEquals(watch, await Read(viewer, watchPath)));
+        Assert.Empty(viewer.Cookies.GetAllCookies());
+    }
+
+    [AccountTestMail.LinuxFact]
     public async Task RatedSocialConsentIsRecipientBoundAndCommittedAcceptCanReplayWithoutBody()
     {
         await using var server = Portal();

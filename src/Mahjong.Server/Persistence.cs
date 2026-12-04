@@ -28,6 +28,10 @@ internal sealed class RoomRow
     public int MatchHands { get; init; }
     public bool Waiting { get; set; }
     public int OccupiedSeats { get; set; }
+    public string? PublicStatus { get; set; }
+    public int HostSeat { get; set; }
+    public int BotSeats { get; set; }
+    public bool CanTakeBot { get; set; }
     public long ExpiresAtTicks { get; set; }
     public required string Checkpoint { get; set; }
 }
@@ -87,6 +91,9 @@ internal sealed class MahjongDb(DbContextOptions<MahjongDb> options) : DbContext
         builder.Entity<RoomRow>(room =>
         {
             room.ToTable("Rooms");
+            room.Property(r => r.HostSeat).HasDefaultValue(0);
+            room.Property(r => r.BotSeats).HasDefaultValue(0);
+            room.Property(r => r.CanTakeBot).HasDefaultValue(false);
             room.HasIndex(r => r.InviteCode).IsUnique();
             room.HasIndex(r => r.ExpiresAtTicks);
         });

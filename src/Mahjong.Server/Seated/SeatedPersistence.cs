@@ -10,6 +10,7 @@ internal sealed class SeatedTableRow
     public string? InviteCode { get; init; }
     public int Players { get; init; }
     public bool Bots { get; init; } // Creation mode, not the current roster.
+    public bool IsPublic { get; init; }
     public long Revision { get; init; }
     public int? HostSeatOverride { get; init; }
     public long ExpiresAtTicks { get; init; }
@@ -40,8 +41,10 @@ internal static class SeatedPersistence
         builder.Entity<SeatedTableRow>(table =>
         {
             table.ToTable("SeatedTables");
+            table.Property(t => t.IsPublic).HasDefaultValue(false);
             table.HasIndex(t => t.InviteCode).IsUnique();
             table.HasIndex(t => t.ExpiresAtTicks);
+            table.HasIndex(t => new { t.Status, t.ExpiresAtTicks }, "IX_SeatedTables_PublicDirectory").HasFilter("\"IsPublic\"");
         });
         builder.Entity<SeatedMembershipRow>(member =>
         {

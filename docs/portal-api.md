@@ -31,7 +31,7 @@ or music controls and has no API, private URLs, server saves, or leaderboard.
 
 Use a dedicated data volume for the portal (`GamePortal__DataDirectory`, `/data` in the
 image). Its EF migrations preserve existing board, guest/profile and Mahjong data and add
-private seated-game tables and solo saves to the portal's own SQLite file. The guest cookie and
+shared seated-game tables and private solo saves to the portal's own SQLite file. The guest cookie and
 its protection keys are shared across games within this app, not imported from the
 original Mahjong installation. Keep the portal's database and keys together across
 restarts. With `GamePortal__BehindHttpsProxy=true`, the HTTPS edge must preserve the
@@ -50,11 +50,33 @@ and the departing host role transfers. The attached host can `makePublic` with
 preserves the match and invalidates the old invite URL. Join listing and admission remain
 unavailable between hands. Recipient-bound invites are unchanged.
 
-For watching instead of joining, `GET /api/watch/public` lists explicitly public
-Mahjong tables anonymously, including full human tables and hand breaks.
-`GET /api/watch/public/{roomId}` returns only the [watch snapshot](spectating.md#snapshot).
-These routes are portal-only and separate from `/api/rooms`. Invite-only Mahjong
-and other games still need a [host watch link](spectating.md).
+## Public tables
+
+The anonymous [watch directory](spectating.md#http) groups all live public shared
+tables by catalog game and includes tables that are full or otherwise cannot be
+joined. Public visibility also enables anonymous watching without a link. The
+legacy Mahjong watch reads and `/api/rooms` retain their existing contracts.
+
+On board and seated table creation, optional `visibility` is exactly `"public"`
+or `"invite"`. Omitted visibility and pre-upgrade tables are invite-only; there
+is no visibility change after board or seated creation. Only a public table
+can admit a new player by its ID; an invite-only table still requires a valid
+share link or recipient-bound invitation. Watching a private table requires a
+separate [host watch link](spectating.md).
+
+Public joins require the normal guest or account session and same-origin POST.
+Send `{game, tableId, acceptRated?}` to `/api/board/join`, or `{tableId}` to the
+game's seated join endpoint (`/api/poker/join` for `holdem`, `/api/words/join`
+for `word-tiles`, or the matching adapter for other seated games). These are
+alternatives to the existing `{invite, acceptRated?}` (board) or `{invite}`
+(seated) bodies, not additional fields on them. `game` is the exact board game
+slug, and `tableId` is the exact 32-character lower-case hex ID from the
+directory. A malformed body returns `invalid_request`; a private, expired, wrong
+game, or no-longer-admitting table returns `room_not_found` for a new player.
+Only waiting board and seated games with an open seat admit new players. They
+never replace a bot mid-game. Valid members can retry the same public join
+without changing seats, advancing play, or renewing the table. Mahjong still
+uses the [WebSocket `joinRoom` command](protocol.md#commands).
 
 ## Accounts
 
@@ -251,8 +273,8 @@ the same `Origin` accepted by the existing server policy.
 | Method and path | Body and result |
 | --- | --- |
 | `GET /api/board/games` | Public catalog `{games}`; entries include `id`, `name`, `description`, `playerCounts`, and `variants` (`id` and `label`). Chess setup adds `?game=chess` to the same request for `chessBotLevels`. |
-| `POST /api/board/tables` | `{game, variant, players, bots, botDifficulty?, rated?}` → a new table with the creator in seat 0. `bots: true` fills every other seat and starts immediately. |
-| `POST /api/board/join` | `{invite, acceptRated?}` → take the lowest open seat. The final human to join starts the game. Valid member rejoin is idempotent. |
+| `POST /api/board/tables` | `{game, variant, players, bots, botDifficulty?, rated?, visibility?}` → a new table with the creator in seat 0. `bots: true` fills every other seat and starts immediately. |
+| `POST /api/board/join` | `{invite, acceptRated?}` or public `{game, tableId, acceptRated?}` → take the lowest open seat. The final human to join starts the game. Valid member rejoin is idempotent. |
 | `GET /api/board/tables/{id}` | Current committed table, only for a seated guest. |
 | `GET /api/board/chess/rating` | `{elo, ratedGames}` for the caller's verified account. No result or rating lookup by player ID. |
 | `POST /api/board/tables/{id}/moves` | `{revision, moveId}` → the committed table, after any bot replies. `moveId` is an opaque ID from `position.moves`. |
@@ -268,9 +290,10 @@ Unless explicitly promoted on exit, the earliest joined remaining member is the 
 with seat order breaking ties. A host keeps the role if another guest fills a lower seat.
 While waiting, `position` is `null` and seated guests can share the 128-bit invite
 (32 hex characters). `invite` is `null` after the game starts. A table ID is not an invite.
-There is no public table list; nonmembers cannot read the seats or game state by guessing
-an ID. The position is the selected rules module's public board and legal options, never
-its checkpoint or any raw guest identifiers.
+The player endpoint remains member-only for all tables. Nonmembers can read only
+the [spectator projection](spectating.md#snapshot) of a public table or a table
+with a valid watch link. The player position is the rules module's public board
+and legal options, never its checkpoint or any raw guest identifiers.
 
 Chess bot tables accept and return `botDifficulty` (`easy`, `standard`, or `hard`).
 Omitting it defaults to `standard`, including on saves created before the difficulty option
@@ -287,9 +310,9 @@ strength or player ratings. Bot matches and the managed fallback are unrated.
 Chess is casual by default. To create a rated table, sign in with a verified account and
 send `rated: true` with `game: "chess"`, `variant: "standard"`, `players: 2`,
 and `bots: false`, without `botDifficulty`. The choice is fixed for the table; only
-rated table projections include `rated: true`. Taking a new rated seat through an
-authorized share link requires a verified session and `acceptRated: true`, just like
-private invitation acceptance. Two distinct verified players are required to start.
+rated table projections include `rated: true`. Taking a new rated seat by public ID
+or share link requires a verified session and `acceptRated: true`, just like private
+invitation acceptance. Two distinct verified players are required to start.
 Already committed members do not need to opt in again to rejoin or resume.
 
 Each account starts at 1,200 Elo and zero rated games. Only a checkmate, engine draw,
@@ -309,8 +332,8 @@ a waiting seat opens without changing the invite; a live casual seat becomes a b
 the same board. If it is a bot's turn, legal bot replies are settled before the revision
 is committed.
 The last human out closes the table and revokes its invite without awarding a win. No
-post-exit table or invite is returned, and a departed guest cannot read the table unless
-they join again through an open waiting-table invite.
+post-exit table or invite is returned. A departed guest loses access to the player
+endpoint unless they join again through an open waiting-table invite or public seat.
 
 For Board and Seated `/exit` only, a departing host can pass `nextHostSeat` to appoint
 another human member of that exact table, using the table ID and revision they saw.
@@ -370,11 +393,13 @@ toward those limits.
 
 ## Seated table exits
 
+All seated adapters accept the shared [visibility and join-by-ID contract](#public-tables).
+
 Hold’em, Jade Letters, Farkle, Backgammon, Big Two, Koi-Koi, Jade Harbors, and Conquest
 support `POST /api/{game}/tables/{id}/exit`, where `{game}` is the API path
 (`poker`, `words`, `farkle`, `backgammon`, `big-two`, `koi-koi`, `jade-harbors`, or `conquest`).
 Send `{revision, nextHostSeat?}`. Success returns only the new `{revision}`.
-The caller loses membership and can no longer resume or read that table.
+The caller loses membership and can no longer resume or read the player's view.
 
 With humans remaining, an exit while waiting opens the seat and keeps the existing
 invite. An exit during play replaces the member with a bot on the same seat without
@@ -393,8 +418,8 @@ chips and play at fixed 5/10 blinds; there are no payments, rebuys, or ratings.
 
 | Method and path | Body and result |
 | --- | --- |
-| `POST /api/poker/tables` | `{players, bots}`, with 2–6 seats. `bots: true` populates other seats and starts immediately; otherwise the final guest to join starts play. |
-| `POST /api/poker/join` | `{invite}` seats the caller; a member reusing the invite is returned the same seat. |
+| `POST /api/poker/tables` | `{players, bots, visibility?}`, with 2–6 seats. `bots: true` populates other seats and starts immediately; otherwise the final guest to join starts play. |
+| `POST /api/poker/join` | `{invite}` or public `{tableId}` seats the caller. A member retry returns the same seat. |
 | `GET /api/poker/tables/{id}` | A member's own view of the committed table. |
 | `GET /api/poker/resume` | `{tableId}` for the caller's most recently joined or created, unexpired waiting or playing table; otherwise `null`. |
 | `POST /api/poker/tables/{id}/actions` | `{revision, action:{kind, to?}}`. `kind` is `fold`, `check`, `call`, `bet`, or `raise`; for bet and raise only, `to` is the integer **total on the current street** (not an increment). |
@@ -422,7 +447,7 @@ after 24 hours. Terminal tables cannot be resumed and do not count toward active
 
 The Jade Letters page and invites keep the `word-tiles/` path under the configured mount.
 The table routes, invite behavior, response shape, and outer revision rules match Poker
-under `/api/words` instead of `/api/poker`. Create with `{players: 2, bots}`; there is no
+under `/api/words` instead of `/api/poker`. Create with `{players: 2, bots, visibility?}`; there is no
 `/next` route. `position` is the [typed `WordView`](word-tiles-rules.md), including sparse
 board cells, scores, bag count, seat rack sizes, and the caller's own rack only. New deals have
 `variant: "duel"` (15×15, `rackSize: 7`); saved `"classic"` and `"quick"` games retain their
@@ -470,8 +495,8 @@ responses apply under the configured mount.
 
 | Method and path | Body and result |
 | --- | --- |
-| `POST /api/big-two/tables` | `{players: 4, bots}`. With `bots: true`, one guest and three bots start immediately. Otherwise the fourth human starts play, whether joining by link or private player invite (`big-two`). |
-| `POST /api/big-two/join` | `{invite}` seats the guest; reusing the invite as a member does not add a seat or deal again. |
+| `POST /api/big-two/tables` | `{players: 4, bots, visibility?}`. With `bots: true`, one guest and three bots start immediately. Otherwise the fourth human starts play. |
+| `POST /api/big-two/join` | `{invite}` or public `{tableId}` seats the guest. A member retry does not add a seat or deal again. |
 | `GET /api/big-two/tables/{id}` | A member's own view of the committed table. |
 | `GET /api/big-two/resume` | `{tableId}` for the caller's most recently joined or created, unexpired waiting or playing table; otherwise `null`. |
 | `POST /api/big-two/tables/{id}/actions` | `{revision, action}` with `{kind: "play", cards: [cardId, ...]}` or `{kind: "pass"}`. |
@@ -512,8 +537,8 @@ configured mount.
 
 | Method and path | Body and result |
 | --- | --- |
-| `POST /api/koi-koi/tables` | `{players: 2, bots}`. With `bots: true`, one guest and one bot start immediately; otherwise joining the open seat by link or private invite starts the match. |
-| `POST /api/koi-koi/join` | `{invite}` seats the guest. A member reusing the invite receives the current table without a new deal. |
+| `POST /api/koi-koi/tables` | `{players: 2, bots, visibility?}`. With `bots: true`, one guest and one bot start immediately; otherwise filling the open seat starts the match. |
+| `POST /api/koi-koi/join` | `{invite}` or public `{tableId}` seats the guest. A member retry returns the current table without a new deal. |
 | `GET /api/koi-koi/tables/{id}` | Current committed table for a member. |
 | `GET /api/koi-koi/resume` | `{tableId}` for the caller's newest unexpired waiting or playing table, or `null`. |
 | `POST /api/koi-koi/tables/{id}/actions` | `{revision, action}`; see actions below. |
@@ -601,8 +626,8 @@ and table lifetimes apply.
 
 | Method and path | Body and result |
 | --- | --- |
-| `POST /api/jade-harbors/tables` | `{players: 3, bots}`. With `bots: true`, one guest and two bots start immediately. Otherwise play starts when all three seats have joined by link or private invite (`jade-harbors`). |
-| `POST /api/jade-harbors/join` | `{invite}` seats the guest in the waiting table. Existing members reusing the invite receive their current view without adding a seat or starting again. |
+| `POST /api/jade-harbors/tables` | `{players: 3, bots, visibility?}`. With `bots: true`, one guest and two bots start immediately. Otherwise play starts when all three seats have joined. |
+| `POST /api/jade-harbors/join` | `{invite}` or public `{tableId}` seats the guest in the waiting table. A member retry returns their current view without adding a seat or starting again. |
 | `GET /api/jade-harbors/tables/{id}` | A member's own view of the committed table. |
 | `GET /api/jade-harbors/resume` | `{tableId}` for the caller's newest unexpired waiting or playing table, or `null`. The same table is eligible for Continue in `/api/saves`. |
 | `POST /api/jade-harbors/tables/{id}/actions` | `{revision, action}` with an exact action shape from below. |
@@ -672,8 +697,8 @@ table lifetimes apply.
 
 | Method and path | Body and result |
 | --- | --- |
-| `POST /api/conquest/tables` | `{players, bots}`, with integer `players` in `2..6`. With `bots: true`, one guest and the rest bots start immediately. Otherwise play begins when all seats join through the share link or a [private invite](#private-player-invites) with `game: "conquest"`. |
-| `POST /api/conquest/join` | `{invite}` seats the guest in the waiting table. Existing members reusing the invite receive their current view without adding a seat or starting again. |
+| `POST /api/conquest/tables` | `{players, bots, visibility?}`, with integer `players` in `2..6`. With `bots: true`, one guest and the rest bots start immediately. Otherwise play begins when all seats join. |
+| `POST /api/conquest/join` | `{invite}` or public `{tableId}` seats the guest in the waiting table. A member retry returns their current view without adding a seat or starting again. |
 | `GET /api/conquest/tables/{id}` | A member's own view of the committed table. |
 | `GET /api/conquest/resume` | `{tableId}` for the caller's newest unexpired waiting or playing table, or `null`. The same table is eligible for Continue in `/api/saves`. |
 | `POST /api/conquest/tables/{id}/actions` | `{revision, action}` with an exact action shape from below. |

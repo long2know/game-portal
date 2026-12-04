@@ -89,6 +89,7 @@ internal sealed class Rooms(IDbContextFactory<MahjongDb> factory, ServerOptions 
                     await final.StageAsync(db, cancellationToken);
                 checkpoint.Store(row);
             }
+            else checkpoint.StoreDirectory(row);
             for (var seat = 0; seat < checkpoint.Seats.Length; seat++)
                 if (checkpoint.Seats[seat].GuestId is { } guest)
                     known.Add(guest, (row.Id, seat));

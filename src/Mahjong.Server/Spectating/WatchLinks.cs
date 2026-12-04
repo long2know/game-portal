@@ -81,6 +81,17 @@ internal sealed class WatchLinks(IDbContextFactory<MahjongDb> factory, BoardRegi
         return ReadSnapshotAsync((db, _, now) => MahjongTargetAsync(db, id, now, viewer, publicOnly: true, stop), stop);
     }
 
+    public Task<WatchSnapshot> ReadPublicAsync(string game, string id, CancellationToken stop)
+    {
+        if (!PortalApi.IsKey(id)) throw Missing();
+        var kind = WatchPositions.SeatedGame(game) is not null ? Kind.Seated
+            : boards.Find(game) is not null ? Kind.Board : throw Missing();
+        return ReadSnapshotAsync((db, _, now) => TargetAsync(db, kind, game, id, now, null, stop, publicOnly: true), stop);
+    }
+
+    public Task<DirectoryGroup[]> ListDirectoryAsync(CancellationToken stop) => ProjectAsync(() =>
+        ReadCommittedAsync((db, _, now) => PublicTableDirectory.ReadAsync(db, now, stop), stop));
+
     public Task<List<PublicWatchTable>> ListPublicAsync(CancellationToken stop) => ProjectAsync(async () =>
     {
         await using var db = await factory.CreateDbContextAsync(stop);
@@ -99,7 +110,7 @@ internal sealed class WatchLinks(IDbContextFactory<MahjongDb> factory, BoardRegi
     private Task<WatchSnapshot> ReadSnapshotAsync(Func<MahjongDb, SqliteTransaction, long, Task<Target?>> find,
         CancellationToken stop) => ProjectAsync(async () =>
     {
-        var target = await ReadTargetAsync(find, stop);
+        var target = await ReadCommittedAsync(find, stop) ?? throw Missing();
         // Replay/project detached state after releasing the read lock; never run game commands or bots.
         stop.ThrowIfCancellationRequested();
         return target.Project();
@@ -118,7 +129,7 @@ internal sealed class WatchLinks(IDbContextFactory<MahjongDb> factory, BoardRegi
         }
     }
 
-    private async Task<Target> ReadTargetAsync(Func<MahjongDb, SqliteTransaction, long, Task<Target?>> find,
+    private async Task<T> ReadCommittedAsync<T>(Func<MahjongDb, SqliteTransaction, long, Task<T>> read,
         CancellationToken stop)
     {
         await using var db = await factory.CreateDbContextAsync(stop);
@@ -126,9 +137,9 @@ internal sealed class WatchLinks(IDbContextFactory<MahjongDb> factory, BoardRegi
         var connection = (SqliteConnection)db.Database.GetDbConnection();
         await using var transaction = connection.BeginTransaction(deferred: true);
         await db.Database.UseTransactionAsync(transaction, stop);
-        var target = await find(db, transaction, rooms.IdentityNow.UtcTicks) ?? throw Missing();
+        var result = await read(db, transaction, rooms.IdentityNow.UtcTicks);
         await transaction.CommitAsync(stop);
-        return target;
+        return result;
     }
 
     private static IQueryable<RoomRow> CurrentMahjongRooms(MahjongDb db, long now, bool publicOnly) =>
@@ -154,7 +165,7 @@ internal sealed class WatchLinks(IDbContextFactory<MahjongDb> factory, BoardRegi
     }
 
     private async Task<Target?> TargetAsync(MahjongDb db, Kind kind, string game, string id, long now, Guid? viewer,
-        CancellationToken stop)
+        CancellationToken stop, bool publicOnly = false)
     {
         switch (kind)
         {
@@ -164,7 +175,7 @@ internal sealed class WatchLinks(IDbContextFactory<MahjongDb> factory, BoardRegi
             {
                 var table = await db.BoardTables.AsNoTracking().AsSingleQuery().Include(t => t.Members).ThenInclude(m => m.Guest)
                     .SingleOrDefaultAsync(t => t.Game == game && t.Id == id && t.ExpiresAtTicks > now
-                        && t.EndReason != "left", stop);
+                        && t.EndReason != "left" && (!publicOnly || t.IsPublic), stop);
                 var host = table is null ? null : Host(table.HostSeatOverride, table.Members
                     .Select(m => (m.Seat, m.JoinedAtTicks, m.GuestId)));
                 return host is { } owner ? new(owner, 0, () => WatchPositions.Board(engine, table!)) : null;
@@ -173,7 +184,8 @@ internal sealed class WatchLinks(IDbContextFactory<MahjongDb> factory, BoardRegi
             {
                 var table = await db.SeatedTables.AsNoTracking().AsSingleQuery().Include(t => t.Members).ThenInclude(m => m.Guest)
                     .SingleOrDefaultAsync(t => t.Game == engine && t.Id == id && t.ExpiresAtTicks > now
-                        && (t.Status == "waiting" || t.Status == "playing" || t.Status == "finished"), stop);
+                        && (t.Status == "waiting" || t.Status == "playing" || t.Status == "finished")
+                        && (!publicOnly || t.IsPublic), stop);
                 var host = table is null ? null : Host(table.HostSeatOverride, table.Members
                     .Select(m => (m.Seat, m.JoinedAtTicks, m.GuestId)));
                 return host is { } owner ? new(owner, 0, () => WatchPositions.Seated(game, table!)) : null;

@@ -25,9 +25,11 @@ without changing it or issuing a cookie. Standalone Mahjong has no account route
 
 Standalone discovery lists only `waiting` rooms with an open seat and omits `status`, `botSeats` and `hostName`. In Jade Court (`GamePortal__Enabled=true`), discovery additionally lists full waiting rooms with bots and `playing` rooms (including paused rooms) with a bot seat available for admission. Full all-human rooms, `betweenHands`, `complete` and invite rooms are never listed. Each portal row includes `status` (`waiting` or `playing`), `botSeats` (the number of bots in the roster), and `hostName` (the current public host's display name, or the default `Guest`). No other player names, guest IDs, invite data, game state, scores, chat or private availability data are returned. This read does not touch room state or expiry and does not reserve a seat.
 
-Those rules are for joining. Jade Court's separate [read-only watch directory](spectating.md#http)
-also includes public `betweenHands` and full all-human tables. It does not issue
-a guest session or grant admission. Standalone Mahjong has no watch routes.
+Those rules are for joining. Jade Court's separate [Public Tables directory](spectating.md#http)
+also includes public `betweenHands` and full all-human tables. Its anonymous `join`
+hint is `seat` for an open waiting seat, `bot` for an eligible takeover, and `null`
+otherwise. It does not issue a guest session or grant admission, and the WebSocket
+still checks the seat and the caller at commit. Standalone Mahjong has no watch routes.
 
 ## Realtime envelope
 
@@ -93,7 +95,7 @@ A network disconnect always reserves the seat. A successful leave returns an ack
 
 The Jade Court client's **Back to lobby** reserves an ongoing seat. Confirmed **Leave table** hands an ongoing seat to a bot while other humans remain; a sole human host can **Quit table**. Leaving a waiting table or a completed match removes the seat without starting a match.
 
-`makePublic` preserves the room ID, roster, readiness, rules, scores and game, including any pause, pending responses and settled hand. It advances `roomRevision` once without advancing `gameRevision` beyond any independently due timers. The checkpoint, public listing and admission fields, and command receipt commit together. Members see `room.visibility: "public"` and `self.inviteCode: null`; joining with the old code returns `room_not_found`. The table becomes eligible for [public watching](spectating.md#http) and follows the existing [join listing and admission rules](#http): no listing in `/api/rooms` or admission in `betweenHands`, but an eligible table will appear when the next hand starts. No guest joins automatically, and [private player invite](portal-api.md#private-player-invites) eligibility and receipts are unchanged. Standalone returns `invalid_request`; attached nonhosts receive `forbidden`; a current host of an already-public or completed room receives `invalid_state`. An identical retry with the original lease and request ID replays the original ack.
+`makePublic` preserves the room ID, roster, readiness, rules, scores and game, including any pause, pending responses and settled hand. It advances `roomRevision` once without advancing `gameRevision` beyond any independently due timers. The checkpoint, public listing and admission fields, and command receipt commit together. Members see `room.visibility: "public"` and `self.inviteCode: null`; joining with the old code returns `room_not_found`. The table becomes listed in [Public Tables](spectating.md#http) and watchable, even `betweenHands`. The existing [join listing and admission rules](#http) still apply: no listing in `/api/rooms` or admission in `betweenHands`, but an eligible table will appear in the join list when the next hand starts. No guest joins automatically, and [private player invite](portal-api.md#private-player-invites) eligibility and receipts are unchanged. Standalone returns `invalid_request`; attached nonhosts receive `forbidden`; a current host of an already-public or completed room receives `invalid_state`. An identical retry with the original lease and request ID replays the original ack.
 
 Chat is plain text, never markup: take `seat` and `displayName` from the sender at commit time, set `messageId` (opaque string) and `sentAtUtc` at the server, and render as text, not HTML. Keep only the last 30 messages in the room checkpoint, oldest first; no public listing or global history.
 

@@ -68,6 +68,14 @@ internal static class PortalApi
             ? invite.ToLowerInvariant() : null;
     }
 
+    public static bool TryPublicVisibility(JsonElement body, out bool isPublic)
+    {
+        var field = body.Get("visibility");
+        var visibility = field.AsString();
+        isPublic = visibility == "public";
+        return field.ValueKind == JsonValueKind.Undefined || visibility is "public" or "invite";
+    }
+
     public static RevisionRequest? ReadRevision(JsonElement body) =>
         Wire.Fields(body, "revision") && Wire.Revision(body.Get("revision"), out var revision) ? new(revision) : null;
 

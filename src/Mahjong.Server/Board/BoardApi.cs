@@ -7,8 +7,9 @@ namespace Mahjong.Server.Board;
 
 internal static class BoardApi
 {
-    private sealed record StartRequest(string Game, string Variant, int Players, bool Bots, string? BotDifficulty, bool Rated);
-    private sealed record JoinRequest(string Invite, bool AcceptRated);
+    private sealed record StartRequest(string Game, string Variant, int Players, bool Bots, string? BotDifficulty, bool Rated,
+        bool IsPublic);
+    private sealed record JoinRequest(string Key, string? Game, bool AcceptRated);
     private sealed record MoveRequest(long Revision, string MoveId);
 
     public static void Map(WebApplication app)
@@ -27,12 +28,18 @@ internal static class BoardApi
             async (guest, stop) =>
                 await HttpApi.ReadJsonAsync(context, ReadStart) is { } request
                     ? Json(await tables.CreateAsync(guest, request.Game, request.Variant, request.Players, request.Bots,
-                        request.BotDifficulty, request.Rated, request.Rated && AccountIdentity.HasVerifiedSession(context), stop))
+                        request.BotDifficulty, request.Rated, request.Rated && AccountIdentity.HasVerifiedSession(context),
+                        request.IsPublic, stop))
                     : Invalid())).RequireRateLimiting(Write);
         routes.MapPost("/join", (HttpContext context, BoardTables tables) => ForGuestAsync(context, true,
-            async (guest, stop) => await HttpApi.ReadJsonAsync(context, ReadJoin) is { } request
-                ? Json(await tables.JoinAsync(guest, request.Invite, request.AcceptRated,
-                    AccountIdentity.HasVerifiedSession(context), stop)) : Invalid())).RequireRateLimiting(Write);
+            async (guest, stop) =>
+            {
+                if (await HttpApi.ReadJsonAsync(context, ReadJoin) is not { } request) return Invalid();
+                var verified = AccountIdentity.HasVerifiedSession(context);
+                return Json(request.Game is { } game
+                    ? await tables.JoinPublicAsync(guest, game, request.Key, request.AcceptRated, verified, stop)
+                    : await tables.JoinAsync(guest, request.Key, request.AcceptRated, verified, stop));
+            })).RequireRateLimiting(Write);
         routes.MapGet("/chess/rating", (HttpContext context, BoardTables tables) => ForGuestAsync(context, false,
             async (guest, stop) => Json(await tables.ChessRatingAsync(guest.Id, AccountIdentity.HasVerifiedSession(context), stop))))
             .RequireRateLimiting(Read);
@@ -80,20 +87,25 @@ internal static class BoardApi
         var field = body.Get("botDifficulty");
         var difficulty = field.AsString();
         var ratedField = body.Get("rated");
-        return Wire.Fields(body, "game", "variant", "players", "bots", "botDifficulty", "rated") && Wire.IsLocator(game)
+        return Wire.Fields(body, "game", "variant", "players", "bots", "botDifficulty", "rated", "visibility")
+            && Wire.IsLocator(game)
             && Wire.IsLocator(variant) && (field.ValueKind == JsonValueKind.Undefined || difficulty is not null)
             && body.Get("players").Int(out var players) && body.Get("bots").TryFlag(out var bots)
             && (ratedField.TryFlag(out var rated) || ratedField.ValueKind == JsonValueKind.Undefined)
-            ? new(game!, variant!, players, bots, difficulty, rated) : null;
+            && TryPublicVisibility(body, out var isPublic)
+            ? new(game!, variant!, players, bots, difficulty, rated, isPublic) : null;
     }
 
     private static JoinRequest? ReadJoin(JsonElement body)
     {
-        var invite = body.Get("invite").AsString();
         var acceptField = body.Get("acceptRated");
-        return Wire.Fields(body, "invite", "acceptRated") && invite is { Length: 32 } && invite.All(char.IsAsciiHexDigit)
-            && (acceptField.TryFlag(out var accepted) || acceptField.ValueKind == JsonValueKind.Undefined)
-            ? new(invite.ToLowerInvariant(), accepted) : null;
+        if (!acceptField.TryFlag(out var accepted) && acceptField.ValueKind != JsonValueKind.Undefined) return null;
+        if (Wire.Fields(body, "invite", "acceptRated") && body.Get("invite").AsString() is { Length: 32 } invite
+            && invite.All(char.IsAsciiHexDigit))
+            return new(invite.ToLowerInvariant(), null, accepted);
+        var game = body.Get("game").AsString();
+        return Wire.Fields(body, "game", "tableId", "acceptRated") && Wire.IsLocator(game)
+            && body.Get("tableId").AsString() is { } id && IsKey(id) ? new(id, game, accepted) : null;
     }
 
     private static MoveRequest? ReadMove(JsonElement body)

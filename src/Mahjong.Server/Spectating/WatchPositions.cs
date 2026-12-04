@@ -33,6 +33,13 @@ internal static class WatchPositions
         _ => null
     };
 
+    public static string CatalogSlug(string game) => game switch
+    {
+        "poker" => "holdem",
+        "words" => "word-tiles",
+        _ => game
+    };
+
     public static WatchSnapshot Mahjong(RoomCheckpoint room, bool takeBot)
     {
         var seats = room.Seats.Select((chair, seat) => new WatchSeat(seat, Projection.DisplayName(chair, seat, portalEnabled: true) ?? "", chair.IsBot,

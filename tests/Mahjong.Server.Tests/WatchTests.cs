@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace Mahjong.Server.Tests;
 
-public sealed class WatchTests
+public sealed partial class WatchTests
 {
     private const string Link = "/api/watch/link";
     private const string Read = "/api/watch/read";
@@ -209,6 +209,14 @@ public sealed class WatchTests
             id, "Open host", "waiting", occupied: 1, bots: 0, hands: 1);
         AssertPublicTable(Assert.Single(tables, row => row.Text("roomId") == fullId),
             fullId, "Bot table host", "waiting", occupied: 4, bots: 3, hands: 4);
+        var group = Assert.Single(await GroupedTables(viewer));
+        Assert.Equal("mahjong", group.Text("game"));
+        var rows = group.GetProperty("tables").EnumerateArray().ToArray();
+        Assert.Equal(new[] { id, fullId }.Order(StringComparer.Ordinal), rows.Select(row => row.Text("tableId")));
+        AssertDirectoryRow(Assert.Single(rows, row => row.Text("tableId") == id),
+            id, "Open host", "waiting", occupied: 1, total: 4, bots: 0, join: "seat", hands: 1);
+        AssertDirectoryRow(Assert.Single(rows, row => row.Text("tableId") == fullId),
+            fullId, "Bot table host", "waiting", occupied: 4, total: 4, bots: 3, join: "bot", hands: 4);
         var waiting = await PublicWatch(viewer, id);
         Assert.Equal("mahjong", waiting.Text("game"));
         Assert.Equal("waiting", waiting.Text("status"));
@@ -268,6 +276,7 @@ public sealed class WatchTests
             await UnavailablePublic(viewer, locator);
         await Sql(server, "UPDATE Rooms SET IsPublic=1 WHERE Id=$id", ("$id", id));
         Assert.Empty(await PublicTables(viewer));
+        Assert.Empty(await GroupedTables(viewer));
         await UnavailablePublic(viewer, id);
         await Sql(server, "UPDATE Rooms SET IsPublic=0 WHERE Id=$id", ("$id", id));
 
@@ -291,6 +300,8 @@ public sealed class WatchTests
         Assert.Equal(id, read.Text("takeBotRoomId"));
         AssertPublicTable(Assert.Single(await PublicTables(viewer)),
             id, "Mahjong host", "playing", occupied: 4, bots: 3, hands: 4);
+        AssertDirectoryRow(await OnlyDirectoryRow(viewer), id, "Mahjong host", "playing",
+            occupied: 4, total: 4, bots: 3, join: "bot", hands: 4);
         var publicState = await MahjongState(server, id);
         Assert.True(JsonElement.DeepEquals(read, await PublicWatch(viewer, id, handoff: true)));
         Assert.Equal(publicState, await MahjongState(server, id));
@@ -330,6 +341,8 @@ public sealed class WatchTests
         filled.Ok();
         AssertPublicTable(Assert.Single(await PublicTables(viewer)),
             id, "Mahjong host", "playing", occupied: 4, bots: 0, hands: 4);
+        AssertDirectoryRow(await OnlyDirectoryRow(viewer), id, "Mahjong host", "playing",
+            occupied: 4, total: 4, bots: 0, join: null, hands: 4);
         var joins = await Json(prospective.Request(HttpMethod.Get, "/api/rooms"));
         Assert.Empty(joins.GetProperty("rooms").EnumerateArray());
         Assert.All((await PublicWatch(viewer, id)).GetProperty("seats").EnumerateArray(),
@@ -342,6 +355,8 @@ public sealed class WatchTests
         var ownLink = await Enable(prospective, "mahjong", id);
         var current = await Watch(viewer, ownLink, handoff: true);
         Assert.Equal("New player", current.GetProperty("seats")[1].Text("name"));
+        AssertDirectoryRow(await OnlyDirectoryRow(viewer), id, "New player", "playing",
+            occupied: 4, total: 4, bots: 1, join: "bot", hands: 4);
         Assert.True(JsonElement.DeepEquals(current, await PublicWatch(viewer, id, handoff: true)));
         Assert.Null(await SetLink(prospective, "mahjong", id, enabled: false));
         await Unavailable(viewer, Read, new { code = ownLink });
@@ -405,6 +420,8 @@ public sealed class WatchTests
         var settled = await Watch(viewer, code);
         AssertPublicTable(Assert.Single(await PublicTables(viewer)),
             id, "Host", "betweenHands", occupied: 4, bots: 3, hands: 4);
+        AssertDirectoryRow(await OnlyDirectoryRow(viewer), id, "Host", "betweenHands",
+            occupied: 4, total: 4, bots: 3, join: null, hands: 4);
         Assert.True(JsonElement.DeepEquals(settled, await PublicWatch(viewer, id)));
         Assert.Equal("playing", settled.Text("status"));
         Assert.Equal("settled", Position(settled).Text("phase"));
@@ -420,6 +437,7 @@ public sealed class WatchTests
         var finished = await complete.Snapshot();
         var terminal = await Watch(viewer, code);
         Assert.Empty(await PublicTables(viewer));
+        Assert.Empty(await GroupedTables(viewer));
         Assert.True(JsonElement.DeepEquals(terminal, await PublicWatch(viewer, id)));
         Assert.Equal("finished", terminal.Text("status"));
         Assert.Equal(JsonValueKind.Null, terminal.GetProperty("turnSeat").ValueKind);
