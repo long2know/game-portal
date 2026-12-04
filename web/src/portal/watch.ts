@@ -1,14 +1,16 @@
 import "./watch.css";
 import { apiCode, mountedJson } from "./api";
 import type { Seat } from "./api";
+import type { GameId } from "./catalog";
 import { button, el, link, text } from "./dom";
 import { gameName, insights, statusLine as liveStatus } from "./insights";
 import { fragmentPath, isMahjongRoomId, isWatchCode } from "./watch-link";
+import type { MahjongWatch, MahjongWatchBoard } from "./watch-mahjong";
 
-type View = {
-  game: string; revision: number; status: "waiting" | "playing" | "finished";
-  turnSeat: number | null; seats: Seat[]; position: object | null; takeBotRoomId?: string | null;
-};
+type View = (MahjongWatch | {
+  game: Exclude<GameId, "mahjong">; status: MahjongWatch["status"];
+  turnSeat: number | null; seats: Seat[]; position: object | null;
+}) & { revision: number; takeBotRoomId?: string | null };
 const tableStatuses = { waiting: "Waiting", playing: "In progress", betweenHands: "Between hands" };
 type PublicTable = {
   roomId: string; hostName: string; status: keyof typeof tableStatuses;
@@ -16,7 +18,9 @@ type PublicTable = {
 };
 type Target = { kind: "directory" } | { kind: "invalid" } | { kind: "public"; roomId: string } | { kind: "link"; code: string };
 type RenderPosition = typeof import("./watch-position").watchPosition;
+type BoardConstructor = typeof import("./watch-mahjong").MahjongWatchBoard;
 const pollDelay = 4_000;
+const liveMahjongDelay = 2_500;
 
 function targetFrom(hash: string): Target {
   if (!hash) return { kind: "directory" };
@@ -62,6 +66,7 @@ export function watch(main: HTMLElement, mount: string): void {
   let denied = false;
   let directoryLoaded = false;
   let paused = false;
+  let mahjong: MahjongWatchBoard | undefined;
 
   function hideTakeover(): void {
     if (document.activeElement === takeSeat) heading.focus({ preventScroll: true });
@@ -83,6 +88,7 @@ export function watch(main: HTMLElement, mount: string): void {
     text(result, "");
     seats.replaceChildren();
     board.replaceChildren();
+    mahjong = undefined;
     content.hidden = true;
     hideTakeover();
     rendered = "";
@@ -102,29 +108,42 @@ export function watch(main: HTMLElement, mount: string): void {
     text(notice, rows.length ? "" : "No public Mahjong tables to watch right now.");
   }
 
-  function paint(view: View, renderPosition: RenderPosition | undefined): void {
+  function paint(view: View, renderPosition?: RenderPosition, createBoard?: BoardConstructor): void {
     const name = (seat: number) => view.seats.find(item => item.seat === seat)?.name || `Seat ${seat + 1}`;
     const title = gameName(view.game);
     text(heading, `Watch ${title}`);
     document.title = `Watch ${title} · Jade Court`;
-    const status = view.status === "waiting" ? "Waiting for players" : view.status === "finished" ? "Table finished" :
-      view.game === "mahjong" && view.position && "phase" in view.position && view.position.phase === "settled" ? "Between hands" :
-      view.turnSeat === null ? "Game in progress" : `${name(view.turnSeat)}’s turn`;
-    text(result, status);
     content.hidden = false;
-
     const key = JSON.stringify([view.game, view.revision, view.status, view.turnSeat, view.seats]);
     if (key !== rendered) {
       rendered = key;
-      seats.replaceChildren(...view.seats.map(seat => {
-        const row = el("li", "", el("strong", "", seat.occupied ? name(seat.seat) : "Open seat"),
-          el("span", "", `Seat ${seat.seat + 1}${seat.bot ? " · Bot" : ""}${view.turnSeat === seat.seat ? " · Turn" : ""}`));
-        row.toggleAttribute("data-current", view.turnSeat === seat.seat);
-        return row;
-      }));
-      board.replaceChildren(el("h2", "", "Public play"), ...(view.position && renderPosition ?
-        renderPosition(view.game, view.position, name, view.status === "finished") :
-        [el("p", "muted", view.status === "waiting" ? "Play will appear here when the game starts." : "No moves have been played.")]));
+      if (view.game === "mahjong" && view.position && createBoard) {
+        if (!mahjong) {
+          mahjong = new createBoard();
+          result.hidden = seats.hidden = true;
+          text(result, "");
+          seats.replaceChildren();
+          board.classList.remove("insights-panel");
+          board.replaceChildren(mahjong.root);
+        }
+        mahjong.update({ ...view, position: view.position });
+      } else {
+        if (mahjong && board.contains(document.activeElement)) heading.focus({ preventScroll: true });
+        mahjong = undefined;
+        result.hidden = seats.hidden = false;
+        board.classList.add("insights-panel");
+        text(result, view.status === "waiting" ? "Waiting for players" : view.status === "finished" ? "Table finished" :
+          view.turnSeat === null ? "Game in progress" : `${name(view.turnSeat)}’s turn`);
+        seats.replaceChildren(...view.seats.map(seat => {
+          const row = el("li", "", el("strong", "", seat.occupied ? name(seat.seat) : "Open seat"),
+            el("span", "", `Seat ${seat.seat + 1}${seat.bot ? " · Bot" : ""}${view.turnSeat === seat.seat ? " · Turn" : ""}`));
+          row.toggleAttribute("data-current", view.turnSeat === seat.seat);
+          return row;
+        }));
+        board.replaceChildren(el("h2", "", "Public play"), ...(view.position && renderPosition ?
+          renderPosition(view.game, view.position, name, view.status === "finished") :
+          [el("p", "muted", view.status === "waiting" ? "Play will appear here when the game starts." : "No moves have been played.")]));
+      }
     }
 
     if (view.game === "mahjong" && isMahjongRoomId(view.takeBotRoomId)) {
@@ -139,6 +158,7 @@ export function watch(main: HTMLElement, mount: string): void {
     clearTimeout(timer);
     const current = new AbortController();
     request = current;
+    let delay = pollDelay;
     if (selected.kind === "directory") {
       refresh.setAttribute("aria-disabled", "true");
       text(notice, directoryLoaded ? "Refreshing public tables…" : "Loading public tables…");
@@ -159,9 +179,16 @@ export function watch(main: HTMLElement, mount: string): void {
         json<View>(`api/watch/public/${selected.roomId}`, "GET", undefined, current.signal) :
         json<View>("api/watch/read", "POST", { code: selected.code }, current.signal));
       if (current.signal.aborted) return;
-      const renderPosition = view.position ? (await import("./watch-position")).watchPosition : undefined;
-      if (current.signal.aborted) return;
-      paint(view, renderPosition);
+      if (view.game === "mahjong" && view.position) {
+        const { MahjongWatchBoard } = await import("./watch-mahjong");
+        if (current.signal.aborted) return;
+        paint(view, undefined, MahjongWatchBoard);
+        if (view.position.phase !== "settled" && !view.position.paused) delay = liveMahjongDelay;
+      } else {
+        const renderPosition = view.position ? (await import("./watch-position")).watchPosition : undefined;
+        if (current.signal.aborted) return;
+        paint(view, renderPosition);
+      }
       if (document.activeElement === retry) heading.focus({ preventScroll: true });
       retry.hidden = true;
       text(notice, "");
@@ -188,7 +215,7 @@ export function watch(main: HTMLElement, mount: string): void {
         refresh.removeAttribute("aria-disabled");
         retry.removeAttribute("aria-disabled");
         if (selected.kind !== "directory" && !denied && !paused && !document.hidden) {
-          timer = window.setTimeout(() => void read(), pollDelay);
+          timer = window.setTimeout(() => void read(), delay);
         }
       }
     }

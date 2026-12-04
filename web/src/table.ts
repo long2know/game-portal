@@ -1,12 +1,13 @@
 import "./phone-claims.css";
 import "./kong.css";
-import type { ActorMoment, SeatCast } from "./actors";
+import type { ActorMoment, CastPose, SeatCast } from "./actors";
 import { button, el, places, reconcile, text, wind } from "./dom";
 import { center, seatSpot, TableEffects } from "./effects";
 import { LastTurns, type PublicTurn } from "./last-turns";
+import { MahjongBoard, type Lane } from "./mahjong-board";
 import { isOngoing } from "./mahjong-lifecycle";
 import { canManageMatch, isTwoTileKongProfile, rulesProfile, tableScore } from "./mahjong-profile";
-import { meldKey, meldNames, publicMelds, setMelds } from "./melds";
+import { meldKey, meldNames, setMelds } from "./melds";
 import { MeldViewer } from "./meld-viewer";
 import type { Game, GameSeat, Meld, Option, OptionKind, RoomSeat, Seat, Snapshot, Tile } from "./protocol";
 import { faceName, tileFace, tileLabel } from "./tile";
@@ -45,79 +46,15 @@ function publicChanges(before: GameSeat, after: GameSeat) {
   return { discards, melds, revealed: after.revealedTiles.length > before.revealedTiles.length };
 }
 
-interface Lane {
-  inspect: HTMLButtonElement;
-  name: HTMLElement;
-  wind: HTMLElement;
-  details: HTMLElement;
-  label: HTMLElement;
-  wall: HTMLElement;
-  backs: HTMLElement;
-  river: HTMLElement;
-  melds: HTMLElement;
-  reveals: HTMLElement;
-  score: HTMLElement;
-  feedback: HTMLElement;
-}
-
-function lane(stage: HTMLElement, plane: HTMLElement, place: string, inspect: HTMLButtonElement): Lane {
-  const wall = el("div", `wall wall--${place}`);
-  const backs = el("div", `backs backs--${place}`);
-  const river = el("ol", `river river--${place}`);
-  const label = el("div", `seat-label seat-label--${place}`);
-  const wind = el("span", "seat-wind");
-  wind.setAttribute("aria-hidden", "true");
-  const name = el("strong", "seat-name");
-  const details = el("span", "seat-details");
-  const melds = el("div", "edge-melds");
-  const reveals = el("div", "edge-reveals");
-  const score = el("span", "seat-score");
-  const feedback = el("span", "seat-feedback");
-  feedback.setAttribute("aria-hidden", "true");
-  feedback.hidden = true;
-  const mark = el("span", "seat-inspect-mark");
-  mark.setAttribute("aria-hidden", "true");
-  inspect.append(wind, el("span", "seat-label-text", name, details),
-    el("span", "seat-ledger", el("small", "", "Table"), score), mark);
-  label.append(inspect, feedback, melds, reveals);
-  stage.append(label);
-  plane.append(wall, backs, river);
-  for (const element of [wall, backs]) element.setAttribute("aria-hidden", "true");
-  return { inspect, name, wind, details, label, wall, backs, river, melds, reveals, score, feedback };
-}
-
-function blocks(parent: HTMLElement, count: number): void {
-  while (parent.childElementCount > count) parent.lastElementChild!.remove();
-  while (parent.childElementCount < count) parent.append(el("span"));
-}
-
-function updateLane(
-  lane: Lane, lobby: RoomSeat, game: GameSeat, self: Seat, dealer: Seat,
-  active: boolean, wall: number, latest: number, total: number,
-): void {
-  const own = lobby.seat === self;
-  const direction = wind(lobby.seat, dealer);
-  const name = own ? "You" : lobby.displayName ?? "Open seat";
-  text(lane.name, name);
-  text(lane.wind, direction[0]);
-  lane.label.classList.toggle("current", active);
-  lane.label.classList.toggle("quiet-seat", lobby.kind === "human" && !lobby.connected);
-  lane.label.dataset.seat = String(lobby.seat);
-  lane.inspect.dataset.inspectSeat = String(lobby.seat);
-  lane.inspect.setAttribute("aria-label", `${name} (${direction}) exposed tiles`);
-  const isDealer = lobby.seat === dealer;
-  const presence = lobby.kind === "bot" ? " · Bot" : lobby.kind === "human" && !lobby.connected ? " · Away" : "";
-  text(lane.details, `${isDealer ? "Dealer" : direction}${presence}`);
-  text(lane.score, total);
-  lane.inspect.title = `${isDealer ? "Dealer" : direction}${presence} · ${game.concealedCount} concealed · Table total: ${total} · Match total: ${game.total}`;
-  lane.river.setAttribute("aria-label", `${direction} discards, oldest first`);
-  blocks(lane.wall, wall);
-  blocks(lane.backs, own ? 0 : game.concealedCount);
-  if (!own) setMelds(lane.melds, publicMelds(game.melds), dealer);
-  reconcile(lane.river, game.discards, (face, i) => `${i}:${face}`, face =>
-    el("li", "river-tile", tileLabel(face)), (node, _, i) =>
-    node.classList.toggle("last-discard", i >= game.discards.length - latest));
-  reconcile(lane.reveals, game.revealedTiles, (face, i) => `${i}:${face}`, face => tileLabel(face));
+function castPose(state: Snapshot, game: Game): CastPose {
+  const { kongRoll, settlement } = game;
+  return {
+    viewFrom: state.self.seat, dealerSeat: game.dealerSeat, turnSeat: game.turnSeat,
+    triggerSeat: game.window?.trigger?.seat ?? null, phase: game.phase, paused: state.room.paused,
+    roll: kongRoll ? { ...kongRoll, key: `${state.roomId}:${game.handNumber}:${game.window?.windowId ?? state.gameRevision}` } : null,
+    winners: settlement?.winners.map(result => result.seat),
+    losers: settlement?.seatResults.filter(result => result.delta < 0).map(result => result.seat),
+  };
 }
 
 function optionButton(option: Option, choose: (optionId: string) => void, ordinal?: number): HTMLButtonElement {
@@ -151,16 +88,13 @@ export class TableView {
   readonly root = el("section", "play");
   readonly lastTurns = new LastTurns();
   private readonly exposed = new MeldViewer(this.root, () => this.hooks.inspectExposed?.());
-  private readonly stage = el("div", "board-stage");
-  private readonly plane = el("div", "board-plane");
-  private readonly lanes = places.map(place => lane(this.stage, this.plane, place, this.exposed.seatTrigger()));
+  private readonly board = new MahjongBoard(() => this.exposed.seatTrigger());
+  private readonly stage = this.board.stage;
+  private readonly lanes = this.board.lanes;
+  private readonly trigger = this.board.trigger;
+  private readonly kongDiscards = this.board.kongDiscards;
   private readonly hand = el("div", "hand-grid");
   private readonly melds = el("div", "local-melds");
-  private readonly wallText = el("strong", "wall-count");
-  private readonly tableCaption = el("span", "table-caption");
-  private readonly trigger = el("div", "center-trigger");
-  private readonly discardTiles = el("div", "kong-tiles");
-  private readonly kongDiscards = el("div", "kong-discards", el("strong", "kong-title", "Kong discards"), this.discardTiles);
   private readonly handTitle = el("span", "rack-title");
   private readonly phase = el("strong", "turn-title");
   private readonly gameInfo = el("span", "game-info");
@@ -203,19 +137,6 @@ export class TableView {
   constructor(private readonly hooks: TableHooks) {
     this.root.setAttribute("aria-label", "Mahjong table");
     this.root.tabIndex = -1;
-    this.stage.setAttribute("aria-label", "Four-seat table and discard rivers");
-    const well = el("div", "board-well");
-    const corners = ["nw", "ne", "sw", "se"].map(position => {
-      const marker = el("i", `plane-corner corner-${position}`);
-      marker.dataset.corner = position;
-      marker.setAttribute("aria-hidden", "true");
-      return marker;
-    });
-    const center = el("div", "board-center", this.tableCaption, el("div", "center-wall", this.wallText, " wall"),
-      this.trigger, this.kongDiscards);
-    this.plane.prepend(well, ...corners);
-    this.plane.append(center);
-    this.stage.prepend(this.plane);
     this.stage.prepend(this.exposed.trigger);
     this.stage.append(this.exposed.announce);
     this.resultButton = button("View results", "btn primary", hooks.results);
@@ -227,11 +148,9 @@ export class TableView {
     const status = el("div", "turnbar", el("div", "turn-ident", this.phase, this.gameInfo, this.profile),
       el("div", "turn-tools", this.timer, this.pauseButton, this.optionsButton));
     this.profile.hidden = !hooks.portal;
-    for (const [group, label] of [[this.replacements, "Kong replacements"], [this.kongDiscards, "Kong discards"]] as const) {
-      group.setAttribute("role", "group");
-      group.setAttribute("aria-label", label);
-      group.hidden = true;
-    }
+    this.replacements.setAttribute("role", "group");
+    this.replacements.setAttribute("aria-label", "Kong replacements");
+    this.replacements.hidden = true;
     this.timer.setAttribute("role", "timer");
     this.timer.setAttribute("aria-live", "off");
     this.phase.setAttribute("role", "status");
@@ -324,7 +243,7 @@ export class TableView {
     try {
       const { SeatCast } = await import("./actors");
       layer.setAttribute("aria-hidden", "true");
-      const cast = this.#cast = new SeatCast(layer, this.plane.querySelector<HTMLElement>(".board-center")!);
+      const cast = this.#cast = new SeatCast(layer, this.board.center);
       const actors = Array.from(layer.querySelectorAll<SVGSVGElement>("[data-actor-seat]"));
       this.stage.addEventListener("click", event => {
         // The illustration stays pointer-transparent so it cannot intercept a real control.
@@ -335,12 +254,12 @@ export class TableView {
           return x >= box.left && x < box.right && y >= box.top && y < box.bottom &&
             getComputedStyle(node).visibility === "visible";
         });
-        if (actor) this.lanes.find(lane => lane.inspect.dataset.inspectSeat === actor.dataset.actorSeat)?.inspect.click();
+        if (actor) this.lanes.find(lane => lane.inspect?.dataset.inspectSeat === actor.dataset.actorSeat)?.inspect?.click();
       });
-      this.plane.after(layer);
+      this.board.plane.after(layer);
       const state = this.state;
       if (state?.game && this.stage.isConnected) {
-        cast.present(state);
+        cast.present(castPose(state, state.game));
         cast.lookAt(this.#discardLook);
         this.#pendingCast?.(cast);
         this.#syncIdles();
@@ -402,7 +321,7 @@ export class TableView {
     if (!game) return;
     const motion = live && !still;
     const cast = this.#cast;
-    cast?.present(state, motion);
+    cast?.present(castPose(state, game), motion);
     const observedGame = observed && sameHand ? previous.game : null;
     const priorGame = live ? observedGame : null;
     const deal = motion && room.status === "playing" && !game.settlement && (
@@ -432,8 +351,6 @@ export class TableView {
       .map(option => [option.tileIds[0], option]));
     if (this.selection && !this.discardOptions.has(this.selection)) this.selection = null;
 
-    text(this.wallText, game.wallCount);
-    text(this.tableCaption, `Hand ${game.handNumber} / ${room.matchHands}`);
     text(this.gameInfo, `${wind(self.seat, game.dealerSeat)}${self.seat === game.dealerSeat ? " · Dealer" : ""}`);
     if (this.hooks.portal) text(this.profile, rulesProfile(room.rulesVersion).label);
     const trigger = game.window?.trigger;
@@ -443,11 +360,9 @@ export class TableView {
     const residue = twoTile && game.phase === "claim" && game.window?.reason === "kong" && trigger?.faces.length &&
       river && trigger.faces.every((face, i) => face === river.at(i - trigger.faces.length)) ? trigger : null;
     text(this.phase, residue && !room.paused ? "Kong claim" : this.phaseText(game, room.seats, self.seat, room.paused));
-    const ordinaryTrigger = residue ? null : trigger;
-    reconcile(this.trigger, ordinaryTrigger?.faces ?? [], (face, i) => `${i}:${face}`, face => tileLabel(face));
-    this.trigger.setAttribute("aria-label", ordinaryTrigger ? `${wind(ordinaryTrigger.seat, game.dealerSeat)} played` : "");
-    reconcile(this.discardTiles, residue?.faces ?? [], (face, i) => `${i}:${face}`, face => tileLabel(face));
-    this.kongDiscards.hidden = !residue;
+    this.board.update({ ...game, matchHands: room.matchHands, trigger, kongDiscards: residue },
+      room.seats.map(seat => ({ ...seat, away: seat.kind === "human" && !seat.connected })),
+      self.seat, self.seat, seat => tableScore(state, seat));
     this.choices.classList.toggle("kong-claim", !!residue);
     this.pauseButton.hidden = room.status !== "playing" || self.seat !== room.hostSeat;
     this.pauseButton.disabled = !canAct;
@@ -463,19 +378,10 @@ export class TableView {
     let kongDiscard = false;
     this.lanes.forEach((lane, i) => {
       const seat = ((self.seat + i) % 4) as Seat;
-      const lobby = room.seats.find(item => item.seat === seat);
       const table = game.seats.find(item => item.seat === seat);
-      if (!lobby || !table) return;
+      if (!table) return;
       const before = observedGame?.seats.find(item => item.seat === seat);
       const changes = before && publicChanges(before, table);
-      const blocksLeft = Math.ceil(game.wallCount / 3);
-      const count = Math.floor(blocksLeft / 4) + (seat < blocksLeft % 4 ? 1 : 0);
-      // An added-kong trigger uses the matching Peng and the drawn fourth copy,
-      // so no matching face can still be in the river during a robbery offer.
-      const recent = residue?.seat === seat ? residue.faces.length : Number(game.phase === "claim" && trigger?.seat === seat &&
-        trigger.faces.length === 1 && trigger.faces[0] === table.discards.at(-1));
-      updateLane(lane, lobby, table, self.seat, game.dealerSeat,
-        game.turnSeat === seat && game.phase === "turn", count, recent, tableScore(state, seat));
       if (changes?.discards.length) {
         recap.push({ seat, discards: changes.discards });
         if (motion && navigator.onLine) looks.push(lane.river.lastElementChild!);

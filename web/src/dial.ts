@@ -1,6 +1,15 @@
 import "./dial.css";
 import { el, places, svg, text, wind } from "./dom";
-import type { Seat, Snapshot } from "./protocol";
+import type { Game, Seat } from "./protocol";
+
+export type DialPose = {
+  viewFrom: Seat;
+  dealerSeat: Seat;
+  turnSeat: Seat | null;
+  triggerSeat: Seat | null;
+  paused: boolean;
+  roll: (Omit<NonNullable<Game["kongRoll"]>, "seat"> & { key: string }) | null;
+};
 
 const pipFaces = [[4], [0, 8], [0, 4, 8], [0, 2, 6, 8], [0, 2, 4, 6, 8], [0, 2, 3, 5, 6, 8]];
 const isDie = (value: number) => Number.isInteger(value) && value >= 1 && value <= 6;
@@ -31,23 +40,21 @@ export class HallDial {
     center.append(this.plate, this.results, this.description);
   }
 
-  present(state: Snapshot, liveMotion = false): void {
-    const game = state.game;
-    const current = game?.turnSeat ?? game?.window?.trigger?.seat;
-    const offset = current === undefined ? -1 : (current - state.self.seat + 4) % 4;
+  present({ viewFrom, dealerSeat, turnSeat, triggerSeat, paused, roll }: DialPose, liveMotion = false): void {
+    const current = turnSeat ?? triggerSeat;
+    const offset = current === null ? -1 : (current - viewFrom + 4) % 4;
     this.plate.dataset.lit = places[offset] ?? "";
     this.winds.forEach((node, i) => {
-      const seat = ((state.self.seat + i) % 4) as Seat;
-      text(node, game ? wind(seat, game.dealerSeat)[0] : "");
+      const seat = ((viewFrom + i) % 4) as Seat;
+      text(node, wind(seat, dealerSeat)[0]);
       node.toggleAttribute("data-lit", i === offset);
     });
 
-    const still = state.room.paused || document.hidden || document.documentElement.dataset.reducedMotion === "true" ||
+    const still = paused || document.hidden || document.documentElement.dataset.reducedMotion === "true" ||
       matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (still) this.clear();
-    const roll = game?.kongRoll;
     const valid = roll && roll.dice.length === 2 && roll.dice.every(isDie) && isDie(roll.lowerDie);
-    const key = valid ? `${state.roomId}:${game!.handNumber}:${game!.window?.windowId ?? state.gameRevision}` : "";
+    const key = valid ? roll.key : "";
     if (key === this.rollKey) return;
     this.clear();
     this.rollKey = key;

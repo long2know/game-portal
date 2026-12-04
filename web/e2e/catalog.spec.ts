@@ -47,6 +47,12 @@ test("lobby presents twenty-three real destinations with local, cold catalog art
   const cards = page.getByRole("region", { name: "Choose a game" }).getByRole("link");
   await expect(cards).toHaveCount(games.length);
   await expect(cards.filter({ hasText: "↗" })).toHaveCount(0);
+  const more = page.getByRole("region", { name: "More games", exact: true });
+  await expect(more.getByRole("link")).toHaveCount(2);
+  await expect(more.getByRole("link", { name: "NFL Blitz", exact: true }))
+    .toHaveJSProperty("href", href("/nflblitz/"));
+  await expect(more.getByRole("link", { name: "Poly Vector Racer", exact: true }))
+    .toHaveJSProperty("href", href("/poly-vector-racer/"));
   const marks = await cards.locator(".catalog-mark use").evaluateAll(uses => uses.map(use => {
     const { width, height } = (use as SVGGraphicsElement).getBBox();
     return {
@@ -443,9 +449,11 @@ test("320px catalog keeps previews, copy and all hero actions usable in tab orde
   const leaderboards = page.getByRole("link", { name: "Leaderboards", exact: true });
   const browse = page.getByRole("button", { name: "Browse scenes", exact: true });
   const daily = page.getByRole("link", { name: "Open Daily Court", exact: true });
+  const nfl = page.getByRole("link", { name: "NFL Blitz", exact: true });
+  const racer = page.getByRole("link", { name: "Poly Vector Racer", exact: true });
   const featured = page.getByRole("link", { name: "Take a seat", exact: true });
   const chess = page.getByRole("link", { name: "Set up Chess", exact: true });
-  for (const control of [choose, play, spectate, leaderboards, browse, daily, featured, chess]) {
+  for (const control of [choose, play, spectate, leaderboards, browse, daily, nfl, racer, featured, chess]) {
     const { width, height } = (await control.boundingBox())!;
     expect(Math.min(width, height)).toBeGreaterThanOrEqual(44);
   }
@@ -481,7 +489,7 @@ test("320px catalog keeps previews, copy and all hero actions usable in tab orde
   }
   await page.setViewportSize({ width: 320, height: 740 });
   await choose.focus();
-  for (const control of [play, spectate, leaderboards, browse, daily, featured, chess]) {
+  for (const control of [play, spectate, leaderboards, browse, daily, nfl, racer, featured, chess]) {
     await page.keyboard.press("Tab");
     await expect(control).toBeFocused();
     await expect(control).toHaveCSS("outline-style", "solid");

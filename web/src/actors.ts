@@ -1,13 +1,14 @@
 import "./actors.css";
 import "./hall.css";
-import { HallDial } from "./dial";
+import { HallDial, type DialPose } from "./dial";
 import { places } from "./dom";
 import { HallFinale } from "./finale";
-import type { Seat, Snapshot } from "./protocol";
+import type { Game, Seat } from "./protocol";
 
 type Mood = "rest" | "ready" | "win" | "loss";
 type Gesture = "discard" | "call" | "win" | "loss" | "gather";
 export type ActorMoment = { seat: Seat; gesture: Gesture; target?: Element };
+export type CastPose = DialPose & { phase: Game["phase"]; winners?: readonly Seat[]; losers?: readonly Seat[] };
 
 const cast = [
   {
@@ -337,17 +338,15 @@ export class SeatCast {
     this.actors.forEach((actor, i) => actor.lookAt(tile, frames[i]));
   }
 
-  present(state: Snapshot, liveMotion = false): void {
-    this.dial?.present(state, liveMotion);
-    const game = state.game!;
+  present(pose: CastPose, liveMotion = false): void {
+    this.dial?.present(pose, liveMotion);
+    const { winners, losers, paused, phase, turnSeat, viewFrom } = pose;
     // A cold chunk arriving mid-settlement should not start a late finale behind the review.
-    this.revealWin = liveMotion && game.settlement?.reason === "win";
+    this.revealWin = liveMotion && !!winners?.length;
     this.actors.forEach((actor, seat) => {
-      const wins = game.settlement?.winners.some(winner => winner.seat === seat);
-      const loses = game.settlement?.seatResults.some(score => score.seat === seat && score.delta < 0);
-      const mood = wins ? "win" : loses ? "loss" :
-        !state.room.paused && game.phase === "turn" && game.turnSeat === seat ? "ready" : "rest";
-      actor.present(places[(seat - state.self.seat + 4) % 4], mood);
+      const mood = winners?.includes(seat as Seat) ? "win" : losers?.includes(seat as Seat) ? "loss" :
+        !paused && phase === "turn" && turnSeat === seat ? "ready" : "rest";
+      actor.present(places[(seat - viewFrom + 4) % 4], mood);
     });
   }
 

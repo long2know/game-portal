@@ -1,5 +1,5 @@
 /* The hall is a painted backdrop, never a layer over the actors or table effects. */
-body:has(.play)::before {
+body:has(.play:not(.watch-mahjong))::before, .watch-mahjong::before {
   --hall-horizon: clamp(185px, 31dvh, 350px);
   --hall-lamp: clamp(86px, 14dvh, 152px);
   --hall-hang: calc(var(--hall-horizon) * .32);
@@ -93,7 +93,7 @@ body:has(.play)::before {
   --hall-bone: url("./hall-bone.svg");
 }
 
-body:has([data-portal-mahjong] .play)::before {
+body:has([data-portal-mahjong] .play:not(.watch-mahjong))::before, [data-portal-mahjong] .watch-mahjong::before {
   background:
     url("./hall-lantern-matte.svg") var(--hall-left) var(--hall-hang) / auto var(--hall-lamp) no-repeat,
     url("./hall-lantern-matte.svg") var(--hall-right) var(--hall-hang) / auto var(--hall-lamp) no-repeat,
@@ -287,7 +287,7 @@ body:has([data-portal-mahjong] .play)::before {
 }
 
 @media (max-width: 630px) and (orientation: portrait) {
-  body:has(.play)::before {
+  body:has(.play:not(.watch-mahjong))::before, .watch-mahjong::before {
     --hall-horizon: clamp(185px, 29dvh, 245px);
     --hall-lamp: clamp(76px, 11dvh, 105px);
     --hall-hang: calc(var(--hall-horizon) * .455);
@@ -305,7 +305,7 @@ body:has([data-portal-mahjong] .play)::before {
 }
 
 @media (orientation: landscape) and (max-height: 520px) and (min-width: 630px) {
-  body:has(.play)::before {
+  body:has(.play:not(.watch-mahjong))::before, .watch-mahjong::before {
     --hall-horizon: clamp(124px, 44dvh, 206px);
     --hall-lamp: clamp(54px, 18dvh, 89px);
     --hall-hang: calc(var(--hall-horizon) * .31);

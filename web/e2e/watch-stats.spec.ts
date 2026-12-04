@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request, Response } from "@playwright/test";
 import type { ClientMessage, ServerMessage, Snapshot } from "../src/protocol";
+import type { MahjongWatch } from "../src/portal/watch-mahjong";
 import { accountButton, accountDialog, recovered } from "./account-support";
 import { fitsPhone, receive, tap, urls } from "./portal-support";
 
@@ -14,11 +15,12 @@ type Witness = {
   game: string; status: string; revision: number; seats: { name: string; bot: boolean }[];
   position: { board?: Card[] } | null; takeBotRoomId?: string;
 };
-type MahjongWitness = Omit<Witness, "position"> & {
-  position: { handNumber: number; paused: boolean; wallCount: number; seats: { concealedCount: number }[] } | null;
-};
+type MahjongWitness = MahjongWatch & { takeBotRoomId?: string };
 
 const shareDialog = (page: Page) => page.getByRole("dialog", { name: "Share a watch link" });
+const watchBoard = (page: Page) => page.getByRole("region", { name: "Mahjong spectator table", exact: true });
+const hallAsset = /\/assets\/(?:watch-mahjong|tile-suits|hall-dragon|actors)-[\w-]+\.(?:js|css|svg)$/;
+const places = ["near", "right", "far", "left"] as const;
 async function body<T>(response: Response): Promise<T> {
   expect(response.ok(), `${response.request().method()} ${new URL(response.url()).pathname}: ${response.status()}`).toBe(true);
   return response.json();
@@ -57,6 +59,49 @@ function mahjongWire(page: Page) {
   return { sent, state: () => state! };
 }
 
+async function assertMahjongBoard(page: Page, view: MahjongWitness, url: Url) {
+  const { position } = view;
+  expect(position).not.toBeNull();
+  const board = watchBoard(page);
+  const stage = board.locator(".board-stage");
+  await expect(board.locator(".board-well")).toBeVisible();
+  await expect(board.locator(".hall-dial-plate")).toBeVisible();
+  await expect(board.locator(".seat-actor")).toHaveCount(4);
+  await expect(board.locator(".river")).toHaveCount(4);
+  await expect(board.locator(".wall")).toHaveCount(4);
+  await expect(board.locator(".wall-count")).toHaveText(String(position!.wallCount));
+  await expect(board.locator(".table-caption")).toHaveText(`Hand ${position!.handNumber} / ${position!.matchHands}`);
+  await expect(board.getByRole("button")).toHaveCount(0);
+  await expect(board.locator("[data-tile-id], [data-option], .hand-grid, .table-actions, .kong-replacements")).toHaveCount(0);
+  await Promise.all(position!.seats.map(async ({ seat, concealedCount, discards, melds, revealedTiles, tableTotal }) => {
+    const place = places[seat];
+    const panel = stage.locator(`.seat-label--${place}[data-seat="${seat}"]`);
+    const name = view.seats.find(chair => chair.seat === seat)!.name;
+    await expect(panel.locator(".seat-name")).toHaveText(name);
+    await expect(panel.locator(".seat-score")).toHaveText(String(tableTotal));
+    const backs = stage.getByRole("img", { name: `${name}’s rack: ${concealedCount} concealed tiles`, exact: true });
+    await expect(backs).toHaveClass(`backs backs--${place}`);
+    await expect(backs.locator(":scope > span:empty")).toHaveCount(concealedCount);
+    await expect(backs.locator("svg, use, [data-key]")).toHaveCount(0);
+    const faces = async (group: Locator, expected: readonly (string | null)[]) => {
+      await expect(group.locator(".tile-back")).toHaveCount(expected.filter(face => face === null).length);
+      const art = group.locator("use");
+      await expect(art).toHaveCount(expected.filter(Boolean).length);
+      const hrefs = await art.evaluateAll(nodes => nodes.map(node => new URL(node.getAttribute("href")!, node.baseURI).href));
+      expect(hrefs.map(href => new URL(href).hash)).toEqual(expected.filter(Boolean).map(face => `#lt-${face}`));
+      for (const href of hrefs) {
+        expect(href.startsWith(url("assets/tile-suits-"))).toBe(true);
+        expect(new URL(href).pathname).toMatch(/\/tile-suits-[\w-]+\.svg$/);
+      }
+    };
+    await faces(stage.locator(`.river--${place}`), discards);
+    const calls = panel.locator(".edge-melds .meld-group");
+    await expect(calls).toHaveCount(melds.length);
+    await faces(panel.locator(".edge-melds"), melds.flatMap(meld => meld.tiles));
+    await faces(panel.locator(".edge-reveals"), revealedTiles);
+  }));
+}
+
 test.describe("mounted watch and stats", () => {
   test.beforeEach(({ baseURL }) => {
     test.skip(!baseURL || !/^\/(?:portal|game-portal)\/$/.test(new URL(baseURL).pathname),
@@ -72,10 +117,12 @@ test.describe("mounted watch and stats", () => {
       const viewer = await observers.newPage();
       const peer = await players.newPage();
       const calls: string[] = [];
+      const mahjongArt: string[] = [];
       let sockets = 0;
       viewer.on("request", request => {
         const path = new URL(request.url()).pathname;
         if (path.includes("/api/")) calls.push(path);
+        if (hallAsset.test(path)) mahjongArt.push(path);
       });
       viewer.on("websocket", () => { sockets++; });
       const showWrites: string[] = [];
@@ -149,6 +196,7 @@ test.describe("mounted watch and stats", () => {
       await expect(viewer.getByRole("list", { name: "Table seats" })).toHaveCount(0);
       expect([...new Set(calls)]).toEqual([new URL(url("api/watch/read")).pathname]);
       expect(sockets).toBe(0);
+      expect(mahjongArt).toEqual([]);
       expect(await observers.cookies()).toEqual([]);
     } finally { await Promise.all([observers.close(), players.close()]); }
   });
@@ -244,20 +292,39 @@ test.describe("mounted watch and stats", () => {
       await page.bringToFront();
       for (const seat of ["South", "West", "North"]) await tap(page, `Add bot to ${seat} seat`);
       await tap(page, "Mark ready");
-      await tap(page, "Start match");
+      const start = page.getByRole("button", { name: "Start match", exact: true });
+      await expect(start).toBeEnabled();
+      await start.tap();
       await expect(page.getByRole("region", { name: "Mahjong table" })).toBeVisible();
       const activeRead = viewer.waitForResponse(async response => response.url() === detail && response.ok() &&
         (await response.json()).status === "playing");
       await viewer.bringToFront();
       const active = await body<MahjongWitness>(await activeRead);
       expect(active.position).toMatchObject({ handNumber: 1, paused: false });
-      await expect(viewer.getByText(/^Hand 1 · .* tiles? in wall$/)).toBeVisible();
+      await expect(watchBoard(viewer).locator(".table-caption")).toHaveText("Hand 1 / 1");
+      const stage = watchBoard(viewer).locator(".board-stage");
+      const oldStage = (await stage.elementHandle())!;
+      await expect(seats).toHaveCount(0);
       await expect(claim).toHaveAttribute("href", url(`mahjong/#takeBot=${roomId}`));
       await expect(claim).toHaveAttribute("target", "_blank");
       await expect(claim).toHaveAttribute("rel", "noopener noreferrer");
       await expect(viewer.getByRole("button", { name: /account|music|online lobby|discard|pause/i })).toHaveCount(0);
 
       await page.bringToFront();
+      const hasDiscard = () => host.state().game!.seats.some(seat => seat.discards.length);
+      await expect.poll(() => hasDiscard() || host.state().self.legalOptions.some(option =>
+        option.kind === "reveal" || option.kind === "discard")).toBe(true);
+      if (!hasDiscard() && host.state().self.legalOptions.some(option => option.kind === "reveal")) {
+        await tap(page, /^Reveal(?::|$)/);
+      }
+      await expect.poll(() => hasDiscard() || host.state().self.legalOptions.some(option => option.kind === "discard")).toBe(true);
+      if (!hasDiscard()) {
+        await page.locator('.hand-tile[aria-disabled="false"]').first().tap();
+        const discard = page.locator(".discard-confirm");
+        await expect(discard).toBeEnabled();
+        await discard.tap();
+      }
+      await expect.poll(hasDiscard).toBe(true);
       await tap(page, "Pause");
       await expect(page.getByRole("button", { name: "Resume", exact: true })).toBeVisible();
       const committed = host.state().game!;
@@ -270,7 +337,12 @@ test.describe("mounted watch and stats", () => {
       expect(paused.position?.seats.map(seat => seat.concealedCount)).toEqual(committed.seats.map(seat => seat.concealedCount));
       expect(paused.position).not.toHaveProperty("window");
       expect(paused).not.toHaveProperty("self");
-      await expect(viewer.getByText(`Hand 1 · Paused · ${committed.wallCount} tiles in wall`)).toBeVisible();
+      expect(paused.position?.seats.map(seat => seat.discards)).toEqual(committed.seats.map(seat => seat.discards));
+      expect(paused.position?.seats.map(seat => seat.melds)).toEqual(committed.seats.map(seat => seat.melds));
+      expect(paused.position?.seats.map(seat => seat.revealedTiles)).toEqual(committed.seats.map(seat => seat.revealedTiles));
+      await expect(watchBoard(viewer).getByRole("status").filter({ hasText: "Table paused" })).toBeVisible();
+      await assertMahjongBoard(viewer, paused, url);
+      expect(await stage.evaluate((node, old) => node === old, oldStage)).toBe(true);
       await fitsPhone(viewer);
 
       const back = viewer.getByRole("link", { name: "Back to public tables" });
@@ -278,7 +350,7 @@ test.describe("mounted watch and stats", () => {
       await back.press("Enter");
       await expect(watch).toHaveAccessibleDescription("In progress · 4 / 4 seats · 3 bots · One hand");
       await watch.press("Enter");
-      await expect(viewer.getByText(`Hand 1 · Paused · ${committed.wallCount} tiles in wall`)).toBeVisible();
+      await expect(watchBoard(viewer).locator(".wall-count")).toHaveText(String(committed.wallCount));
 
       await page.bringToFront();
       await tap(page, "Table options");
@@ -288,9 +360,10 @@ test.describe("mounted watch and stats", () => {
       await expect(page.getByRole("heading", { name: "Find your fourth." })).toBeVisible();
       await viewer.bringToFront();
       expect(await (await unavailable).json()).toEqual({ error: { code: "watch_unavailable" } });
-      await expect(viewer.getByRole("status")).toHaveText("This public table is no longer available.");
+      await expect(viewer.getByRole("status").filter({ hasText: "This public table is no longer available." })).toBeVisible();
       await expect(viewer.getByText(hostName, { exact: true })).toHaveCount(0);
       await expect(seats).toHaveCount(0);
+      await expect(watchBoard(viewer)).toHaveCount(0);
       await expect(viewer.getByRole("heading", { name: "Public play" })).toHaveCount(0);
       await expect(claim).toHaveCount(0);
       const refreshed = receive(viewer, listing, "GET");
@@ -324,7 +397,7 @@ test.describe("mounted watch and stats", () => {
     page.on("request", request => {
       const path = new URL(request.url()).pathname;
       if (path.includes("/api/")) reads.push(request.url());
-      if (/\/assets\/(?:watch-position|tile-suits|mahjong)-/.test(path)) playBundles.push(path);
+      if (hallAsset.test(path) || /\/assets\/(?:watch-position|mahjong)-/.test(path)) playBundles.push(path);
     });
     await page.goto(url("watch/"));
     const refresh = page.getByRole("button", { name: "Refresh public tables" });
@@ -354,6 +427,261 @@ test.describe("mounted watch and stats", () => {
     }
     expect(reads).toEqual(Array(3).fill(url("api/watch/public")));
     expect(playBundles).toEqual([]);
+  });
+
+  test("an invite-only Mahjong watch link shows the live board without a seat and clears it on revocation", async ({
+    page, browser, baseURL,
+  }) => {
+    const url = urls(baseURL!);
+    const host = mahjongWire(page);
+    await page.goto(url("mahjong/"));
+    await page.getByLabel("Display name").fill("Private Willow");
+    await tap(page, "Play with bots");
+    await expect(page.getByRole("heading", { name: "Take a seat." })).toBeVisible();
+    const roomId = host.state().roomId;
+    const { href, code } = await share(page, url, "mahjong", roomId);
+    await tap(page, "Mark ready");
+    const start = page.getByRole("button", { name: "Start match", exact: true });
+    await expect(start).toBeEnabled();
+    await start.tap();
+    await tap(page, "Pause");
+    await expect(page.getByRole("button", { name: "Resume", exact: true })).toBeVisible();
+    const spectator = await browser.newContext({ viewport: { width: 320, height: 730 }, hasTouch: true });
+    try {
+      const viewer = await spectator.newPage();
+      const readPath = url("api/watch/read");
+      const requests: Request[] = [];
+      let sockets = 0;
+      viewer.on("request", request => { if (new URL(request.url()).pathname.includes("/api/")) requests.push(request); });
+      viewer.on("websocket", () => { sockets++; });
+      const opened = receive(viewer, readPath, "POST");
+      await viewer.goto(href);
+      const response = await opened;
+      const view = await body<MahjongWitness>(response);
+      expect(view).toMatchObject({ game: "mahjong", status: "playing", position: { paused: true } });
+      expect(view).not.toHaveProperty("takeBotRoomId");
+      expect(await response.headerValue("set-cookie")).toBeNull();
+      expect(response.request().postDataJSON().code === code).toBe(true);
+      await assertMahjongBoard(viewer, view, url);
+      await expect(viewer.getByRole("link", { name: /Take a bot seat/ })).toHaveCount(0);
+      const publicRead = await viewer.request.get(url(`api/watch/public/${roomId}`));
+      expect(publicRead.status()).toBe(404);
+
+      await page.bringToFront();
+      await tap(page, "Table options");
+      const options = page.getByRole("dialog", { name: "Table options", exact: true });
+      await options.getByRole("button", { name: "Watch sharing", exact: true }).tap();
+      const stopped = receive(page, url("api/watch/link"), "POST");
+      await tap(page, "Turn off watch link");
+      expect(await body(await stopped)).toEqual({ code: null });
+      await viewer.bringToFront();
+      await expect(viewer.getByRole("status").filter({ hasText: "This watch link is no longer available. Ask the host for a new link." }))
+        .toBeVisible();
+      await expect(watchBoard(viewer)).toHaveCount(0);
+      await expect(viewer.getByText("Private Willow", { exact: true })).toHaveCount(0);
+      expect([...new Set(requests.map(request => `${request.method()} ${request.url()}`))]).toEqual([`POST ${readPath}`]);
+      expect((await Promise.all(requests.map(request => request.headerValue("cookie")))).every(cookie => cookie === null)).toBe(true);
+      expect(sockets).toBe(0);
+      expect(await spectator.cookies()).toEqual([]);
+    } finally { await spectator.close(); }
+  });
+
+  test("fixture: the Mahjong Hall keeps the board through claims, poll gaps, settlement and denial", async ({
+    page, baseURL,
+  }, testInfo) => {
+    const url = urls(baseURL!);
+    const roomId = "r".repeat(22);
+    const detail = url(`api/watch/public/${roomId}`);
+    const initial: NonNullable<MahjongWitness["position"]> = {
+      handNumber: 3, matchHands: 4, dealerSeat: 2, phase: "turn", wallCount: 18, paused: false,
+      rulesVersion: "changsha-two-tile-kong-v2", kongRoll: { seat: 1, dice: [2, 5] }, trigger: null, settlement: null,
+      seats: [
+        { seat: 0, concealedCount: 13, discards: ["d5", "b8", "c3"], melds: [], total: -2, tableTotal: 7,
+          revealedTiles: ["b1", "b1", "b3", "b4", "b6", "b7", "c1", "c1", "c2", "c3", "c4", "c6", "c9"] },
+        { seat: 1, concealedCount: 7, discards: ["c2", "d3"], total: 3, tableTotal: 13,
+          revealedTiles: ["b1", "b2", "b3", "b5", "b5", "b6", "b8"],
+          melds: [{ kind: "peng", method: null, fromSeat: 3, tiles: ["d9", "d9", "d9"] },
+            { kind: "gang", method: "concealed", fromSeat: null, tiles: [null, null, null, null] }] },
+        { seat: 2, concealedCount: 13, discards: ["d2", "b6"], melds: [], total: -3, tableTotal: -2,
+          revealedTiles: ["b2", "b2", "b3", "b4", "b7", "b9", "d1", "d1", "d3", "d5", "d6", "d6", "d8"] },
+        { seat: 3, concealedCount: 10, discards: ["c5", "b5"], total: 2, tableTotal: 2,
+          revealedTiles: ["c1", "c4", "c4", "c5", "c7", "d2", "d4", "d7", "d7", "d9"],
+          melds: [{ kind: "chi", method: null, fromSeat: 2, tiles: ["c6", "c7", "c8"] }] },
+      ],
+    };
+    const roster: MahjongWitness["seats"] = [
+      { seat: 0, name: "Willow of the Mountain Court", bot: false, occupied: true },
+      { seat: 1, name: "Pip", bot: true, occupied: true },
+      { seat: 2, name: "Tallow", bot: true, occupied: true },
+      { seat: 3, name: "Nori", bot: true, occupied: true },
+    ];
+    let response: MahjongWitness | null = {
+      game: "mahjong", status: "playing", revision: 100, seats: roster, turnSeat: 1, position: initial,
+    };
+    const assets: string[] = [];
+    const playerAssets: string[] = [];
+    let reads = 0;
+    page.on("response", reply => { if (hallAsset.test(new URL(reply.url()).pathname) && reply.ok()) assets.push(reply.url()); });
+    page.on("request", event => {
+      const path = new URL(event.url()).pathname;
+      if (/\/assets\/(?:index|table|table-sounds|ambient|callouts|changsha-calls)-|\.mp3$/.test(path)) playerAssets.push(path);
+    });
+    await page.route(detail, route => {
+      reads++;
+      return route.fulfill(response ? { json: response } : { status: 404, json: { error: { code: "watch_unavailable" } } });
+    });
+    await page.setViewportSize({ width: 320, height: 730 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.clock.install();
+    await page.goto(url(`watch/#table=${roomId}`));
+    const board = watchBoard(page);
+    const stage = board.locator(".board-stage");
+    const phase = board.locator(".turn-title");
+    const cue = board.locator(".watch-play-cue");
+    const dial = board.locator(".hall-dial-plate");
+    await assertMahjongBoard(page, response, url);
+    const oldStage = (await stage.elementHandle())!;
+    await expect(phase).toHaveText("Pip’s turn");
+    await expect(dial).toHaveAttribute("data-lit", "right");
+    await expect(stage.locator(".seat-label.current")).toHaveAttribute("data-seat", "1");
+    await expect(stage.locator(".hall-dial-die").first().locator("circle")).toHaveCount(2);
+    await expect(stage.locator(".hall-dial-die").last().locator("circle")).toHaveCount(5);
+    await expect(stage.locator(".seat-cast")).not.toHaveAttribute("data-idling", "");
+    await expect(stage.locator(".seat-label").first()).toHaveCSS("transition-duration", "0s");
+    await expect.poll(() => stage.locator(".river use").first().evaluate(node => (node as SVGGraphicsElement).getBBox().width))
+      .toBeGreaterThan(0);
+    expect(await board.locator(".board-well").evaluate(node => getComputedStyle(node, "::before").backgroundImage))
+      .toContain(url("assets/hall-dragon-"));
+    expect(assets.map(asset => new URL(asset).pathname)).toEqual(expect.arrayContaining([
+      expect.stringMatching(/\/assets\/watch-mahjong-[\w-]+\.js$/),
+      expect.stringMatching(/\/assets\/watch-mahjong-[\w-]+\.css$/),
+      expect.stringMatching(/\/assets\/tile-suits-[\w-]+\.svg$/),
+      expect.stringMatching(/\/assets\/hall-dragon-[\w-]+\.svg$/),
+    ]));
+    for (const [width, height] of [[320, 730], [740, 320], [1440, 900]]) {
+      await page.setViewportSize({ width, height });
+      await fitsPhone(page);
+      expect(await stage.evaluate(node => {
+        const stage = node.getBoundingClientRect();
+        const tiles = [...node.querySelectorAll(".edge-reveals .tile-target, .edge-melds .tile-target")];
+        return tiles.every(tile => {
+          const box = tile.getBoundingClientRect();
+          return box.width > 0 && box.height > 0 && box.left >= stage.left - 1 && box.right <= stage.right + 1 &&
+            box.top >= stage.top - 1 && box.bottom <= stage.bottom + 1;
+        });
+      }), `dense public proof fits ${width}×${height}`).toBe(true);
+      expect(await stage.evaluate((node, positions) => positions.filter(place => {
+        const rack = node.querySelector(`.backs--${place}`)!.getBoundingClientRect();
+        const plate = node.querySelector(`.seat-label--${place}`)!.getBoundingClientRect();
+        return rack.right > plate.left && rack.left < plate.right && rack.bottom > plate.top && rack.top < plate.bottom;
+      }), places), `the nameplates leave the racks visible at ${width}×${height}`).toEqual([]);
+      await board.screenshot({ path: testInfo.outputPath(`watch-${width}x${height}.png`), animations: "disabled" });
+    }
+
+    const summary = board.getByText("Read public tiles", { exact: true });
+    await summary.press("Enter");
+    await expect(summary).toBeFocused();
+    const proof = board.getByRole("group", { name: "Opening evidence", exact: true }).filter({ has: page.getByRole("img", { name: "9 characters" }) });
+    await expect(proof.getByRole("img")).toHaveCount(13);
+    const concealed = board.getByRole("group", { name: "Concealed Kong", exact: true }).last();
+    await expect(concealed.getByRole("img", { name: "Concealed tile" })).toHaveCount(4);
+    await expect(concealed.locator("use")).toHaveCount(0);
+
+    const update = async (value: MahjongWitness | null) => {
+      response = value;
+      const poll = page.waitForResponse(reply => reply.url() === detail);
+      await page.clock.fastForward(4_000);
+      return poll;
+    };
+    const latest = structuredClone(response);
+    latest.revision++;
+    latest.turnSeat = 2;
+    latest.position!.kongRoll = null;
+    latest.position!.seats[1].discards.push("c7", "d4");
+    await update(latest);
+    await expect(phase).toHaveText("Tallow’s turn");
+    await expect(cue).toHaveText("Pip discarded 7 characters, 4 dots");
+    await expect(stage.locator(".river--right .last-discard")).toHaveCount(2);
+    await expect(summary).toBeFocused();
+
+    const claim = structuredClone(latest);
+    claim.revision += 4;
+    claim.turnSeat = null;
+    claim.position!.phase = "claim";
+    claim.position!.trigger = { seat: 3, faces: ["b9"] };
+    claim.position!.seats[3].discards.push("b9");
+    await update(claim);
+    await expect(cue).toHaveText("Claim from Nori · 9 bamboo");
+    await expect(stage.locator(".center-trigger use")).toHaveAttribute("href", /#lt-b9$/);
+    await expect(stage.locator(".river--left .last-discard")).toHaveCount(1);
+    await expect(dial).toHaveAttribute("data-lit", "left");
+
+    const called = structuredClone(claim);
+    called.revision++;
+    called.turnSeat = 1;
+    called.position!.phase = "turn";
+    called.position!.trigger = null;
+    called.position!.seats[3].discards.pop();
+    called.position!.seats[1].concealedCount -= 2;
+    called.position!.seats[1].revealedTiles.length = 5;
+    called.position!.seats[1].melds.push({ kind: "peng", fromSeat: 3, tiles: ["b9", "b9", "b9"] });
+    await update(called);
+    await expect(cue).toHaveText("Pip · Peng");
+    const meld = stage.getByRole("group", { name: "Peng · from South", exact: true })
+      .filter({ has: page.getByRole("img", { name: "9 bamboo", exact: true }) });
+    await expect(meld.getByRole("img", { name: "9 bamboo" })).toHaveCount(3);
+    await expect(stage.locator(".river--left [href$='#lt-b9']")).toHaveCount(0);
+
+    const gap = structuredClone(called);
+    gap.revision += 4;
+    gap.turnSeat = 0;
+    gap.position!.phase = "turn";
+    gap.position!.trigger = null;
+    gap.position!.seats[2].discards.push("d7");
+    await update(gap);
+    await expect(cue).toBeEmpty();
+    await expect(stage.locator(".last-discard")).toHaveCount(0);
+    await expect(stage.locator(".river--far use").last()).toHaveAttribute("href", /#lt-d7$/);
+
+    const between = structuredClone(gap);
+    between.revision++;
+    between.turnSeat = null;
+    between.position!.phase = "settled";
+    between.position!.settlement = { reason: "win", winners: [1, 2], nextDealerSeat: 3 };
+    await update(between);
+    await expect(phase).toHaveText("Between hands");
+    await expect(board.getByText("Pip and Tallow win the hand.")).toBeVisible();
+    await expect(board.getByText("Waiting for the next hand. Nori will deal.")).toBeVisible();
+    await expect(dial).toHaveAttribute("data-lit", "");
+
+    const finished = structuredClone(between);
+    finished.revision += 20;
+    finished.status = "finished";
+    finished.position!.handNumber = 4;
+    finished.position!.settlement = { reason: "draw", winners: [], nextDealerSeat: 2 };
+    await update(finished);
+    await expect(phase).toHaveText("Match finished");
+    await expect(board.getByText("This hand ended in a draw.")).toBeVisible();
+    await expect(board.getByText("The final table remains on view.")).toBeVisible();
+    await assertMahjongBoard(page, finished, url);
+    expect(await stage.evaluate((node, old) => node === old, oldStage)).toBe(true);
+
+    const whenHidden = reads;
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.clock.fastForward(12_000);
+    expect(reads).toBe(whenHidden);
+    response = null;
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await expect(page.getByRole("status").filter({ hasText: "This public table is no longer available." })).toBeVisible();
+    await expect(board).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Watch Changsha Mahjong" })).toBeFocused();
+    expect(playerAssets).toEqual([]);
   });
 
   test("a Mahjong watch link opens a separate, explicit bot-seat claim", async ({ page, browser, baseURL }) => {
@@ -419,9 +747,9 @@ test.describe("mounted watch and stats", () => {
       await expect(peerOptions.getByRole("button", { name: "Watch sharing" })).toHaveCount(0);
       await peerOptions.getByRole("button", { name: "Close dialog", exact: true }).tap();
       await viewer.bringToFront();
-      await expect(viewer.getByText(/^Hand 1 ·/)).toBeVisible();
-      await expect(viewer.getByText(/concealed tiles? ·/)).toHaveCount(4);
-      await expect(viewer.getByRole("group", { name: /rack/i })).toHaveCount(0);
+      await expect(watchBoard(viewer).locator(".table-caption")).toHaveText("Hand 1 / 1");
+      await expect(watchBoard(viewer).getByRole("img", { name: /’s rack: \d+ concealed tiles$/ })).toHaveCount(4);
+      await expect(watchBoard(viewer).locator(".backs use")).toHaveCount(0);
     } finally { await spectator.close(); }
   });
 

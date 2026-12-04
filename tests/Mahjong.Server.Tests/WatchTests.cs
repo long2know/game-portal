@@ -273,18 +273,16 @@ public sealed class WatchTests
 
         var read = await Watch(viewer, code);
         Assert.Equal("playing", read.Text("status"));
-        var position = Position(read);
-        Keys(position, "handNumber dealerSeat phase wallCount paused seats settlement");
-        Assert.All(position.GetProperty("seats").EnumerateArray(), seat => Keys(seat, "seat concealedCount discards melds total"));
-        Assert.Equal(paused.Table().GetProperty("wallCount").GetInt32(), position.GetProperty("wallCount").GetInt32());
-        Assert.True(position.GetProperty("paused").GetBoolean());
+        AssertMahjongPosition(read, await StoredMahjong(server, id));
+        Assert.True(Position(read).GetProperty("paused").GetBoolean());
+        Assert.Equal(paused.At("room", "seats").EnumerateArray().Select(seat => seat.Text("displayName")),
+            read.GetProperty("seats").EnumerateArray().Select(seat => seat.Text("name")));
         Assert.DoesNotContain(paused.Private().Text("inviteCode"), read.GetRawText());
         Assert.DoesNotContain(id, read.GetRawText());
         Assert.DoesNotContain("Private chat must stay private", read.GetRawText());
         Assert.Equal("room_not_found", (await player.Command("joinRoom", new { roomId = id, takeBot = true })).Error());
         var saved = await MahjongState(server, id);
-        var privateTile = paused.At("self", "hand")[0].Text("tileId");
-        Assert.DoesNotContain(privateTile, (await Watch(viewer, code)).GetRawText());
+        Assert.True(JsonElement.DeepEquals(read, await Watch(viewer, code)));
         Assert.Equal(saved, await MahjongState(server, id));
 
         (await host.Command("makePublic", Expected(paused))).Ok();
@@ -351,6 +349,45 @@ public sealed class WatchTests
     }
 
     [Fact]
+    public async Task WatchMahjongShowsOnlyCommittedPublicFacesAndDice()
+    {
+        const string mount = "/game-portal";
+        const string profile = ChangshaEngine.TwoTileKongV2Profile;
+        await using var server = Mounted(mount);
+        await server.StartAsync();
+        var owner = await Guest(server, mount, "Mahjong host");
+        var viewer = new User(server, mount);
+        using var host = await owner.Connect();
+        var id = (await StartMahjong(host, "public", profile)).Text("roomId");
+        var code = await Enable(owner, "mahjong", id);
+
+        IEnumerable<GameState> Play(ulong seed) => PlayMahjong(new(1, 0,
+            new(seed * 256 + 1, 0x9e3779b97f4a7c15ul ^ seed), profile,
+            TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(8)));
+        var claim = Play(11).First(game =>
+        {
+            var view = ChangshaEngine.ViewPublic(game);
+            return view.Window?.Trigger is not null && view.Seats.Any(seat => !seat.RevealedTiles.IsEmpty)
+                && view.Seats.Any(seat => seat.Melds.Any(meld => meld.FromSeat.HasValue));
+        });
+        var roll = Play(110).First(game =>
+        {
+            var view = ChangshaEngine.ViewPublic(game);
+            return view.KongRoll is { } dice && view.Seats[dice.Seat].Melds.Any(meld => meld.Method == "concealed")
+                && ChangshaEngine.ViewSeat(game, dice.Seat).KongReplacements is { IsEmpty: false };
+        });
+
+        foreach (var game in new[] { claim, roll })
+        {
+            var room = await SeedMahjong(server, id, _ => game);
+            var watch = await Watch(viewer, code, handoff: true);
+            AssertMahjongPosition(watch, room);
+            Assert.True(JsonElement.DeepEquals(watch, await PublicWatch(viewer, id, handoff: true)));
+        }
+        Assert.Empty(viewer.Cookies.GetAllCookies());
+    }
+
+    [Fact]
     public async Task MahjongLinkSurvivesOrdinaryHandsAndTerminalRecoveryButNotRematch()
     {
         await using var server = Mounted();
@@ -361,7 +398,7 @@ public sealed class WatchTests
         var live = await StartMahjong(host, "public");
         var id = live.Text("roomId");
         var code = await Enable(owner, "mahjong", id);
-        await SeedSettledMahjong(server, id, hand: 1);
+        var firstHand = await SeedSettledMahjong(server, id, hand: 1);
         using var between = await owner.Connect();
         (await between.Sync(id)).Ok();
         var waiting = await between.Snapshot();
@@ -371,13 +408,13 @@ public sealed class WatchTests
         Assert.True(JsonElement.DeepEquals(settled, await PublicWatch(viewer, id)));
         Assert.Equal("playing", settled.Text("status"));
         Assert.Equal("settled", Position(settled).Text("phase"));
-        Assert.NotEqual(JsonValueKind.Null, Position(settled).GetProperty("settlement").ValueKind);
+        AssertMahjongPosition(settled, firstHand);
         (await between.Command("nextHand", Expected(waiting))).Ok();
         var next = await Watch(viewer, code, handoff: true);
         Assert.Equal(2, Position(next).GetProperty("handNumber").GetInt32());
         Assert.True(Revision(next) > Revision(settled));
 
-        await SeedSettledMahjong(server, id, hand: 4);
+        var lastHand = await SeedSettledMahjong(server, id, hand: 4);
         using var complete = await owner.Connect();
         (await complete.Sync(id)).Ok();
         var finished = await complete.Snapshot();
@@ -387,6 +424,8 @@ public sealed class WatchTests
         Assert.Equal("finished", terminal.Text("status"));
         Assert.Equal(JsonValueKind.Null, terminal.GetProperty("turnSeat").ValueKind);
         Assert.Equal(4, Position(terminal).GetProperty("handNumber").GetInt32());
+        Assert.NotEmpty(ChangshaEngine.ViewPublic(lastHand.Game!).Settlement!.Winners[0].WinningHand.ConcealedTiles);
+        AssertMahjongPosition(terminal, lastHand);
         (await complete.Command("rematch", Expected(finished))).Ok();
         await Unavailable(viewer, Read, new { code });
         var again = await Enable(owner, "mahjong", id);
@@ -482,9 +521,9 @@ public sealed class WatchTests
         return played;
     }
 
-    private static async Task<JsonElement> StartMahjong(Client host, string visibility)
+    private static async Task<JsonElement> StartMahjong(Client host, string visibility, string rulesVersion = ChangshaEngine.Profile)
     {
-        (await host.Command("createRoom", new { visibility, matchHands = 4, fillBots = true })).Ok();
+        (await host.Command("createRoom", new { visibility, matchHands = 4, fillBots = true, rulesVersion })).Ok();
         var waiting = await host.Snapshot();
         (await host.Command("setReady", new { roomId = waiting.Text("roomId"), expectedRoomRevision = waiting.RoomRevision(),
             ready = true })).Ok();
@@ -493,33 +532,108 @@ public sealed class WatchTests
         return await host.Snapshot();
     }
 
-    private static async Task SeedSettledMahjong(Kestrel server, string id, int hand)
+    private static Task<RoomCheckpoint> SeedSettledMahjong(Kestrel server, string id, int hand) =>
+        SeedMahjong(server, id, room => PlayMahjong(new(hand, 0, new(257, 0x9e3779b97f4a7c14ul), room.RulesVersion,
+            TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(8))).Last());
+
+    private static IEnumerable<GameState> PlayMahjong(HandStart start)
+    {
+        var game = ChangshaEngine.StartHand(start, DateTimeOffset.UtcNow);
+        for (var step = 0; step < 300; step++)
+        {
+            yield return game;
+            if (game.Window is null) yield break;
+            var view = ChangshaEngine.ViewPublic(game);
+            var (seat, choice) = Enumerable.Range(0, 4)
+                .Select(seat => (seat, BotPolicy.Pick(view, ChangshaEngine.ViewSeat(game, seat))))
+                .First(candidate => candidate.Item2 is not null);
+            var result = ChangshaEngine.Apply(game, new Choose(seat, game.Window.Id, choice!),
+                game.AdvancedAtGameTime.AddMilliseconds(10));
+            Assert.Equal(MoveStatus.Accepted, result.Status);
+            game = result.State;
+        }
+        Assert.Fail("Seeded hand did not settle.");
+    }
+
+    private static async Task<RoomCheckpoint> StoredMahjong(Kestrel server, string id) => RoomCheckpoint.Read(id,
+        Assert.IsType<string>(await Sql(server, "SELECT Checkpoint FROM Rooms WHERE Id=$id", ("$id", id))));
+
+    private static async Task<RoomCheckpoint> SeedMahjong(Kestrel server, string id, Func<RoomCheckpoint, GameState> fixture)
     {
         await server.StopAsync();
-        var row = new RoomRow { Id = id, Checkpoint = Assert.IsType<string>(
-            await Sql(server, "SELECT Checkpoint FROM Rooms WHERE Id=$id", ("$id", id))) };
-        var room = RoomCheckpoint.Read(row);
-        var game = ChangshaEngine.StartHand(new(hand, 0, new(7, 29), room.RulesVersion,
-            TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(8)), DateTimeOffset.UtcNow);
-        while (game.Window is { } window)
-        {
-            var expired = ChangshaEngine.Apply(game, new Expire(window.Id), window.ClosesAt);
-            Assert.Equal(MoveStatus.Accepted, expired.Status);
-            game = expired.State;
-        }
+        var row = new RoomRow { Id = id, Checkpoint = "" };
+        var room = await StoredMahjong(server, id);
+        var game = fixture(room);
         var view = ChangshaEngine.ViewPublic(game);
-        Assert.NotNull(view.Settlement);
         room.Game = game;
-        room.Status = hand == room.MatchHands ? "complete" : "betweenHands";
-        room.WindowAnchor = null;
+        room.Status = view.Settlement is null ? "playing" : view.HandNumber == room.MatchHands ? "complete" : "betweenHands";
+        room.PauseStartedUtc = view.Settlement is null ? game.AdvancedAtGameTime : null;
+        room.AutoResumeAtUtc = room.PauseStartedUtc?.AddMinutes(3);
         room.NextBotGameTime = null;
-        room.Totals = view.Settlement.SeatResults.Select(result => result.Delta).ToArray();
+        if (view.Settlement is { } result) room.Totals = result.SeatResults.Select(seat => seat.Delta).ToArray();
+        room.TableTotals[0] = room.Totals[0] + 23;
         room.TouchRevision();
         room.AdvanceGameRevision();
+        room.WindowAnchor = view.Window is null ? null : room.GameRevision;
         room.Store(row);
         await Sql(server, "UPDATE Rooms SET Checkpoint=$checkpoint, Waiting=0 WHERE Id=$id",
             ("$checkpoint", row.Checkpoint), ("$id", id));
         await server.StartAsync();
+        return room;
+    }
+
+    private static void AssertMahjongPosition(JsonElement watch, RoomCheckpoint room)
+    {
+        var game = room.Game!;
+        var expected = ChangshaEngine.ViewPublic(game);
+        var position = Position(watch);
+        Keys(position, "handNumber matchHands rulesVersion dealerSeat phase wallCount paused kongRoll trigger seats settlement");
+        AssertJsonValue(watch.GetProperty("turnSeat"), expected.TurnSeat);
+        AssertJsonValue(position.GetProperty("handNumber"), expected.HandNumber);
+        AssertJsonValue(position.GetProperty("matchHands"), room.MatchHands);
+        AssertJsonValue(position.GetProperty("rulesVersion"), room.RulesVersion);
+        AssertJsonValue(position.GetProperty("phase"), expected.Phase);
+        AssertJsonValue(position.GetProperty("dealerSeat"), expected.DealerSeat);
+        AssertJsonValue(position.GetProperty("wallCount"), expected.WallCount);
+        AssertJsonValue(position.GetProperty("paused"), room.PauseStartedUtc.HasValue);
+        AssertJsonValue(position.GetProperty("trigger"), expected.Window?.Trigger);
+        AssertJsonValue(position.GetProperty("kongRoll"), expected.KongRoll is { } roll ? new { roll.Seat, roll.Dice } : null);
+        AssertJsonValue(position.GetProperty("settlement"), expected.Settlement is { } settlement ? new
+        {
+            settlement.Reason, settlement.NextDealerSeat,
+            winners = settlement.Winners.Select(winner => winner.Seat).ToArray()
+        } : null);
+
+        var visible = new HashSet<string>(expected.Window?.Trigger?.Faces ?? []);
+        var seats = position.GetProperty("seats");
+        Assert.Equal(4, seats.GetArrayLength());
+        foreach (var chair in expected.Seats)
+        {
+            var actual = seats[chair.Seat];
+            Keys(actual, "seat concealedCount discards melds revealedTiles total tableTotal");
+            AssertJsonValue(actual.GetProperty("seat"), chair.Seat);
+            AssertJsonValue(actual.GetProperty("concealedCount"), chair.ConcealedCount);
+            AssertJsonValue(actual.GetProperty("discards"), chair.Discards);
+            AssertJsonValue(actual.GetProperty("revealedTiles"), chair.RevealedTiles);
+            AssertJsonValue(actual.GetProperty("melds"), chair.Melds);
+            AssertJsonValue(actual.GetProperty("total"), room.Totals[chair.Seat]);
+            AssertJsonValue(actual.GetProperty("tableTotal"), room.TableTotals[chair.Seat]);
+            visible.UnionWith(chair.Discards.Concat(chair.RevealedTiles)
+                .Concat(chair.Melds.SelectMany(meld => meld.Tiles).OfType<string>()));
+        }
+
+        var allPrivate = Enumerable.Range(0, 4).Select(seat => ChangshaEngine.ViewSeat(game, seat))
+            .SelectMany(view => view.Hand.Concat(view.KongReplacements ?? [])).ToArray();
+        var hidden = allPrivate.Where(tile => !visible.Contains(tile.Face)).ToArray();
+        Assert.NotEmpty(hidden);
+        Assert.All(hidden, tile => Assert.DoesNotContain($"\"{tile.Face}\"", position.GetRawText()));
+        Assert.All(allPrivate, tile => Assert.DoesNotContain(tile.TileId, watch.GetRawText()));
+    }
+
+    private static void AssertJsonValue<T>(JsonElement actual, T expected)
+    {
+        var value = JsonSerializer.SerializeToElement(expected, Wire.Json);
+        Assert.True(JsonElement.DeepEquals(actual, value), $"Expected {value}; got {actual}");
     }
 
     private static Task<object?> MahjongState(Kestrel server, string id) => Sql(server, """

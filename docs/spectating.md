@@ -11,6 +11,16 @@ Private tables aren't discoverable by player or friendship; that would require
 a separate, mutual opt-in access model. Browser-local games and private solo
 saves cannot be shared.
 
+Once Mahjong starts, spectators see the four-seat Changsha table: nameplates,
+face-down racks, the wall count, exposed calls and opening evidence, and each
+seat's discard river. The Hall dial marks the current turn or public claim
+source. Open **Read public tiles** to see a larger view of the same visible tiles.
+The final board stays in view between hands and at match end, with the result
+and, between hands, who will deal next. Active play polls about every 2.5 seconds;
+it never guesses move order from missed revisions. Watching pauses polling
+in a hidden tab and removes the board if the link or public table becomes
+unavailable.
+
 The host shares `watch/#watch=<code>` relative to the portal mount. The fragment
 stays in the browser; the watcher sends the code only in a POST body. Treat the
 link as a bearer secret: anyone who receives it can forward it.
@@ -81,7 +91,7 @@ The `position` fields are separately allowlisted; they are not player DTOs:
 | Game | Position |
 | --- | --- |
 | Chess, Go, Reversi, Checkers, Chinese Checkers, Xiangqi, Gomoku | `rows`, `columns`, `cells:[{id,row,column,owner,piece}]`, `winners`, `scores` (array or null). |
-| Mahjong | `handNumber`, `dealerSeat`, `phase` (`turn`, `claim`, or `settled`), `wallCount`, `paused`, `seats:[{seat,concealedCount,discards,melds,total}]`, `settlement` (null or `{reason,nextDealerSeat,winners}`). Each `meld` is `{kind,method,fromSeat,tiles}`; concealed kongs have four null faces. Between hands is `playing` with phase `settled`. |
+| Mahjong | `handNumber`, `matchHands`, `rulesVersion`, `dealerSeat`, `phase` (`turn`, `claim`, or `settled`), `wallCount`, `paused`, `kongRoll` (null or `{seat,dice}`), `trigger` (null or `{seat,faces}`), `seats:[{seat,concealedCount,discards,melds,revealedTiles,total,tableTotal}]`, `settlement` (null or `{reason,nextDealerSeat,winners}`). Each `meld` is `{kind,method,fromSeat,tiles}`; concealed kongs have four null faces. `total` is the match score; `tableTotal` is the running score at that table. Between hands is `playing` with phase `settled`. |
 | Hold'em | `handNumber`, `buttonSeat`, `street` (0–3, preflop through river), `potChips`, `matchWinnerSeat`, `board:[{rank,suit}]`, `seats:[{seat,stack,streetCommitted,handCommitted,dealtIn,folded,isAllIn}]`. No pocket or showdown cards. |
 | Jade Letters | `rows`, `columns`, `variant`, `scores`, `rackSizes`, `bagCount`, `winners`, `board:[{row,column,seat,recent,tile:{letter,points,blank}}]`, `premiums:[{row,column,kind}]`. |
 | Big Two | `winnerSeat`, `seats:[{seat,cardsRemaining}]`, `lastPlay` (null or `{seat,kind,cards:[{rank,suit}]}`). |
@@ -93,3 +103,6 @@ The `position` fields are separately allowlisted; they are not player DTOs:
 
 Snapshots omit chat, private tiles/cards/resources, legal actions, random
 inputs, raw checkpoints, guest IDs, join links, and rating/command receipts.
+Mahjong's `revealedTiles` is only the existing public opening proof. The
+spectator gets no decision windows or deadlines, replacement candidates or
+stack selections, and no winning-hand inventory, even after settlement.

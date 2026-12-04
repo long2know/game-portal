@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import type { Snapshot } from "../src/protocol";
 import type { FeedbackWindow } from "./fixtures/geometry";
 
 const fixture = `http://127.0.0.1:${Number(process.env.MAHJONG_GEOMETRY_PORT ?? 4179)}/e2e/fixtures/geometry.html`;
@@ -171,11 +170,9 @@ test("the passive Hall dial paints server dice once per roll and keeps them when
     (window as DialWindow).dialTest = {
       paint: (id, dice, motion, paused = false) => {
         dial.present({
-          roomId: "dial-test", room: { paused }, self: { seat: 0 }, game: {
-            handNumber: 1, dealerSeat: 0, turnSeat: 1, window: { windowId: id },
-            ...(dice && { kongRoll: { seat: 1, dice, lowerDie: Math.min(...dice) } }),
-          },
-        } as Snapshot, motion);
+          viewFrom: 0, dealerSeat: 0, turnSeat: 1, triggerSeat: null, paused,
+          roll: dice && { key: id, dice, lowerDie: Math.min(...dice) },
+        }, motion);
         return [started, center.getAnimations({ subtree: true }).length];
       },
       clear: () => dial.clear(),

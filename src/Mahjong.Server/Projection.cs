@@ -9,6 +9,9 @@ internal static class Projection
     // Absolute seat order matches the artwork in web/src/actors.ts.
     private static readonly ImmutableArray<string> PortalBotNames = ["Maple", "Pip", "Tallow", "Nori"];
 
+    public static string? DisplayName(Chair chair, int seat, bool portalEnabled) =>
+        portalEnabled && chair.IsBot ? PortalBotNames[seat] : chair.DisplayName;
+
     private sealed record SeatSnapshot(int Seat, string? InviteCode, HandTile[] Hand, string? DrawnTileId,
         LegalOption[] LegalOptions,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ImmutableArray<HandTile>? KongReplacements,
@@ -50,7 +53,7 @@ internal static class Projection
                 {
                     seat = index,
                     kind = chair.IsBot ? "bot" : chair.IsOpen ? "open" : "human",
-                    displayName = portalEnabled && chair.IsBot ? PortalBotNames[index] : chair.DisplayName,
+                    displayName = DisplayName(chair, index, portalEnabled),
                     chair.Ready,
                     connected = chair.GuestId is { } id && connected(id)
                 }).ToArray(),

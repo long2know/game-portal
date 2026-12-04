@@ -1,6 +1,6 @@
-.watch-content, .watch-seat-card { display: grid; gap: .75rem; min-inline-size: 0; }
+.watch-content { display: grid; gap: .75rem; min-inline-size: 0; }
 .watch-content .insights-panel { justify-items: start; width: 100%; }
-.watch-directory, .watch-roster, .watch-score-list, .watch-seat-cards {
+.watch-directory, .watch-roster, .watch-score-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
   inline-size: 100%;
@@ -16,7 +16,7 @@
   align-items: center;
   gap: .6rem;
 }
-.watch-seat-card, .watch-directory li, .watch-roster li, .watch-score-list li {
+.watch-directory li, .watch-roster li, .watch-score-list li {
   padding: .5rem .65rem;
   border: 1px solid var(--line);
   border-radius: .4rem;
@@ -58,7 +58,7 @@
 .watch-word-tile { color: #38281b; background: #f0d7a2; font-weight: 760; }
 .watch-pieces { display: flex; flex-wrap: wrap; gap: .35rem; }
 .watch-cards .playing-card { inline-size: clamp(2.4rem, 10vw, 4rem); }
-.watch-die, .watch-tile, .watch-flower {
+.watch-die, .watch-flower {
   display: grid;
   place-items: center;
   min-inline-size: 2rem;

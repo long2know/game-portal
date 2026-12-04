@@ -70,6 +70,22 @@ function dailyShelf(mount: string): HTMLElement {
   return feature;
 }
 
+function moreGames(): HTMLElement {
+  const heading = el("h2", "", "More games");
+  heading.id = "more-games-heading";
+  // These sibling apps use their own paths, not the Jade Court mount.
+  const games = [
+    link("NFL Blitz", "/nflblitz/", "button secondary"),
+    link("Poly Vector Racer", "/poly-vector-racer/", "button secondary"),
+  ];
+  games.forEach(game => game.rel = "noreferrer");
+  const section = el("section", "more-games",
+    el("div", "section-title", heading, el("p", "section-caption", "Hosted separately")),
+    el("div", "setup-actions", ...games));
+  section.setAttribute("aria-labelledby", heading.id);
+  return section;
+}
+
 export function lobby(mount: string): HTMLElement {
   const h1 = el("h1", "", "Find your ", el("em", "", "next move."));
   const hero = el("section", "lobby-hero", el("div", "hero-copy",
@@ -115,7 +131,7 @@ export function lobby(mount: string): HTMLElement {
   section.append(el("div", "section-title", heading,
     el("p", "section-caption", `${games.length} games · No account required`)), grid);
   const daily = dailyShelf(mount);
-  const root = el("div", "lobby", hero, daily, section);
+  const root = el("div", "lobby", hero, daily, moreGames(), section);
   discoverSaves(mount, daily);
   return root;
 }

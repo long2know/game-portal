@@ -10,6 +10,8 @@ The catalog is at `/portal/`; Changsha Mahjong is at `/portal/mahjong/`. Jade Le
 
 [Daily Court](docs/portal-api.md#daily-court) pairs a one-move Xiangqi tactic with a solvable Mahjong Solitaire stack. Both reset at 00:00 UTC and keep progress in this browser only.
 
+**More games** links to NFL Blitz at `/nflblitz/` and Poly Vector Racer at `/poly-vector-racer/` on the same host. Those apps are deployed separately and don't share Jade Court sessions.
+
 ## Run the published image
 
 On a Linux/amd64 Docker host, use GHCR **only after** [CI verifies anonymous access](docs/operations.md#run-the-published-image). If the package is private, use the [verified no-login image archive](docs/operations.md#no-login-image-archive) or [build from source](#run-with-docker-compose). Use a fresh `jade-court-data` volume, never a volume from another service.

@@ -105,6 +105,19 @@ square and move-mark styles load with the board renderer (including Daily
 Xiangqi), not on the lobby. The catalog marks use the existing sheet;
 the game modules and playable art are not requested there.
 
+Mahjong spectating uses the same table surface, Hall cast and suited sheet as
+the player view. Its board JavaScript and CSS are deferred until a Mahjong
+position arrives: the public directory, waiting screens, and other games'
+watch views do not request them. Tile backs need no suited glyphs, and watching
+does not load the player client, music, or sound effects.
+
+| 0.9.1 integrated native build, including served HTML | Gzip bytes | Limit |
+|---|---:|---:|
+| `/portal/` | 24,482 | 24,576 |
+| `/game-portal/` | 24,485 | 24,576 |
+| `/portal/mahjong/` | 29,239 | 32,768 |
+| `/game-portal/mahjong/` | 29,243 | 32,768 |
+
 | Seal Dash catalog build, including HTML from the native Release host | Gzip bytes | Limit |
 |---|---:|---:|
 | `/portal/` | 24,514 | 24,576 |

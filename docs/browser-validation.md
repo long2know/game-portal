@@ -140,6 +140,20 @@ another tab leaves a saved game alone until you choose **Resume your table**.
 older server; guest, game and WebSocket routes still use the app. Run published
 smoke without that flag to verify the integrated social backend.
 
+## Mahjong spectating
+
+The [watch and stats spec](../web/e2e/watch-stats.spec.ts) opens both the public
+directory and an invite-only host capability against the mounted server. It
+compares the four backed racks, public rivers, melds and opening evidence with
+committed play, checks the explicit bot-seat handoff, and verifies that lost
+access removes the board. The watch page itself uses anonymous reads only.
+
+A separate test feeds deterministic public snapshots through the same mounted
+app and assets. It covers the Hall dial and cast, dense opening evidence at
+320 px portrait, landscape and desktop, and a final board that stays visible.
+A missed poll cannot manufacture a last move; a public claim trigger still
+appears. This fixture complements the server and live-browser checks.
+
 ## Daily Court
 
 The [Daily Court spec](../web/e2e/daily-court.spec.ts) uses the real portal

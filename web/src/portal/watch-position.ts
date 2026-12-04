@@ -1,5 +1,3 @@
-import { faceName } from "../tile";
-import type { Face } from "../protocol";
 import type { Cell } from "./api";
 import { sideName, token } from "./art";
 import { isBoardId } from "./catalog";
@@ -13,10 +11,6 @@ type Board = { rows: number; columns: number; cells: Cell[]; scores: number[] | 
 type Card = { rank: number; suit: number };
 type Group<T> = { seats: ({ seat: number } & T)[] };
 type Outcome = { winnerSeat: number | null };
-type Mahjong = Group<{
-  concealedCount: number; discards: Face[]; melds: { kind: string; tiles: (Face | null)[] }[]; total: number;
-}> & { handNumber: number; dealerSeat: number; phase: "turn" | "claim" | "settled"; wallCount: number; paused: boolean;
-  settlement: { reason: string; winners: number[] } | null };
 type Holdem = Group<{ stack: number; streetCommitted: number; folded: boolean; isAllIn: boolean }> & {
   handNumber: number; street: number; potChips: number; board: Card[]; matchWinnerSeat: number | null;
 };
@@ -86,28 +80,6 @@ function boardGame(game: BoardId, state: Board, name: SeatName): HTMLElement[] {
   const board = grid(`${gameName(game)} board`, columns, rows, cells.map(square));
   board.dataset.game = game;
   return [board, ...(scores?.length ? [scoreList("Scores", scores.map((n, i) => `${name(i)}: ${points(n)}`))] : [])];
-}
-
-function tile(face: Face | null): HTMLElement {
-  return named(faceName(face), face ? `${face[1]}${{ b: "竹", c: "萬", d: "●" }[face[0]] ?? ""}` : "◆", "watch-tile");
-}
-
-function mahjong(state: Mahjong, name: SeatName): HTMLElement[] {
-  const phase = state.paused ? "Paused" : state.phase === "settled" ? "Hand complete" :
-    state.phase === "claim" ? "Claim window" : "In play";
-  const wind = ["East", "South", "West", "North"];
-  const summary = el("p", "", `Hand ${state.handNumber} · ${phase} · ${count(state.wallCount, "tile")} in wall`);
-  const scores = state.seats.map(seat => {
-    const title = `${name(seat.seat)} · ${wind[(seat.seat - state.dealerSeat + 4) % 4]}`;
-    const discards = seat.discards.length ? group("div", "watch-pieces", `${name(seat.seat)}’s discards`, seat.discards.map(tile)) :
-      el("p", "muted", "No discards yet.");
-    const melds = seat.melds.map(meld => group("div", "watch-pieces", `${name(seat.seat)}’s ${
-      { chi: "chi", peng: "peng", gang: "kong", bu: "supplement" }[meld.kind] ?? "meld"}`, meld.tiles.map(tile)));
-    return el("section", "watch-seat-card", el("h3", "", title),
-      el("p", "muted", `${count(seat.concealedCount, "concealed tile")} · ${points(seat.total)}`), discards, ...melds);
-  });
-  return [summary, ...(state.settlement ? [el("p", "", outcome(state.settlement.winners, name))] : []),
-    el("div", "watch-seat-cards", ...scores)];
 }
 
 function cards(label: string, items: Card[], empty: string): HTMLElement {
@@ -262,7 +234,6 @@ export function watchPosition(game: string, position: object, name: SeatName, fi
     view = boardGame(game, state, name);
     winners = state.winners;
   } else switch (game) {
-    case "mahjong": view = mahjong(position as Mahjong, name); break;
     case "holdem": view = holdem(position as Holdem, name); winners = oneWinner((position as Holdem).matchWinnerSeat); break;
     case "word-tiles": view = words(position as Words, name); winners = (position as Words).winners; break;
     case "farkle": view = farkle(position as DiceGame, name); winners = (position as DiceGame).winners; break;

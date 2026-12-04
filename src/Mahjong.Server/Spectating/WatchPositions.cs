@@ -35,21 +35,25 @@ internal static class WatchPositions
 
     public static WatchSnapshot Mahjong(RoomCheckpoint room, bool takeBot)
     {
-        var seats = room.Seats.Select((chair, seat) => new WatchSeat(seat, chair.DisplayName ?? "", chair.IsBot,
+        var seats = room.Seats.Select((chair, seat) => new WatchSeat(seat, Projection.DisplayName(chair, seat, portalEnabled: true) ?? "", chair.IsBot,
             !chair.IsOpen)).ToArray();
         var table = room.Game is null ? null : ChangshaEngine.ViewPublic(room.Game);
         var position = table is null ? null : new
         {
             table.HandNumber, table.DealerSeat, table.Phase, table.WallCount, paused = room.PauseStartedUtc.HasValue,
+            room.MatchHands, room.RulesVersion,
+            kongRoll = table.KongRoll is { } roll ? new { roll.Seat, roll.Dice } : null,
+            trigger = table.Window?.Trigger is { } trigger ? new { trigger.Seat, trigger.Faces } : null,
             seats = table.Seats.Select(chair => new
             {
-                chair.Seat, chair.ConcealedCount, chair.Discards,
+                chair.Seat, chair.ConcealedCount, chair.Discards, chair.RevealedTiles,
                 melds = chair.Melds.Select(meld => new
                 {
                     meld.Kind, meld.Method, meld.FromSeat,
                     tiles = meld.Method == "concealed" ? new string?[4] : meld.Tiles.ToArray()
                 }).ToArray(),
-                total = room.Totals[chair.Seat]
+                total = room.Totals[chair.Seat],
+                tableTotal = room.TableTotals[chair.Seat]
             }).ToArray(),
             settlement = table.Settlement is not { } settlement ? null : new
             {
