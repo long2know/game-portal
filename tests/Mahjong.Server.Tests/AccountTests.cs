@@ -78,11 +78,11 @@ public sealed class AccountTests
         var oldLease = oldSocket.Lease;
 
         var mail = await Issue(server, owner, "  Player@EXAMPLE.TEST  ", Email);
-        using var verification = await owner.Request(HttpMethod.Post, Verify, new { code = mail, remember = false });
+        using var verification = await owner.Request(HttpMethod.Post, Verify, new { code = mail, remember = false, publishStats = true });
         AssertCookie(verification, AccountCookie, maxAge: null);
         var account = await Ok(verification);
         var profile = account.GetProperty("profile");
-        AssertSession(account, "account", available: true);
+        AssertSession(account, "account", available: true, statsPublished: true);
         Assert.Equal("Original", profile.Text("displayName"));
         Assert.True(JsonElement.DeepEquals(prior.GetProperty("preferences"), profile.GetProperty("preferences")));
         Assert.Equal(roomId, profile.Text("resumeRoomId"));
@@ -131,9 +131,10 @@ public sealed class AccountTests
         await server.StartAsync();
         Assert.True(JsonElement.DeepEquals(updated, (await Status(owner)).GetProperty("profile")));
         var secondCode = await Issue(server, other, Email, Email);
-        using var secondVerification = await other.Request(HttpMethod.Post, Verify, new { code = secondCode, remember = true });
+        using var secondVerification = await other.Request(HttpMethod.Post, Verify, new { code = secondCode, remember = true, publishStats = false });
         AssertCookie(secondVerification, AccountCookie, maxAge: 7_776_000);
         var secondAccount = await Ok(secondVerification);
+        AssertSession(secondAccount, "account", available: true, statsPublished: true);
         Assert.True(JsonElement.DeepEquals(updated, secondAccount.GetProperty("profile")));
         Assert.True(JsonElement.DeepEquals(saved, (await Ok(await other.Request(HttpMethod.Get, Solitaire))).GetProperty("table")));
         Assert.True(JsonElement.DeepEquals(otherSaved,
@@ -161,13 +162,33 @@ public sealed class AccountTests
         var freshGuest = await owner.Guest("Fresh");
         Assert.Equal("Fresh", freshGuest.Text("displayName"));
         Assert.Null(freshGuest.Text("resumeRoomId"));
-        AssertSession(await Status(other), "account", available: true);
+        AssertSession(await Status(other), "account", available: true, statsPublished: true);
 
         await server.StopAsync();
         server.WithSetting("GamePortal__Smtp__Enabled", "false");
         await server.StartAsync();
-        AssertSession(await Status(other), "account", available: false);
+        AssertSession(await Status(other), "account", available: false, statsPublished: true);
         Assert.True(JsonElement.DeepEquals(saved, (await Ok(await other.Request(HttpMethod.Get, Solitaire))).GetProperty("table")));
+    }
+
+    [AccountTestMail.LinuxFact]
+    public async Task VerificationRejectsNonBooleanLeaderboardPreferencesWithoutConsumingTheCode()
+    {
+        await using var server = AccountTestMail.Configure(Mounted());
+        await server.StartAsync();
+        var browser = new User(server, Mount);
+        var mail = await Issue(server, browser, Email, Email);
+        foreach (var invalid in new object?[] { "true", 1, null })
+        {
+            using var rejected = await browser.Request(HttpMethod.Post, Verify, new { code = mail, remember = false, publishStats = invalid });
+            await Error(rejected, HttpStatusCode.BadRequest, "invalid_request");
+            Assert.False(rejected.Headers.Contains("Set-Cookie"));
+        }
+        AssertSession(await Status(browser), "anonymous", available: true);
+
+        using var verification = await browser.Request(HttpMethod.Post, Verify, new { code = mail, remember = false, publishStats = true });
+        AssertSession(await Ok(verification), "account", available: true, statsPublished: true);
+        AssertSession(await Status(browser), "account", available: true, statsPublished: true);
     }
 
     [AccountTestMail.LinuxFact]
@@ -194,7 +215,9 @@ public sealed class AccountTests
             raced.Request(HttpMethod.Post, Verify, new { code = next, remember = false }));
         var success = Assert.Single(submissions, r => r.IsSuccessStatusCode);
         var winner = ReferenceEquals(success, submissions[0]) ? browser : raced;
-        var saved = (await Ok(success)).GetProperty("profile");
+        var verified = await Ok(success);
+        AssertSession(verified, "account", available: true, statsPublished: false);
+        var saved = verified.GetProperty("profile");
         Assert.Equal("Guest", saved.Text("displayName"));
         await Error(Assert.Single(submissions, r => !r.IsSuccessStatusCode), HttpStatusCode.BadRequest, "invalid_code");
         await InvalidCode(replay, next);
@@ -215,7 +238,7 @@ public sealed class AccountTests
             HttpStatusCode.Unauthorized, "not_authenticated");
         var recoveredCode = await Issue(server, waiting, other, other);
         AssertSession(await Ok(await waiting.Request(HttpMethod.Post, Verify, new { code = recoveredCode, remember = false })),
-            "account", available: true);
+            "account", available: true, statsPublished: false);
         Assert.True(JsonElement.DeepEquals(savedSolo,
             (await Ok(await waiting.Request(HttpMethod.Get, Solitaire))).GetProperty("table")));
 
@@ -293,9 +316,9 @@ public sealed class AccountTests
         var code = await AccountTestMail.TakeAsync(server, Email);
         using var accepted = await Request(HttpMethod.Post, Mount + Verify, new { code, remember = true }, pending);
         var cookie = AssertCookie(accepted, AccountCookie, maxAge: 7_776_000, secure: true);
-        AssertSession(await Ok(accepted), "account", available: true);
+        AssertSession(await Ok(accepted), "account", available: true, statsPublished: false);
         AssertSession(await Ok(await Request(HttpMethod.Get, Mount + Session, cookie: cookie, requestOrigin: null)),
-            "account", available: true);
+            "account", available: true, statsPublished: false);
         using var removed = await Request(HttpMethod.Post, Mount + SignOut, new { }, cookie);
         foreach (var name in new[] { AccountCookie, ChallengeCookie, GuestCookie })
             AssertCookie(removed, name, maxAge: null, secure: true);
@@ -379,13 +402,15 @@ public sealed class AccountTests
         return await Ok(response);
     }
 
-    private static void AssertSession(JsonElement view, string kind, bool available)
+    private static void AssertSession(JsonElement view, string kind, bool available, bool? statsPublished = null)
     {
-        Assert.Equal(new[] { "kind", "profile", "signInAvailable" }, view.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(kind == "account" ? new[] { "kind", "profile", "signInAvailable", "statsPublished" }
+            : new[] { "kind", "profile", "signInAvailable" }, view.EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal(kind, view.Text("kind"));
         Assert.Equal(available, view.GetProperty("signInAvailable").GetBoolean());
         Assert.Equal(kind is "account" or "guest" ? JsonValueKind.Object : JsonValueKind.Null,
             view.GetProperty("profile").ValueKind);
+        if (kind == "account") Assert.Equal(statsPublished, view.GetProperty("statsPublished").GetBoolean());
     }
 
     private static async Task<string> Issue(Kestrel server, User browser, string submitted, string recipient)

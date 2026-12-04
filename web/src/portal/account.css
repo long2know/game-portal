@@ -14,4 +14,6 @@
 .account-toggle input { inline-size: 19px; block-size: 19px; flex: none; accent-color: var(--jade); }
 .court-account :is(summary, input):focus-visible { outline: 3px solid #ffdb9d; outline-offset: 3px; }
 .court-account p:not(:empty) { margin-block-start: 7px; }
+.account-leaderboards { inline-size: 100%; padding: 2px 12px 10px; border: 1px solid #9a8b69; border-radius: 8px; }
+.court-account .account-leaderboards p:not(:empty) { margin-block-start: 0; }
 .account-error { color: #ffce9d; }

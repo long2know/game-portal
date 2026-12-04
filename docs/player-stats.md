@@ -49,6 +49,13 @@ server sync for those records.
 These routes are portal-only and relative to `BASE_URL`. They return
 `Cache-Control: no-store`; errors use `{error:{code}}`.
 
+The verification form starts with **Show me on leaderboards** checked for new
+verified accounts, including adopted guest profiles. Uncheck it to start
+private. Returning accounts keep their existing choice, and guests are never
+listed. Change the setting in **Account** or **My stats**. When enabled,
+eligible results appear in the existing rankings automatically; there is no
+separate step to publish each result.
+
 - `GET /api/account/stats` returns `{published,games,chess}`. Each recorded
   game has `{game,played,completed,wins,losses,draws,activeSeconds}`. `chess`
   contains `{elo,ratedGames,rank}`; `rank` is `null` until the account publishes
@@ -57,8 +64,9 @@ These routes are portal-only and relative to `BASE_URL`. They return
   `401 not_authenticated`.
 - `PATCH /api/account/stats/visibility` requires a verified session and
   same-origin `Origin`. The body and response are both `{published:boolean}`.
-  Accounts start private. Opting out removes the profile from public rankings
-  on the next read without affecting its own statistics.
+  Opting out removes the profile from public rankings on the next read without
+  affecting its own statistics or Elo. The account session exposes the current
+  choice as `statsPublished`.
 - `GET /api/leaderboards?game=chess&metric=elo` is anonymous. Its
   `{game,metric,players}` response lists rows with
   `{rank,displayName,elo,ratedGames}`. A row requires at least one rated Chess

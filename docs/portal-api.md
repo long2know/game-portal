@@ -89,9 +89,9 @@ object of at most 4 KiB.
 
 | Route | Request and response |
 |---|---|
-| `GET /api/account/session` | `200 {kind,signInAvailable,profile}`; creates nothing and does not set cookies. `kind` is `anonymous`, `guest`, `account`, or `expired`. `profile` is the [guest DTO](protocol.md#http) for `guest` and `account`, or `null`. `signInAvailable` reflects the configured delivery and request transport, not mailbox availability. |
+| `GET /api/account/session` | `200 {kind,signInAvailable,profile,statsPublished?}`; creates nothing and does not set cookies. `kind` is `anonymous`, `guest`, `account`, or `expired`. `profile` is the [guest DTO](protocol.md#http) for `guest` and `account`, or `null`. `statsPublished` is a boolean present only for `kind:"account"`. `signInAvailable` reflects the configured delivery and request transport, not mailbox availability. |
 | `POST /api/account/code` | `{email}` → `202 {expiresAtUtc}` and a browser-bound challenge cookie. Use one bare email address; surrounding whitespace is trimmed and only the domain is case-folded. The response is the same for new and existing addresses. It means queued, not delivered. |
-| `POST /api/account/verify` | `{code,remember}` (a string and a boolean) → `200` with the session DTO and `kind:"account"`. A challenge expires in 10 minutes, permits five guesses and can be verified successfully only once. |
+| `POST /api/account/verify` | `{code,remember,publishStats?}` (a string, a boolean and an optional boolean) → `200` with the session DTO and `kind:"account"`. A challenge expires in 10 minutes, permits five guesses and can be verified successfully only once. |
 | `POST /api/account/sign-out` | `{}` → `200 {ok:true}`. Idempotently revokes only the supplied account session, invalidates the supplied challenge, and clears both identity cookies and the challenge cookie. The next guest entry can start fresh. |
 
 Errors use `{error:{code}}`: `400 invalid_request` for an invalid body;
@@ -109,6 +109,13 @@ play across browsers using one stable player identity. Browser-local games and
 records do not sync. `POST /api/guest` with a current account only returns its
 profile: it neither applies a fallback name nor sets or renews any cookie. Use
 `PATCH /api/profile` to change the account's display name or preferences.
+
+`publishStats:true` enables [public leaderboard visibility](player-stats.md#http-and-public-rankings)
+only when verification creates a profile, including when it adopts a guest.
+`false` or omission leaves a new profile private so older clients do not publish
+without presenting the choice. Signing in to an existing account preserves its
+current setting regardless of this field. Use `PATCH /api/account/stats/visibility`
+to change that setting after sign-in.
 
 The host-only `jade_account` cookie is `HttpOnly`, `SameSite=Lax`, mount-scoped,
 and `Secure` under public HTTPS. The default is a browser-session cookie with an

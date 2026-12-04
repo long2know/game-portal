@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Mahjong.Server.Mail;
 using Mahjong.Server.Stats;
+using Microsoft.EntityFrameworkCore;
 
 namespace Mahjong.Server.Accounts;
 
@@ -9,9 +11,10 @@ internal static class AccountApi
 {
     public const string SendRate = "account-send";
     public const string VerifyRate = "account-verify";
-    private sealed record SessionView(string Kind, bool SignInAvailable, GuestView? Profile);
+    private sealed record SessionView(string Kind, bool SignInAvailable, GuestView? Profile,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? StatsPublished);
     private sealed record Address(string Email);
-    private sealed record Verification(string Code, bool Remember);
+    private sealed record Verification(string Code, bool Remember, bool PublishStats);
 
     public static void Map(WebApplication app)
     {
@@ -24,7 +27,7 @@ internal static class AccountApi
     }
 
     private static async Task<IResult> SessionAsync(HttpContext context, ServerOptions options, AccountService accounts,
-        Rooms rooms)
+        Rooms rooms, IDbContextFactory<MahjongDb> factory)
     {
         var principal = AccountIdentity.Current(context);
         var kind = principal.State switch
@@ -35,7 +38,13 @@ internal static class AccountApi
             _ => "expired"
         };
         var profile = principal.Guest is { } guest ? await rooms.ReadProfileAsync(guest, context.RequestAborted) : null;
-        return Results.Json(new SessionView(kind, accounts.CanSignIn(context, options), profile), Wire.Json);
+        bool? statsPublished = null;
+        if (principal is { State: IdentityState.Account, Credential: { } credential })
+        {
+            await using var db = await factory.CreateDbContextAsync(context.RequestAborted);
+            statsPublished = await db.PublishedPlayerStats.AnyAsync(s => s.PlayerId == credential.PlayerId, context.RequestAborted);
+        }
+        return Results.Json(new SessionView(kind, accounts.CanSignIn(context, options), profile, statsPublished), Wire.Json);
     }
 
     private static Task<IResult> CodeAsync(HttpContext context, ServerOptions options, AccountService accounts,
@@ -57,14 +66,14 @@ internal static class AccountApi
             var available = accounts.CanSignIn(context, options);
             if (!available) throw AccountService.Unavailable();
             if (cookies.ReadChallenge(context) is not { } challenge
-                || await accounts.VerifyAsync(challenge, request.Code, request.Remember,
+                || await accounts.VerifyAsync(challenge, request.Code, request.Remember, request.PublishStats,
                     AccountIdentity.Current(context).Credential, context.RequestAborted) is not { } verified)
                 return HttpApi.Error(400, "invalid_code");
 
             cookies.WriteAccount(context, verified.Session, request.Remember);
             cookies.ClearChallenge(context);
             guestCookies.ClearGuest(context);
-            return Results.Json(new SessionView("account", available, verified.Profile), Wire.Json);
+            return Results.Json(new SessionView("account", available, verified.Profile, verified.StatsPublished), Wire.Json);
         });
 
     private static Task<IResult> SignOutAsync(HttpContext context, ServerOptions options, AccountService accounts,
@@ -102,7 +111,12 @@ internal static class AccountApi
         return new(email[..domain] + email[domain..].ToLowerInvariant());
     }
 
-    private static Verification? ReadVerification(JsonElement body) =>
-        Wire.Fields(body, "code", "remember") && body.Get("code").AsString() is { } code
-            && body.Get("remember").TryFlag(out var remember) ? new(code, remember) : null;
+    private static Verification? ReadVerification(JsonElement body)
+    {
+        var publish = body.Get("publishStats");
+        return Wire.Fields(body, "code", "remember", "publishStats") && body.Get("code").AsString() is { } code
+            && body.Get("remember").TryFlag(out var remember)
+            && (publish.TryFlag(out var publishStats) || publish.ValueKind == JsonValueKind.Undefined)
+            ? new(code, remember, publishStats) : null;
+    }
 }

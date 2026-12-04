@@ -22,6 +22,21 @@ function field(label: string, input: HTMLInputElement): HTMLLabelElement {
   return el("label", "field", el("span", "", label), input);
 }
 
+function leaderboardPreference(checked: boolean, verifying = false) {
+  const control = el("input");
+  control.type = "checkbox";
+  control.checked = checked;
+  const note = el("p", "muted", (verifying ? "For new accounts only. " : "") +
+    "When checked, your display name, eligible results and Chess rating can appear on public leaderboards. " +
+    "Your email and activity time stay private." + (verifying ? " Returning accounts keep their existing choice." : ""));
+  note.id = "court-account-leaderboard-note";
+  control.setAttribute("aria-describedby", note.id);
+  return {
+    control, group: el("div", "account-leaderboards",
+      el("label", "account-toggle", control, el("strong", "", "Show me on leaderboards")), note),
+  };
+}
+
 export function showAccount(mount: string, opener: HTMLButtonElement, fallback: HTMLButtonElement,
   rememberProfile: (profile: Guest) => void, identityChanged: (signedIn: boolean) => void): void {
   if (document.querySelector(".court-account[open]")) return;
@@ -39,6 +54,7 @@ export function showAccount(mount: string, opener: HTMLButtonElement, fallback: 
   dialog.setAttribute("aria-labelledby", heading.id);
   let busy = false;
   let expiry = 0;
+  let publishNewAccount = true;
   dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
   dialog.addEventListener("close", () => {
     clearTimeout(expiry);
@@ -46,7 +62,7 @@ export function showAccount(mount: string, opener: HTMLButtonElement, fallback: 
     (opener.isConnected && !opener.closest("[hidden]") ? opener : fallback).focus({ preventScroll: true });
   });
 
-  async function run(pending: string, failed: string, action: () => Promise<void>): Promise<void> {
+  async function run(pending: string, failed: string, action: () => Promise<void>, focus?: HTMLElement): Promise<void> {
     if (busy) return;
     busy = close.disabled = true;
     content.setAttribute("inert", "");
@@ -61,7 +77,7 @@ export function showAccount(mount: string, opener: HTMLButtonElement, fallback: 
     } finally {
       content.removeAttribute("inert");
       busy = close.disabled = false;
-      (content.querySelector<HTMLElement>("[data-account-focus]") ?? close).focus({ preventScroll: true });
+      (focus ?? content.querySelector<HTMLElement>("[data-account-focus]") ?? close).focus({ preventScroll: true });
     }
   }
 
@@ -112,11 +128,13 @@ export function showAccount(mount: string, opener: HTMLButtonElement, fallback: 
     code.maxLength = 6;
     code.required = true;
     code.setAttribute("data-account-focus", "");
+    const leaderboard = leaderboardPreference(publishNewAccount, true);
+    leaderboard.control.addEventListener("change", () => { publishNewAccount = leaderboard.control.checked; });
     const remember = el("input");
     remember.type = "checkbox";
     const verify = button("Sign in", "button primary");
     verify.type = "submit";
-    const form = el("form", "", field("6-digit sign-in code", code),
+    const form = el("form", "", field("6-digit sign-in code", code), leaderboard.group,
       el("label", "account-toggle", remember, "Remember this browser for up to 90 days"),
       el("div", "setup-actions", verify, button("Request a new code", "button secondary", () => {
         code.value = "";
@@ -126,7 +144,9 @@ export function showAccount(mount: string, opener: HTMLButtonElement, fallback: 
       const value = code.value;
       code.value = "";
       void run("Checking the code…", "Couldn’t confirm sign-in. Close and reopen Account to check your session.", async () => {
-        const result = await json<AccountSession>(`${endpoint}/verify`, "POST", { code: value, remember: remember.checked });
+        const result = await json<AccountSession>(`${endpoint}/verify`, "POST", {
+          code: value, remember: remember.checked, publishStats: publishNewAccount,
+        });
         if (result.kind !== "account") throw new Error();
         clearTimeout(expiry);
         identityChanged(true);
@@ -141,7 +161,23 @@ export function showAccount(mount: string, opener: HTMLButtonElement, fallback: 
     }, Math.min(remaining, 2_147_483_647));
   }
 
-  function profileForm(profile: Guest): void {
+  function profileForm(profile: Guest, statsPublished: boolean): void {
+    const { control, group } = leaderboardPreference(statsPublished);
+    control.addEventListener("change", () => {
+      const published = control.checked;
+      void run("Saving leaderboard visibility…", "Couldn’t save leaderboard visibility. Try again.", async () => {
+        control.disabled = true;
+        try {
+          const result = await json<{ published: boolean }>(`${endpoint}/stats/visibility`, "PATCH", { published });
+          if (typeof result.published !== "boolean") throw new Error();
+          statsPublished = result.published;
+          text(status, statsPublished ? "Your eligible results can appear on leaderboards." : "You’re hidden from public leaderboards.");
+        } finally {
+          control.checked = statsPublished;
+          control.disabled = false;
+        }
+      }, control);
+    });
     const name = el("input");
     name.setAttribute("autocomplete", "nickname");
     name.maxLength = 24;
@@ -179,11 +215,11 @@ export function showAccount(mount: string, opener: HTMLButtonElement, fallback: 
       void run("Saving your profile…", "Couldn’t save your profile. Try again.", async () => {
         const next = await json<Guest>("api/profile", "PATCH", { displayName, ...(changed ? { preferences } : {}) });
         rememberProfile(next);
-        profileForm(next);
+        profileForm(next, statsPublished);
         text(status, "Profile saved.");
       });
     });
-    content.replaceChildren(nameLine, form, link("My stats", `${mount}stats/`, "button secondary"),
+    content.replaceChildren(nameLine, group, form, link("My stats", `${mount}stats/`, "button secondary"),
       el("p", "muted", signOutNote), signOut("Sign out"));
   }
 
@@ -192,8 +228,8 @@ export function showAccount(mount: string, opener: HTMLButtonElement, fallback: 
       const session = await json<AccountSession>(`${endpoint}/session`);
       text(status, "");
       if (session.profile) rememberProfile(session.profile);
-      if (session.kind === "account" && session.profile) {
-        profileForm(session.profile);
+      if (session.kind === "account") {
+        profileForm(session.profile, session.statsPublished);
         return;
       }
       const expired = session.kind === "expired";

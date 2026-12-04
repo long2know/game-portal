@@ -2,7 +2,9 @@
 
 A self-hosted board-game portal for phones and desktops, including four-seat Changsha Mahjong, Chess, and [Jade Letters](docs/word-tiles-rules.md), a two-seat crossword game. Play a bot or share a private invite. This is free play with points only: no payments, wagering, or cash value. [Verified-email accounts](docs/operations.md#optional-verified-email-accounts) are optional; you can still play as a guest.
 
-Open [Public Tables](docs/spectating.md) to browse live public tables by game. Watch without signing in, or join when the rules allow you to take a seat. Invite-only tables stay off the list, but hosts can share a Watch link. With a verified account, open **Account → My stats** for your [private stats](docs/player-stats.md) and opt in if you want to appear on public **Leaderboards**.
+Open [Public Tables](docs/spectating.md) to browse live public tables by game. Watch without signing in, or join when the rules allow you to take a seat. Invite-only tables stay off the list, but hosts can share a Watch link.
+
+With a verified account, **Account → My stats** shows your [private stats](docs/player-stats.md). **Show me on leaderboards** starts checked when verifying a new account. Leave it checked to list your display name and eligible results automatically, or change it anytime in **Account**. Returning accounts keep their existing choice.
 
 The catalog also includes [Conquest](docs/conquest-rules.md), a territory game for 2–6 seats, [Xiangqi and Gomoku](docs/board-game-rules.md), [Big Two](docs/big-two-rules.md), and [Mahjong Solitaire](docs/solo-rules.md#mahjong-solitaire-mahjong-solitaire). Use **Continue playing** in the lobby to reopen your saved games. Mahjong Solitaire progress stays in this browser.
 

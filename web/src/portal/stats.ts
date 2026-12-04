@@ -58,7 +58,7 @@ function rating({ chess, published }: Stats): HTMLElement {
 
 export function stats(main: HTMLElement, mount: string, openAccount: (opener: HTMLButtonElement) => void): void {
   const root = insights(main, "My stats", "Your account",
-    "Your Jade Court results are private by default. Activity before tracking began isn’t included in play totals.");
+    "Only eligible results can appear on leaderboards. Activity before tracking began isn’t included in play totals.");
   const json = mountedJson(mount);
   const status = statusLine();
   const content = el("div", "insights");

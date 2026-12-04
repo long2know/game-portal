@@ -18,7 +18,7 @@ internal sealed record AccountOptions(bool Enabled)
 }
 
 internal sealed record AccountCode(Guid Id, DateTimeOffset ExpiresAtUtc, string Code);
-internal sealed record VerifiedAccount(AccountSessionRow Session, GuestView Profile, bool AdoptedGuest);
+internal sealed record VerifiedAccount(AccountSessionRow Session, GuestView Profile, bool AdoptedGuest, bool StatsPublished);
 
 internal sealed class AccountService(Rooms rooms, AccountOptions options, AccountDelivery delivery,
     IDataProtectionProvider protection)
@@ -82,8 +82,8 @@ internal sealed class AccountService(Rooms rooms, AccountOptions options, Accoun
         finally { if (!enqueued) delivery.Release(); }
     }
 
-    public Task<VerifiedAccount?> VerifyAsync(Guid challengeId, string code, bool remember, PlayerCredential? current,
-        CancellationToken stop) =>
+    public Task<VerifiedAccount?> VerifyAsync(Guid challengeId, string code, bool remember, bool publishStats,
+        PlayerCredential? current, CancellationToken stop) =>
         rooms.WriteIdentityAsync<VerifiedAccount?>(async (db, now) =>
         {
             await using var transaction = await db.Database.BeginTransactionAsync(stop);
@@ -111,8 +111,12 @@ internal sealed class AccountService(Rooms rooms, AccountOptions options, Accoun
             var registered = await db.AccountProfiles.SingleOrDefaultAsync(a => a.EmailDigest == challenge.EmailDigest, stop);
             GuestRow player;
             var adopted = false;
+            bool statsPublished;
             if (registered is not null)
+            {
                 player = await db.Guests.SingleAsync(g => g.Id == registered.PlayerId, stop);
+                statsPublished = await db.PublishedPlayerStats.AnyAsync(s => s.PlayerId == player.Id, stop);
+            }
             else
             {
                 var guest = current is { SessionId: null } credential
@@ -130,6 +134,8 @@ internal sealed class AccountService(Rooms rooms, AccountOptions options, Accoun
                     db.Guests.Add(player);
                 }
                 db.AccountProfiles.Add(new AccountProfileRow { PlayerId = player.Id, EmailDigest = challenge.EmailDigest });
+                statsPublished = publishStats;
+                if (statsPublished) db.PublishedPlayerStats.Add(new() { PlayerId = player.Id });
             }
 
             var session = new AccountSessionRow
@@ -142,7 +148,7 @@ internal sealed class AccountService(Rooms rooms, AccountOptions options, Accoun
             var profile = await Rooms.GuestProfileAsync(db, player, now);
             await db.SaveChangesAsync(stop);
             await transaction.CommitAsync();
-            return new VerifiedAccount(session, profile, adopted);
+            return new VerifiedAccount(session, profile, adopted, statsPublished);
         }, stop, verified => verified is { AdoptedGuest: true } ? (verified.Session.PlayerId, null) : null);
 
     public Task SignOutAsync(PlayerCredential? candidate, Guid? challenge, CancellationToken stop) =>

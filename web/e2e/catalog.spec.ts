@@ -325,6 +325,7 @@ test.describe("Account browser interactions with synthetic mail responses", () =
     const mount = new URL(url()).pathname;
     let profile = { ...recovered };
     let kind = "expired";
+    let statsPublished = false;
     let sends = 0, checks = 0;
     let releaseDelivery!: () => void;
     const delivery = new Promise<void>(resolve => { releaseDelivery = resolve; });
@@ -332,7 +333,8 @@ test.describe("Account browser interactions with synthetic mail responses", () =
     page.on("request", event => { requests.push(event.url()); });
     page.on("console", event => { console.push(event.text()); });
     await page.route(url("api/account/session"), route => route.fulfill({
-      json: { kind, signInAvailable: kind === "expired", profile: kind === "account" ? profile : null },
+      json: kind === "account" ? { kind, signInAvailable: false, profile, statsPublished }
+        : { kind, signInAvailable: kind === "expired", profile: null },
     }));
     await page.route(url("api/account/code"), async route => {
       expect(await postBody(route)).toEqual({ email: address });
@@ -343,10 +345,10 @@ test.describe("Account browser interactions with synthetic mail responses", () =
       return route.fulfill({ status: 202, json: { expiresAtUtc: new Date(Date.now() - 10_000).toISOString() } });
     });
     await page.route(url("api/account/verify"), async route => {
-      expect(await postBody(route)).toEqual({ code: demoCode, remember: ++checks === 2 });
+      expect(await postBody(route)).toEqual({ code: demoCode, remember: ++checks === 2, publishStats: false });
       if (checks === 1) return route.fulfill({ status: 400, json: { error: { code: "invalid_code" } } });
       kind = "account";
-      return route.fulfill({ json: { kind, signInAvailable: false, profile } });
+      return route.fulfill({ json: { kind, signInAvailable: false, profile, statsPublished } });
     });
     await page.route(url("api/account/sign-out"), async route => {
       expect(await postBody(route)).toEqual({});
@@ -360,6 +362,21 @@ test.describe("Account browser interactions with synthetic mail responses", () =
       profileWrites.push(body);
       profile = { ...profile, ...body };
       return route.fulfill({ json: profile });
+    });
+    const visibilityWrites: unknown[] = [];
+    let releaseVisibility!: () => void;
+    const visibilityReply = new Promise<void>(resolve => { releaseVisibility = resolve; });
+    await page.route(url("api/account/stats/visibility"), async route => {
+      expect(route.request().method()).toBe("PATCH");
+      expect(await route.request().headerValue("origin")).toBe(new URL(baseURL!).origin);
+      const body = route.request().postDataJSON();
+      visibilityWrites.push(body);
+      if (visibilityWrites.length === 2) {
+        await visibilityReply;
+        return route.fulfill({ status: 503, json: { error: { code: "unavailable" } } });
+      }
+      statsPublished = body.published;
+      return route.fulfill({ json: { published: statsPublished } });
     });
     await page.setViewportSize({ width: 320, height: 730 });
     const landing = url("?from=fixture#games");
@@ -379,6 +396,15 @@ test.describe("Account browser interactions with synthetic mail responses", () =
     await expect(code).toBeFocused();
     await expect(code).toHaveAttribute("inputmode", "numeric");
     await expect(dialog.getByRole("status")).toContainText("may have expired");
+    const leaderboard = dialog.getByLabel("Show me on leaderboards", { exact: true });
+    await expect(leaderboard).toBeChecked();
+    await expect(leaderboard).toHaveAccessibleDescription(
+      /For new accounts only.*display name, eligible results and Chess rating.*public leaderboards.*email and activity time stay private.*Returning accounts keep their existing choice/);
+    await leaderboard.press("Space");
+    await expect(leaderboard).not.toBeChecked();
+    await dialog.getByRole("button", { name: "Request a new code" }).click();
+    await sendCode(dialog);
+    await expect(leaderboard).not.toBeChecked();
     const remember = dialog.getByLabel(/Remember this browser/);
     await expect(remember).not.toBeChecked();
     await code.fill("12x");
@@ -388,6 +414,7 @@ test.describe("Account browser interactions with synthetic mail responses", () =
     await code.press("Enter");
     await expect(dialog.getByRole("alert")).toHaveText(/incorrect or expired/);
     await expect(code).toHaveValue("");
+    await expect(leaderboard).not.toBeChecked();
     await page.evaluate(mount => {
       history.replaceState({ courtTable: { mount, game: "chess", tableId: "stale" }, retained: "route" }, "");
       sessionStorage.setItem(`${mount}court-accepted-table`, "stale handoff");
@@ -405,9 +432,18 @@ test.describe("Account browser interactions with synthetic mail responses", () =
       cache: localStorage.getItem(`${mount}court-music`), other: localStorage.getItem("/other/court-music"),
     }), mount)).toEqual({ entry: null, retained: "route", handoff: null, cache: null, other: "off" });
 
-    await dialog.getByLabel("Display name").fill("Blue Crane");
+    await expect(leaderboard).not.toBeChecked();
+    const name = dialog.getByLabel("Display name");
+    await name.fill("Blue Crane");
+    await leaderboard.press("Space");
+    await expect(dialog.getByRole("status")).toHaveText("Your eligible results can appear on leaderboards.");
+    await expect(leaderboard).toBeChecked();
+    await expect(leaderboard).toBeFocused();
+    await expect(name).toHaveValue("Blue Crane");
+    expect(profileWrites).toEqual([]);
     await dialog.getByRole("button", { name: "Save profile" }).click();
     await expect(dialog.getByText("Signed in as Blue Crane.")).toBeVisible();
+    await expect(leaderboard).toBeChecked();
     await dialog.getByText("Play preferences", { exact: true }).click();
     await expect(dialog.getByLabel("Volume")).toHaveValue("0.4");
     await dialog.getByLabel("Reduce motion").uncheck();
@@ -416,6 +452,25 @@ test.describe("Account browser interactions with synthetic mail responses", () =
       { displayName: "Blue Crane" }, { displayName: "Blue Crane", preferences: { ...recovered.preferences, reducedMotion: false } },
     ]);
     await expect(dialog.getByRole("status")).toHaveText("Profile saved.");
+
+    await leaderboard.press("Space");
+    await expect(dialog.getByRole("status")).toHaveText("Saving leaderboard visibility…");
+    await expect(leaderboard).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    releaseVisibility();
+    await expect(dialog.getByRole("alert")).toHaveText("Couldn’t save leaderboard visibility. Try again.");
+    await expect(leaderboard).toBeChecked();
+    await expect(leaderboard).toBeFocused();
+    await leaderboard.press("Space");
+    await expect(dialog.getByRole("status")).toHaveText("You’re hidden from public leaderboards.");
+    await expect(leaderboard).not.toBeChecked();
+    expect(visibilityWrites).toEqual([{ published: true }, { published: false }, { published: false }]);
+    await page.keyboard.press("Escape");
+    await expect(accountButton(page)).toBeFocused();
+    await accountButton(page).click();
+    await expect(dialog.getByText("Signed in as Blue Crane.")).toBeVisible();
+    await expect(leaderboard).not.toBeChecked();
     await expect(dialog.getByText(/Your account’s score and saves stay with it/)).toBeVisible();
     await dialog.getByRole("button", { name: "Sign out", exact: true }).click();
     await expect(dialog.getByText(/Email sign-in is unavailable/)).toBeVisible();

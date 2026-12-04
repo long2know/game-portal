@@ -12,6 +12,7 @@ namespace Mahjong.Server.Tests;
 public sealed class PlayerStatsTests
 {
     private const string Mount = "/game-portal";
+    private const string Session = "/api/account/session";
     private const string Stats = "/api/account/stats";
     private const string Visibility = Stats + "/visibility";
     private const string Wins = "/api/leaderboards?game=chess&metric=wins";
@@ -36,34 +37,38 @@ public sealed class PlayerStatsTests
         guest.Cookies.Add(server.Address, new Cookie("jade_account", "expired-session", Mount));
         await Fault(guest.Request(HttpMethod.Get, Stats), HttpStatusCode.Unauthorized, "not_authenticated");
 
-        var alias = await Account(server, "hidden@sample.test", "rated-first@example.test");
-        var second = await Account(server, "Second", "rated-second@example.test");
+        const string aliasAddress = "rated-first@example.test";
+        var alias = await Account(server, "hidden@sample.test", aliasAddress, publishStats: true);
+        var second = await Account(server, "Second", "rated-second@example.test", publishStats: false);
         var third = await Account(server, "Third", "rated-third@example.test");
         var fourth = await Account(server, "Fourth", "rated-fourth@example.test");
         var initial = await Read(alias, Stats);
         Fields(initial, "published", "games", "chess");
-        Assert.False(initial.GetProperty("published").GetBoolean());
+        Assert.True(initial.GetProperty("published").GetBoolean());
         Assert.Empty(initial.GetProperty("games").EnumerateArray());
         CheckChess(initial, 1200, 0, null);
-        await Fault(alias.Request(HttpMethod.Patch, Visibility, new { published = true }, includeOrigin: false),
+        await Fault(alias.Request(HttpMethod.Patch, Visibility, new { published = false }, includeOrigin: false),
             HttpStatusCode.Forbidden, "forbidden");
-        await Fault(alias.Request(HttpMethod.Patch, Visibility, new { published = "true" }),
+        await Fault(alias.Request(HttpMethod.Patch, Visibility, new { published = "false" }),
             HttpStatusCode.BadRequest, "invalid_request");
-        await SetPublished(alias, true);
-        CheckChess(await Read(alias, Stats), 1200, 0, null);
-        Assert.Empty((await Read(anonymous, Elo)).GetProperty("players").EnumerateArray());
+        await AssertNoPublicResults();
         foreach (var query in new[] { "game=poker&metric=wins", "game=mahjong&metric=elo", "game=chess&metric=activeSeconds",
             "game=go&game=chess", "game=lantern-run", "game=chess&playerId=test" })
             await Fault(anonymous.Request(HttpMethod.Get, "/api/leaderboards?" + query), HttpStatusCode.BadRequest, "invalid_request");
 
-        await ResignRatedAsync(alias, third);
-        await ResignRatedAsync(second, fourth);
+        var firstMatch = await StartRatedAsync(alias, third);
+        Assert.Equal("playing", firstMatch.Text("status"));
+        await AssertNoPublicResults();
+        await ResignRatedAsync(third, firstMatch);
+        await ResignRatedAsync(fourth, await StartRatedAsync(second, fourth));
         Score(await Read(alias, Stats), "chess", 1, 1, 1, 0, 0);
         Score(await Read(third, Stats), "chess", 1, 1, 0, 1, 0);
         CheckChess(await Read(alias, Stats), 1216, 1, 1);
         CheckChess(await Read(second, Stats), 1216, 1, null);
         Assert.Equal("Player", Assert.Single((await Read(anonymous, Wins)).GetProperty("players").EnumerateArray()).Text("displayName"));
+        Assert.Equal("Player", Assert.Single((await Read(anonymous, Elo)).GetProperty("players").EnumerateArray()).Text("displayName"));
         foreach (var user in new[] { second, third, fourth }) await SetPublished(user, true);
+        Assert.True((await Read(second, Session)).GetProperty("statsPublished").GetBoolean());
         var publicWins = await Read(anonymous, Wins);
         var publicElo = await Read(anonymous, Elo);
         Fields(publicWins, "game", "metric", "players");
@@ -84,13 +89,21 @@ public sealed class PlayerStatsTests
         CheckChess(await Read(third, Stats), 1184, 1, 3);
 
         await server.StopAsync();
+        server.SetClockOffset(65);
         await server.StartAsync();
         Assert.True(JsonElement.DeepEquals(publicWins, await Read(anonymous, Wins)));
         Assert.True(JsonElement.DeepEquals(publicElo, await Read(anonymous, Elo)));
         await SetPublished(alias, false);
+        Assert.False((await Read(alias, Session)).GetProperty("statsPublished").GetBoolean());
+        var returning = new User(server, Mount);
+        var verified = await SignIn(server, returning, aliasAddress, publishStats: true);
+        Assert.False(verified.GetProperty("statsPublished").GetBoolean());
         Assert.DoesNotContain((await Read(anonymous, Wins)).GetProperty("players").EnumerateArray(), row => row.Text("displayName") == "Player");
         Assert.DoesNotContain((await Read(anonymous, Elo)).GetProperty("players").EnumerateArray(), row => row.Text("displayName") == "Player");
-        CheckChess(await Read(alias, Stats), 1216, 1, null);
+        var privateAgain = await Read(returning, Stats);
+        Assert.False(privateAgain.GetProperty("published").GetBoolean());
+        Score(privateAgain, "chess", 1, 1, 1, 0, 0);
+        CheckChess(privateAgain, 1216, 1, null);
         CheckChess(await Read(third, Stats), 1184, 1, 2);
 
         // Keep real account and Elo records, but restore the pre-statistics schema before upgrading.
@@ -108,6 +121,12 @@ public sealed class PlayerStatsTests
         var historic = Assert.Single((await Read(anonymous, Elo)).GetProperty("players").EnumerateArray());
         Assert.Equal(("Player", 1216, 1), (historic.Text("displayName"), historic.GetProperty("elo").GetInt32(),
             historic.GetProperty("ratedGames").GetInt32()));
+
+        async Task AssertNoPublicResults()
+        {
+            Assert.Empty((await Read(anonymous, Wins)).GetProperty("players").EnumerateArray());
+            Assert.Empty((await Read(anonymous, Elo)).GetProperty("players").EnumerateArray());
+        }
     }
 
     [AccountTestMail.LinuxFact]
@@ -398,11 +417,15 @@ public sealed class PlayerStatsTests
         };
     }
 
-    private static async Task ResignRatedAsync(User winner, User loser)
+    private static async Task<JsonElement> StartRatedAsync(User winner, User loser)
     {
         var waiting = await Post(winner, "/api/board/tables",
             new { game = "chess", variant = "standard", players = 2, bots = false, rated = true });
-        var table = await Post(loser, "/api/board/join", new { invite = waiting.Text("invite"), acceptRated = true });
+        return await Post(loser, "/api/board/join", new { invite = waiting.Text("invite"), acceptRated = true });
+    }
+
+    private static async Task ResignRatedAsync(User loser, JsonElement table)
+    {
         var resigned = await Post(loser, "/api/board/tables/" + table.Text("id") + "/resign", new { revision = Revision(table) });
         Assert.Equal("resignation", resigned.At("result", "cause").GetString());
     }
@@ -432,20 +455,24 @@ public sealed class PlayerStatsTests
         return row.GetProperty("activeSeconds").GetInt64();
     }
 
-    private static async Task<User> Account(Kestrel server, string name, string email)
+    private static async Task<User> Account(Kestrel server, string name, string email, bool? publishStats = null)
     {
         var user = new User(server, Mount);
         await user.Guest(name);
-        await SignIn(server, user, email);
+        var verified = await SignIn(server, user, email, publishStats);
+        Assert.Equal(publishStats ?? false, verified.GetProperty("statsPublished").GetBoolean());
         return user;
     }
 
-    internal static async Task SignIn(Kestrel server, User user, string email)
+    internal static async Task<JsonElement> SignIn(Kestrel server, User user, string email, bool? publishStats = null)
     {
         using var request = await user.Request(HttpMethod.Post, "/api/account/code", new { email });
         Assert.Equal(HttpStatusCode.Accepted, request.StatusCode);
         var code = await AccountTestMail.TakeAsync(server, email);
-        Assert.Equal("account", (await Post(user, "/api/account/verify", new { code, remember = true })).Text("kind"));
+        var verified = await Post(user, "/api/account/verify", publishStats is bool publish
+            ? new { code, remember = true, publishStats = publish } : new { code, remember = true });
+        Assert.Equal("account", verified.Text("kind"));
+        return verified;
     }
 
     private static long Revision(JsonElement table) => table.GetProperty("revision").GetInt64();

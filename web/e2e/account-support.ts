@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import type { Locator, Page, Route } from "@playwright/test";
-import type { Table } from "../src/portal/api";
+import type { AccountSession, Table } from "../src/portal/api";
 import type { Guest } from "../src/protocol";
 
 export const address = "court-ui@example.invalid";
@@ -29,17 +29,18 @@ export async function sendCode(dialog: Locator): Promise<Locator> {
 
 export async function mockSignIn(page: Page, url: (path?: string) => string) {
   let signedIn = false;
-  await page.route(url("api/account/session"), route => route.fulfill({
-    json: { kind: signedIn ? "account" : "guest", signInAvailable: true, profile: signedIn ? recovered : null },
-  }));
+  const session = (): AccountSession => signedIn
+    ? { kind: "account", signInAvailable: true, profile: recovered, statsPublished: true }
+    : { kind: "anonymous", signInAvailable: true, profile: null };
+  await page.route(url("api/account/session"), route => route.fulfill({ json: session() }));
   await page.route(url("api/account/code"), async route => {
     expect(await postBody(route)).toEqual({ email: address });
     await route.fulfill({ status: 202, json: { expiresAtUtc: new Date(Date.now() + 60_000).toISOString() } });
   });
   await page.route(url("api/account/verify"), async route => {
-    expect(await postBody(route)).toEqual({ code: demoCode, remember: false });
+    expect(await postBody(route)).toEqual({ code: demoCode, remember: false, publishStats: true });
     signedIn = true;
-    await route.fulfill({ json: { kind: "account", signInAvailable: true, profile: recovered } });
+    await route.fulfill({ json: session() });
   });
   return () => signedIn;
 }

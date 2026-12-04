@@ -64,11 +64,11 @@ export interface BoardCatalog {
   chessBotLevels?: ChessBotLevel[];
 }
 
-export interface AccountSession {
-  kind: "anonymous" | "guest" | "account" | "expired";
-  signInAvailable: boolean;
-  profile: Guest | null;
-}
+export type AccountSession = { signInAvailable: boolean } & (
+  | { kind: "account"; profile: Guest; statsPublished: boolean }
+  | { kind: "guest"; profile: Guest }
+  | { kind: "anonymous" | "expired"; profile: null }
+);
 
 export interface ChessRating {
   elo: number;
