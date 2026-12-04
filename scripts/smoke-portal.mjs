@@ -205,21 +205,55 @@ async function checkChessWatch(table, cookie) {
     'Chess host did not receive an opaque watch code');
 
   const { rows, columns, cells, winners, scores = null } = table.position;
-  const watch = await jsonWithoutSetCookie(readPath, { body: { code } });
-  assert(isDeepStrictEqual(watch, {
+  const expected = {
     game: table.game,
     revision: table.revision,
     status: table.status,
     seats: table.seats,
     turnSeat: table.position.turn,
     position: { rows, columns, cells, winners, scores },
-  }), 'Anonymous Chess watch must show the committed board and roster without credentials or legal moves');
+  };
+  assert.deepEqual(await jsonWithoutSetCookie(readPath, { body: { code } }), expected,
+    'Anonymous Chess watch must show the committed board and roster without credentials or legal moves');
 
   const disabled = await jsonWithoutSetCookie(linkPath, { cookie, body: { ...target, enabled: false } });
   assert(isDeepStrictEqual(disabled, { code: null }), 'Revoking Chess watch must not return a code');
   const revoked = await jsonWithoutSetCookie(readPath, { body: { code }, status: 404 });
   assert(isDeepStrictEqual(revoked, { error: { code: 'watch_unavailable' } }),
     'Revoked Chess watch must return only a not-found error');
+  assert.deepEqual(await jsonWithoutSetCookie(`api/watch/public/chess/${table.id}`), expected,
+    'Revoking a bearer link must not make a public table private');
+}
+
+async function checkPublicTables(chess, privateTable, { host, visitor, outsider }) {
+  const waiting = await jsonValue('api/koi-koi/tables', {
+    cookie: host, body: { players: 2, bots: false, visibility: 'public' },
+  });
+  const { groups } = await jsonWithoutSetCookie('api/watch/directory');
+  assert.deepEqual(groups.map(group => group.game).sort(), ['chess', 'koi-koi'],
+    'Public directory must group public games and omit the private Reversi table');
+  const byGame = game => groups.find(group => group.game === game).tables;
+  assert.deepEqual(byGame('chess').map(row => [row.tableId, row.status, row.join ?? null]),
+    [[chess.id, 'playing', null]], 'A full Chess game must support watching, not joining');
+  assert.deepEqual(byGame('koi-koi'), [{
+    tableId: waiting.id, hostName: 'Portal Smoke Host', status: 'waiting',
+    occupiedSeats: 1, totalSeats: 2, botSeats: 0, join: 'seat',
+  }], 'A public waiting table must advertise only its public details and open seat');
+  await jsonWithoutSetCookie(`api/watch/public/reversi/${privateTable.id}`, {
+    status: 404, error: 'watch_unavailable',
+  });
+  const joined = await jsonValue('api/koi-koi/join', { cookie: visitor, body: { tableId: waiting.id } });
+  assert.deepEqual([joined.id, joined.seat, joined.status], [waiting.id, 1, 'playing'],
+    'Joining from the directory must take the open seat at the exact table');
+  await json('api/koi-koi/join', {
+    cookie: outsider, body: { tableId: waiting.id }, status: 404, error: 'room_not_found',
+  });
+  const watch = await jsonWithoutSetCookie(`api/watch/public/koi-koi/${waiting.id}`);
+  assert.deepEqual([watch.game, watch.status, watch.revision], ['koi-koi', 'playing', joined.revision]);
+  assert(Array.isArray(watch.position.field) && watch.position.field.length > 0,
+    'Koi-Koi spectators must receive the dealt public field');
+  assert(watch.position.seats.every(seat => seat.handCount > 0 && !Object.hasOwn(seat, 'hand')),
+    'Koi-Koi spectators must get hand counts, not private cards');
 }
 
 const play = async (table, cookie) => {
@@ -336,7 +370,8 @@ if (phase === 'seed') {
 
   const guests = { host, visitor, outsider };
   const { value: solo } = await json(tables, {
-    cookie: host, body: { game: 'chess', variant: 'standard', players: 2, bots: true, botDifficulty: 'hard' },
+    cookie: host,
+    body: { game: 'chess', variant: 'standard', players: 2, bots: true, botDifficulty: 'hard', visibility: 'public' },
   });
   assert.equal(solo.game, 'chess');
   assert.equal(solo.botDifficulty, 'hard', 'Chess did not use the requested Hard preset');
@@ -359,6 +394,7 @@ if (phase === 'seed') {
   assert.equal(waiting.status, 'waiting');
   assert.equal(waiting.position, null);
   assert.match(waiting.invite, /^[0-9a-f]{32}$/, 'Invite-only table did not issue a private code');
+  await checkPublicTables(botReply, waiting, guests);
   await json(tablePath(waiting), { cookie: outsider, status: 404, error: 'room_not_found' });
   const { value: joined } = await json('api/board/join', { cookie: visitor, body: { invite: waiting.invite } });
   assert.equal(joined.id, waiting.id);
@@ -386,7 +422,7 @@ if (phase === 'seed') {
   await writeFile(stateFile, JSON.stringify({
     host, visitor, outsider, botReply, visitorMove, reversiInvite: waiting.invite, boards, expansion,
   }), { mode: 0o600, flag: 'wx' });
-  console.log('Verified portal routes, cookies and WebSocket admission; played and watched Chess, revoked the watch link, and exchanged Reversi moves.');
+  console.log('Verified portal routes, cookies, WebSocket admission, and the public directory; watched Chess, joined Koi-Koi, and exchanged Reversi moves.');
 } else {
   const { host, visitor, outsider, botReply, visitorMove, reversiInvite, boards, expansion } =
     JSON.parse(await readFile(stateFile, 'utf8'));
