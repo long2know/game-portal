@@ -122,6 +122,14 @@ async function checkApplication() {
   const leaderboard = await jsonWithoutSetCookie('api/leaderboards?game=chess&metric=elo');
   assert(isDeepStrictEqual(leaderboard, { game: 'chess', metric: 'elo', players: [] }),
     'Public Chess Elo leaderboard must not contain players in the smoke data');
+  const allGames = [...games.map(game => game.id), 'mahjong', 'holdem', 'word-tiles', 'farkle', 'backgammon', 'big-two',
+    'koi-koi', 'jade-harbors', 'conquest', 'solitaire', 'sudoku'];
+  const { boards } = await jsonWithoutSetCookie('api/leaderboards/all');
+  const standingsKey = ({ game, metric }) => `${game}:${metric}`;
+  assert.deepEqual(boards.map(standingsKey).sort(),
+    [...allGames.map(game => `${game}:wins`), 'chess:elo'].sort(), 'All games must include each tracked game and Chess Elo once');
+  assert(boards.every(({ game, metric, ...data }) => isDeepStrictEqual(data, { players: [] })),
+    'Grouped leaderboards must show no players or private fields in the smoke data');
 
   const types = { js: /^(application|text)\/javascript\b/i, css: /^text\/css\b/i, svg: /^image\/svg\+xml\b/i };
   const assets = new Map([...html.matchAll(/\b(?:src|href)=(["'])([^"'?#]+\.(js|css|svg))\1/g)]

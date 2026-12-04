@@ -12,7 +12,7 @@ Run one portal process per data directory. The `long2know/game-portal` Linux/amd
 | `GAME_PORTAL_PRODUCTION_IMAGE` | Published tag or digest; default `ghcr.io/long2know/game-portal:latest`. |
 | `GAME_PORTAL_PULL_POLICY` | `always` by default. Set to `never` only for a verified image already loaded locally. |
 | `GAME_PORTAL_IMAGE` | Local named-volume Compose build; default `game-portal:local`, no registry pull of the application image. |
-| `BUILD_VERSION`, `SOURCE_COMMIT` | Build-time identity (defaults `0.9.2` and `unknown`). Use a full SHA from a clean checkout; `/portal/api/version` and the OCI labels report it. |
+| `BUILD_VERSION`, `SOURCE_COMMIT` | Build-time identity (defaults `0.9.3` and `unknown`). Use a full SHA from a clean checkout; `/portal/api/version` and the OCI labels report it. |
 | `GamePortal__DataDirectory` | Directory holding the SQLite database and key ring. The image defaults to `/data`. |
 | `GamePortal__BehindHttpsProxy` | Defaults to `false`. Set `true` only behind a TLS edge that preserves `Host` and the path and has exclusive access to the HTTP upstream. |
 | `Mahjong__AllowHttpLoopbackOrigin` | Local quickstart only; allows HTTP from a matching loopback browser origin through Docker. Omit in production. |
@@ -319,12 +319,12 @@ CI uses pinned action/tool and base-image versions, locked dependencies, and two
 
 Both gates run the shared portal smoke against their built artifacts and recover the games from an offline backup restored to fresh storage. It checks the canonical Xiangqi, Gomoku, Big Two and Mahjong Solitaire routes, plays Xiangqi and Gomoku with legal bot replies, and verifies a four-seat Big Two bot deal, legal actions, and private hands. It also checks the canonical Jade Harbors route, plays the setup and one server roll with two bots, and verifies private holdings, Continue, and the exact rolled position after offline restore. The saved positions and caller-scoped Continue entries must survive restore. Mahjong Solitaire is browser-local and is not listed by the server saves API. Both jobs must pass before any promotion.
 
-The shared smoke also checks canonical routes for [Public Tables](spectating.md), [Stats and Leaderboards](player-stats.md). Anonymous stats return only an authentication error, and the public Chess Elo leaderboard must be empty on fresh smoke data. The directory groups a public Chess bot match and a waiting Koi-Koi table while omitting invite-only Reversi. Chess remains publicly watchable after its bearer link is revoked; Koi-Koi accepts a guest for the open seat but does not show private cards to spectators. Anonymous reads must not set cookies or allow caching.
+The shared smoke also checks canonical routes for [Public Tables](spectating.md), [Stats and Leaderboards](player-stats.md). Anonymous stats return only an authentication error. The Chess Elo and all-games leaderboards show no players on fresh smoke data, and the all-games response includes every supported standings group. The directory groups a public Chess bot match and a waiting Koi-Koi table while omitting invite-only Reversi. Chess remains publicly watchable after its bearer link is revoked; Koi-Koi accepts a guest for the open seat but does not show private cards to spectators. Anonymous reads must not set cookies or allow caching.
 
 For local use, publish from a clean checkout with .NET SDK 10.0.404 (`net10.0`) and Node 26.13.1 after building the client with `npm --prefix web ci && npm --prefix web run build`:
 
 ```bash
-version=0.9.2
+version=0.9.3
 revision="$(git rev-parse HEAD)"
 publish="artifacts/publish-$revision"
 dotnet restore src/Mahjong.Server/Mahjong.Server.csproj -p:RestoreLockedMode=true
