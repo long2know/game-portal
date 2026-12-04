@@ -29,6 +29,8 @@
   color: inherit;
   background: #15241b;
 }
+.insights-output { display: grid; gap: 1rem; min-inline-size: 0; }
+.insights-output > section { min-inline-size: 0; }
 .insights-scroll { max-inline-size: 100%; overflow: auto; }
 .insights-scroll:focus-visible { outline: 2px solid var(--brass); outline-offset: 3px; }
 .insights table {

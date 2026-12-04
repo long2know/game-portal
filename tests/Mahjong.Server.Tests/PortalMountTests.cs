@@ -163,6 +163,8 @@ public sealed class PortalMountTests
             HttpStatusCode.NotFound, "invalid_request");
         foreach (var feature in new[] { "watch", "stats", "leaderboards" })
             Assert.Equal(standalone, await http.GetStringAsync($"/mahjong/{feature}/"));
+        await BoardTableTests.Error(await http.GetAsync("/mahjong/api/leaderboards/all"),
+            HttpStatusCode.NotFound, "invalid_request");
         foreach (var route in new[] { "link", "read" })
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, $"/mahjong/api/watch/{route}")

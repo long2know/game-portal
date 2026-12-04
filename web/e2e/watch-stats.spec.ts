@@ -948,8 +948,11 @@ test.describe("mounted watch and stats", () => {
   test("logged-out stats and the real public leaderboard do not open a guest session", async ({ page, context, baseURL }) => {
     const url = urls(baseURL!);
     const requested: string[] = [];
+    const leaderboardRequests: string[] = [];
     page.on("request", request => {
-      if (new URL(request.url()).pathname.includes("/api/")) requested.push(request.url());
+      if (!new URL(request.url()).pathname.includes("/api/")) return;
+      requested.push(request.url());
+      if (request.frame().url() === url("leaderboards/")) leaderboardRequests.push(`${request.method()} ${request.url()}`);
     });
     await page.goto(url("stats/"));
     await expect(page.getByRole("heading", { name: "Sign in to see your stats" })).toBeVisible();
@@ -970,6 +973,33 @@ test.describe("mounted watch and stats", () => {
     await expect(page.getByRole("heading", { name: "Chess · Elo" })).toBeVisible();
     await expect(page.getByLabel("Ranking")).toHaveValue("elo");
     await expect(page.getByText("No players are listed for this ranking yet.")).toBeVisible();
+
+    const game = page.getByLabel("Game", { exact: true });
+    const grouped = receive(page, url("api/leaderboards/all"), "GET");
+    await game.selectOption({ label: "All games" });
+    const all = await grouped;
+    expect(await all.headerValue("cache-control")).toBe("no-store");
+    expect(await all.headerValue("set-cookie")).toBeNull();
+    expect(await body(all)).toEqual({ boards: expect.arrayContaining([
+      { game: "chess", metric: "elo", players: [] }, { game: "chess", metric: "wins", players: [] },
+      { game: "holdem", metric: "wins", players: [] }, { game: "word-tiles", metric: "wins", players: [] },
+    ]) });
+    await expect(page.getByRole("heading", { name: "All games", exact: true })).toBeVisible();
+    await expect(page.getByLabel("Ranking")).toBeHidden();
+    await expect(page.getByText("No players are listed for any ranking yet.")).toBeVisible();
+    await expect(page.getByRole("table")).toHaveCount(0);
+    await page.getByText(/^Rankings with no players/).tap();
+    await expect(page.getByText("Texas Hold’em · Wins", { exact: true })).toBeVisible();
+    await expect(page.getByText("Jade Letters · Wins", { exact: true })).toBeVisible();
+
+    await game.selectOption("sudoku");
+    await expect(page.getByRole("heading", { name: "Sudoku · Wins" })).toBeVisible();
+    await expect(page.getByText("No players are listed for this ranking yet.")).toBeVisible();
+    expect(leaderboardRequests).toEqual([
+      `GET ${url("api/leaderboards?game=chess&metric=elo")}`,
+      `GET ${url("api/leaderboards/all")}`,
+      `GET ${url("api/leaderboards?game=sudoku&metric=wins")}`,
+    ]);
     expect(await context.cookies()).toEqual([]);
   });
 
@@ -1008,16 +1038,31 @@ test.describe("mounted watch and stats", () => {
       signedIn = false;
       await route.fulfill({ json: { ok: true } });
     });
-    await context.route(`${url("api/leaderboards")}?*`, route => {
-      const query = new URL(route.request().url()).searchParams;
-      const game = query.get("game"), metric = query.get("metric");
-      const players = !published ? [] : metric === "elo" ? [
+    const leaderboard = (game: string | null, metric: string | null) => {
+      const players = !published || game === "go" ? [] : metric === "elo" ? [
         { rank: 1, displayName: "Recovered Crane", elo: 1237, ratedGames: 3 },
         { rank: 1, displayName: "Jade Crane", elo: 1237, ratedGames: 5 },
       ] : [
         { rank: 1, displayName: "Recovered Crane", played: 2, completed: 1, wins: 1, losses: 0, draws: 0 },
       ];
-      return route.fulfill({ json: { game, metric, players } });
+      return { game, metric, players };
+    };
+    await context.route(`${url("api/leaderboards")}?*`, route => {
+      const query = new URL(route.request().url()).searchParams;
+      return route.fulfill({ json: leaderboard(query.get("game"), query.get("metric")) });
+    });
+    let failAll = true;
+    let release!: () => void;
+    const loading = new Promise<void>(resolve => { release = resolve; });
+    await context.route(url("api/leaderboards/all"), async route => {
+      if (failAll) {
+        failAll = false;
+        await loading;
+        await route.fulfill({ status: 503 });
+      } else {
+        await route.fulfill({ json: { boards: [leaderboard("chess", "elo"), leaderboard("chess", "wins"),
+          leaderboard("sudoku", "wins"), leaderboard("go", "wins")] } });
+      }
     });
 
     await page.goto(url());
@@ -1048,10 +1093,30 @@ test.describe("mounted watch and stats", () => {
     const chess = publicPage.getByRole("table", { name: "Chess Elo standings" });
     await expect(chess.getByRole("row", { name: /1 Recovered Crane 1,237 3/ })).toBeVisible();
     await expect(chess.getByRole("row", { name: /1 Jade Crane 1,237 5/ })).toBeVisible();
-    await publicPage.getByLabel("Game", { exact: true }).selectOption("sudoku");
+    const game = publicPage.getByLabel("Game", { exact: true });
+    const ranking = publicPage.getByLabel("Ranking", { exact: true });
+    const chessWins = publicPage.getByRole("table", { name: "Chess win standings" });
     const sudoku = publicPage.getByRole("table", { name: "Sudoku win standings" });
+    await ranking.selectOption("wins");
+    await expect(chessWins).toBeVisible();
+    await game.selectOption("all");
+    const status = publicPage.getByRole("status");
+    try { await expect(status).toHaveText("Loading all game rankings…"); } finally { release(); }
+    await expect(status).toHaveText("Couldn’t load all game rankings. Try again.");
+    await expect(publicPage.getByRole("table")).toHaveCount(0);
+    await publicPage.getByRole("button", { name: "Retry leaderboard" }).press("Enter");
+    await expect(publicPage.getByRole("heading", { name: "All games", exact: true })).toBeFocused();
+    await expect(chess.getByRole("row", { name: /1 Jade Crane 1,237 5/ })).toBeVisible();
+    await expect(chessWins.getByRole("row", { name: /1 Recovered Crane 2 1 1 0 0/ })).toBeVisible();
     await expect(sudoku.getByRole("row", { name: /1 Recovered Crane 2 1 1 0 0/ })).toBeVisible();
-    await expect(publicPage.getByLabel("Ranking", { exact: true })).toHaveValue("wins");
+    await expect(publicPage.getByText("Rankings with no players (1)")).toBeVisible();
+    await game.selectOption("chess");
+    await expect(ranking).toHaveValue("wins");
+    await expect(chessWins).toBeVisible();
+    await expect(chess).toHaveCount(0);
+    await game.selectOption("sudoku");
+    await expect(sudoku.getByRole("row", { name: /1 Recovered Crane 2 1 1 0 0/ })).toBeVisible();
+    await expect(ranking).toHaveValue("wins");
     await expect(publicPage.getByText("Each solved game counts as a win.")).toBeVisible();
 
     await page.bringToFront();

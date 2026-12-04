@@ -17,6 +17,7 @@ public sealed class PlayerStatsTests
     private const string Visibility = Stats + "/visibility";
     private const string Wins = "/api/leaderboards?game=chess&metric=wins";
     private const string Elo = "/api/leaderboards?game=chess&metric=elo";
+    private const string All = "/api/leaderboards/all";
     private const string Sudoku = "/api/solo/sudoku";
     private const string Solitaire = "/api/solo/solitaire";
     private const string Words = "/api/words";
@@ -126,6 +127,70 @@ public sealed class PlayerStatsTests
         {
             Assert.Empty((await Read(anonymous, Wins)).GetProperty("players").EnumerateArray());
             Assert.Empty((await Read(anonymous, Elo)).GetProperty("players").EnumerateArray());
+        }
+    }
+
+    [AccountTestMail.LinuxFact]
+    public async Task AllRankingsMatchIndividualBoardsAndHideOptedOutResultsAcrossGames()
+    {
+        await using var server = AccountTestMail.Configure(new Kestrel()
+            .WithSetting("BASE_URL", Mount).WithSetting("GamePortal__Enabled", "true"));
+        await server.StartAsync();
+        var anonymous = new User(server, Mount);
+        using var unmounted = await new User(server).Request(HttpMethod.Get, All, includeOrigin: false);
+        Assert.Equal(HttpStatusCode.NotFound, unmounted.StatusCode);
+        await Fault(anonymous.Request(HttpMethod.Get, All + "?game=chess", includeOrigin: false),
+            HttpStatusCode.BadRequest, "invalid_request");
+
+        var winner = await Account(server, "hidden@sample.test", "rankings-winner@example.test", publishStats: true);
+        var opponent = await Account(server, "Private player", "rankings-opponent@example.test");
+        await ResignRatedAsync(opponent, await StartRatedAsync(winner, opponent));
+        var puzzle = await Post(winner, Sudoku, new { variant = "easy" });
+        while (!puzzle.At("position", "finished").GetBoolean())
+            puzzle = await Post(winner, Sudoku + "/moves", new { revision = Revision(puzzle), action = new { kind = "hint" } });
+        await Post(winner, Solitaire, new { variant = "draw-one" });
+
+        var winRow = JsonSerializer.SerializeToElement(
+            new { rank = 1, displayName = "Player", played = 1, completed = 1, wins = 1, losses = 0, draws = 0 });
+        var populated = new[]
+        {
+            ("chess", "elo", Elo, JsonSerializer.SerializeToElement(
+                new { rank = 1, displayName = "Player", elo = 1216, ratedGames = 1 })),
+            ("chess", "wins", Wins, winRow),
+            ("sudoku", "wins", "/api/leaderboards?game=sudoku", winRow)
+        };
+        var boards = await ReadAll();
+        Assert.Equal(populated.Length, boards.Values.Count(board => board.GetProperty("players").GetArrayLength() > 0));
+        foreach (var (game, metric, path, expected) in populated)
+        {
+            var board = boards[(game, metric)];
+            var row = Assert.Single(board.GetProperty("players").EnumerateArray());
+            Assert.True(JsonElement.DeepEquals(expected, row), $"Unexpected public row for {game}/{metric}.");
+            Assert.True(JsonElement.DeepEquals(board, await Read(anonymous, path)), $"Grouped and single {game}/{metric} differ.");
+        }
+
+        await SetPublished(winner, false);
+        Assert.All((await ReadAll()).Values, board => Assert.Empty(board.GetProperty("players").EnumerateArray()));
+        foreach (var (_, _, path, _) in populated)
+            Assert.Empty((await Read(anonymous, path)).GetProperty("players").EnumerateArray());
+        Score(await Read(winner, Stats), "sudoku", 1, 1, 1, 0, 0);
+
+        async Task<Dictionary<(string Game, string Metric), JsonElement>> ReadAll()
+        {
+            using var response = await anonymous.Request(HttpMethod.Get, All, includeOrigin: false);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            Assert.False(response.Headers.Contains("Set-Cookie"));
+            var grouped = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Fields(grouped, "boards");
+            var result = grouped.GetProperty("boards").EnumerateArray()
+                .ToDictionary(board => (Game: board.Text("game"), Metric: board.Text("metric")));
+            Assert.Equal(("chess", "elo"), Assert.Single(result.Keys, key => key.Metric != "wins"));
+            Assert.Equal(new[] { "backgammon", "big-two", "checkers", "chess", "chinese-checkers", "conquest", "farkle", "go",
+                "gomoku", "holdem", "jade-harbors", "koi-koi", "mahjong", "reversi", "solitaire", "sudoku", "word-tiles", "xiangqi" },
+                result.Keys.Where(key => key.Metric == "wins").Select(key => key.Game).Order(StringComparer.Ordinal));
+            Assert.All(result.Values, board => Fields(board, "game", "metric", "players"));
+            return result;
         }
     }
 

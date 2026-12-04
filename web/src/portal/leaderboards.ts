@@ -11,6 +11,33 @@ type Player = {
 type Board = { game: string; metric: Metric; players: Player[] };
 const games = (Object.keys(catalog) as GameId[]).filter(game => !isLocalGameId(game) && game !== "lantern-run");
 const format = (n: number | undefined) => n === undefined ? "—" : number.format(n);
+const boardTitle = (game: string, metric: Metric) => `${gameName(game)} · ${metric === "elo" ? "Elo" : "Wins"}`;
+const eloDescription = "Elo is for rated games between verified accounts; casual and bot games don’t affect it.";
+const winsDescription = "Wins include completed games against humans or bots. These totals aren’t an Elo rating.";
+
+function standings({ game, metric, players }: Board): HTMLElement {
+  const elo = metric === "elo";
+  return dataTable(`${gameName(game)} ${elo ? "Elo standings" : "win standings"}`,
+    elo ? ["Rank", "Player", "Elo", "Rated games"] : ["Rank", "Player", "Played", "Completed", "Wins", "Losses", "Draws"],
+    players.map(player => [format(player.rank), player.displayName, ...(elo ?
+      [player.elo, player.ratedGames] : [player.played, player.completed, player.wins, player.losses, player.draws]).map(format)]));
+}
+
+function groupedStandings(boards: Board[]): HTMLElement[] {
+  if (!boards.length) throw new Error("Missing leaderboards");
+  const sections: HTMLElement[] = [];
+  const empty: string[] = [];
+  for (const board of boards) {
+    const title = boardTitle(board.game, board.metric);
+    if (board.players.length) sections.push(el("section", "", el("h3", "", title), standings(board)));
+    else empty.push(title);
+  }
+  if (!sections.length) sections.push(el("p", "", "No players are listed for any ranking yet."));
+  if (empty.length) sections.push(el("details", "",
+    el("summary", "", `Rankings with no players (${empty.length})`),
+    el("ul", "", ...empty.map(title => el("li", "", title)))));
+  return sections;
+}
 
 export function leaderboards(main: HTMLElement, mount: string): void {
   const root = insights(main, "Leaderboards", "Around the court",
@@ -18,7 +45,7 @@ export function leaderboards(main: HTMLElement, mount: string): void {
   const json = mountedJson(mount, { credentials: "omit" });
   const game = el("select");
   game.id = "ranking-game";
-  game.append(...games.map(id => new Option(gameName(id), id)));
+  game.append(new Option("All games", "all"), ...games.map(id => new Option(gameName(id), id)));
   game.value = "chess";
   const metric = el("select");
   metric.id = "ranking-metric";
@@ -27,15 +54,17 @@ export function leaderboards(main: HTMLElement, mount: string): void {
   const status = statusLine();
   const results = el("div", "insights-panel");
   const heading = el("h2");
+  heading.tabIndex = -1;
   const output = el("div", "insights-output");
-  const retry = button("Retry leaderboard", "button secondary", () => void load());
+  const retry = button("Retry leaderboard", "button secondary", () => { if (!reading) void load(); });
   retry.hidden = true;
   const field = (label: string, select: HTMLSelectElement) => {
     const caption = el("label", "", label);
     caption.htmlFor = select.id;
     return el("div", "", caption, select);
   };
-  root.append(el("div", "insights-filters", field("Game", game), field("Ranking", metric)),
+  const rankingField = field("Ranking", metric);
+  root.append(el("div", "insights-filters", field("Game", game), rankingField),
     description, status, results);
   results.append(heading, output, el("div", "insights-actions", retry));
   let reading: AbortController | undefined;
@@ -45,38 +74,36 @@ export function leaderboards(main: HTMLElement, mount: string): void {
     const request = new AbortController();
     reading = request;
     const ranking = metric.value as Metric;
-    const name = gameName(game.value);
     const selected = game.value;
-    text(heading, `${name} · ${ranking === "elo" ? "Elo" : "Wins"}`);
-    text(description, ranking === "elo" ? "Elo is for rated games between verified accounts; casual and bot games don’t affect it." :
+    const all = selected === "all";
+    text(heading, all ? "All games" : boardTitle(selected, ranking));
+    text(description, all ? `${eloDescription} Wins include completed games against humans or bots; each Solitaire or Sudoku solve counts as a win.` :
+      ranking === "elo" ? eloDescription :
       selected === "solitaire" || selected === "sudoku" ? "Each solved game counts as a win." :
-        "Wins include completed games against humans or bots. These totals aren’t an Elo rating.");
-    text(status, "Loading leaderboard…");
+        winsDescription);
+    text(status, all ? "Loading all game rankings…" : "Loading leaderboard…");
     output.replaceChildren();
     results.setAttribute("aria-busy", "true");
-    const retryFocused = document.activeElement === retry;
-    if (retryFocused) retry.setAttribute("aria-disabled", "true");
+    if (document.activeElement === retry) retry.setAttribute("aria-disabled", "true");
     else retry.hidden = true;
     try {
-      const { players, game, metric } = await json<Board>(
-        `api/leaderboards?${new URLSearchParams({ game: selected, metric: ranking })}`, "GET", undefined, request.signal);
+      const boards = all
+        ? (await json<{ boards: Board[] }>("api/leaderboards/all", "GET", undefined, request.signal)).boards
+        : [await json<Board>(`api/leaderboards?${new URLSearchParams({ game: selected, metric: ranking })}`,
+          "GET", undefined, request.signal)];
       if (request.signal.aborted) return;
-      if (game !== selected || metric !== ranking) throw new Error("Mismatched leaderboard");
-      output.append(players.length ? dataTable(`${name} ${ranking === "elo" ? "Elo standings" : "win standings"}`,
-        ranking === "elo" ? ["Rank", "Player", "Elo", "Rated games"] :
-          ["Rank", "Player", "Played", "Completed", "Wins", "Losses", "Draws"],
-        players.map(player => [format(player.rank), player.displayName, ...(ranking === "elo" ?
-          [player.elo, player.ratedGames] : [player.played, player.completed, player.wins, player.losses, player.draws]).map(format)])) :
-        el("p", "", "No players are listed for this ranking yet."));
-      text(status, "");
-      if (retryFocused) {
-        heading.tabIndex = -1;
-        heading.focus({ preventScroll: true });
+      if (all) output.append(...groupedStandings(boards));
+      else {
+        const [board] = boards;
+        if (board.game !== selected || board.metric !== ranking) throw new Error("Mismatched leaderboard");
+        output.append(board.players.length ? standings(board) : el("p", "", "No players are listed for this ranking yet."));
       }
+      text(status, "");
+      if (document.activeElement === retry) heading.focus({ preventScroll: true });
       retry.hidden = true;
     } catch {
       if (request.signal.aborted) return;
-      text(status, "Couldn’t load the leaderboard. Try again.");
+      text(status, all ? "Couldn’t load all game rankings. Try again." : "Couldn’t load the leaderboard. Try again.");
       retry.hidden = false;
     } finally {
       if (reading === request) {
@@ -89,6 +116,7 @@ export function leaderboards(main: HTMLElement, mount: string): void {
   let chessMetric: Metric = "elo";
   game.addEventListener("change", () => {
     const isChess = game.value === "chess";
+    rankingField.hidden = game.value === "all";
     metric.options[0].disabled = !isChess;
     metric.value = isChess ? chessMetric : "wins";
     metric.disabled = !isChess;

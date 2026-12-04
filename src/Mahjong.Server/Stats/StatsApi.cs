@@ -1,6 +1,7 @@
 using JadeCourt.Chess;
 using Mahjong.Server.Accounts;
 using Mahjong.Server.Board;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace Mahjong.Server.Stats;
@@ -17,12 +18,14 @@ internal static class StatsApi
     private sealed record Visibility(bool Published);
     private sealed record GameView(string Game, long Played, long Completed, long Wins, long Losses, long Draws, long ActiveSeconds);
     private sealed record ChessView(int Elo, int RatedGames, int? Rank);
+    private sealed record RankingBoard(string Game, string Metric, object[] Players);
 
     public static void Map(WebApplication app)
     {
         app.MapGet("/api/account/stats", PrivateAsync).RequireRateLimiting(PortalApi.Read);
         app.MapPatch("/api/account/stats/visibility", VisibilityAsync).RequireRateLimiting(PortalApi.Write);
         app.MapGet("/api/leaderboards", PublicAsync).RequireRateLimiting(PortalApi.Read);
+        app.MapGet("/api/leaderboards/all", PublicAllAsync).RequireRateLimiting(PortalApi.Read);
     }
 
     private static Task<IResult> PrivateAsync(HttpContext context, IDbContextFactory<MahjongDb> factory) =>
@@ -88,14 +91,38 @@ internal static class StatsApi
 
         var stop = context.RequestAborted;
         await using var db = await factory.CreateDbContextAsync(stop);
+        return PortalApi.Json(await ReadBoardAsync(db, game, metric, stop));
+    }
+
+    private static async Task<IResult> PublicAllAsync(HttpContext context, IDbContextFactory<MahjongDb> factory, BoardRegistry boards)
+    {
+        if (context.Request.Query.Count != 0) return PortalApi.Invalid();
+
+        var stop = context.RequestAborted;
+        await using var db = await factory.CreateDbContextAsync(stop);
+        await db.Database.OpenConnectionAsync(stop);
+        var connection = (SqliteConnection)db.Database.GetDbConnection();
+        await using var transaction = connection.BeginTransaction(deferred: true);
+        await db.Database.UseTransactionAsync(transaction, stop);
+
+        var games = boards.Definitions.Select(definition => definition.Id)
+            .Union(OtherGames, StringComparer.Ordinal).Order(StringComparer.Ordinal);
+        var results = new List<RankingBoard> { await ReadBoardAsync(db, "chess", "elo", stop) };
+        foreach (var game in games) results.Add(await ReadBoardAsync(db, game, "wins", stop));
+        await transaction.CommitAsync(stop);
+        return PortalApi.Json(new { boards = results });
+    }
+
+    private static async Task<RankingBoard> ReadBoardAsync(MahjongDb db, string game, string metric, CancellationToken stop)
+    {
         if (metric == "elo")
         {
             var rows = await (from r in EloCohort(db)
                 join g in db.Guests on r.PlayerId equals g.Id
                 orderby r.Elo descending, r.PlayerId
                 select new { g.DisplayName, r.Elo, r.RatedGames }).Take(PageSize).ToArrayAsync(stop);
-            return PortalApi.Json(new { game, metric, players = Rank(rows, row => row.Elo, (row, rank) =>
-                new { rank, displayName = SafeName(row.DisplayName), row.Elo, row.RatedGames }) });
+            return new(game, metric, Rank(rows, row => row.Elo, (row, rank) =>
+                new { rank, displayName = SafeName(row.DisplayName), row.Elo, row.RatedGames }));
         }
 
         var wins = await (from s in db.PlayerGameStats
@@ -104,8 +131,8 @@ internal static class StatsApi
             join g in db.Guests on s.PlayerId equals g.Id
             orderby s.Wins descending, s.PlayerId
             select new { g.DisplayName, s.Played, s.Completed, s.Wins, s.Losses, s.Draws }).Take(PageSize).ToArrayAsync(stop);
-        return PortalApi.Json(new { game, metric, players = Rank(wins, row => row.Wins, (row, rank) =>
-            new { rank, displayName = SafeName(row.DisplayName), row.Played, row.Completed, row.Wins, row.Losses, row.Draws }) });
+        return new(game, metric, Rank(wins, row => row.Wins, (row, rank) =>
+            new { rank, displayName = SafeName(row.DisplayName), row.Played, row.Completed, row.Wins, row.Losses, row.Draws }));
     }
 
     private static IQueryable<ChessRatingRow> EloCohort(MahjongDb db) =>

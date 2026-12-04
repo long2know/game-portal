@@ -56,6 +56,11 @@ listed. Change the setting in **Account** or **My stats**. When enabled,
 eligible results appear in the existing rankings automatically; there is no
 separate step to publish each result.
 
+**Leaderboards** opens on rated Chess Elo. Use the **Game** selector to choose
+one game or **All games** to see separate win standings for every tracked game
+on one page, plus rated Chess Elo. Rankings without players are listed together;
+there is no combined rank across games.
+
 - `GET /api/account/stats` returns `{published,games,chess}`. Each recorded
   game has `{game,played,completed,wins,losses,draws,activeSeconds}`. `chess`
   contains `{elo,ratedGames,rank}`; `rank` is `null` until the account publishes
@@ -76,8 +81,14 @@ separate step to publish each result.
   slugs, including `holdem` and `word-tiles`, not the HTTP game route names.
   Omitted game defaults to `chess`, and omitted metric defaults to `elo` for
   Chess or `wins` otherwise. Unsupported queries return `400 invalid_request`.
+- `GET /api/leaderboards/all` is anonymous and takes no query parameters.
+  It returns `{boards:[{game,metric,players}]}` with a separate `chess`/`elo`
+  board and one `wins` board per tracked game, including `players:[]` for empty
+  boards. Each board uses the same fields, eligibility and limits as the
+  single-board route. Both routes use the shared portal read quota and do not
+  set cookies.
 
-Both rankings show up to 50 opted-in profiles ordered by the named metric
+Each board shows up to 50 opted-in profiles ordered by the named metric
 descending. Equal metric values share a competition rank (1, 1, 3); an internal
 tie-breaker gives a stable order within ties. The private Chess rank counts the
 full opted-in Elo cohort even outside the first 50. Public rows show current
