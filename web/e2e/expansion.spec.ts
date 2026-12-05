@@ -31,7 +31,7 @@ type KoiKoi = {
 type KoiAction = { kind: "play"; cardId: number; targetId?: number } | { kind: "takeDraw"; targetId: number }
   | { kind: "score" } | { kind: "continue" };
 type Poker = HoldemPublicPosition & {
-  actingSeat: number | null; ownCards: Card[];
+  actingSeat: number | null; smallBlindSeat: number; bigBlindSeat: number; ownCards: Card[];
   legalActions: { raise?: { minTo: number; maxTo: number }; canFold: boolean; canCheck: boolean; callAmount: number | null } | null;
   result: { reason: number; showdownHands: { seat: number; cards: Card[] }[] } | null; matchWinnerSeat: number | null;
 };
@@ -160,6 +160,8 @@ async function assertPokerLayout(page: Page, { seat: me, position }: Table<Poker
   const community = table.getByRole("group", { name: "Community cards" });
   await expect(community.locator(":scope > *")).toHaveCount(5);
   await expect(roster.locator(`[data-seat="${position.buttonSeat}"]`).getByText("Dealer", { exact: true })).toBeVisible();
+  await expect(roster.locator(`[data-seat="${position.smallBlindSeat}"] abbr[title="Small blind"]`)).toHaveText("SB");
+  await expect(roster.locator(`[data-seat="${position.bigBlindSeat}"] abbr[title="Big blind"]`)).toHaveText("BB");
   for (const { seat, streetCommitted } of position.seats) {
     const chair = roster.locator(`[data-seat="${seat}"]`);
     const label = seat === me ? "You" : await chair.locator(".poker-seat-name").textContent();

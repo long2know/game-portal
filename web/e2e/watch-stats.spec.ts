@@ -264,6 +264,8 @@ test.describe("mounted watch and stats", () => {
       expect(latest.position).not.toHaveProperty("legalActions");
       expect(latest.position).not.toHaveProperty("result");
       await assertPokerWatch(viewer, latest);
+      const winner = latest.seats.find(seat => seat.seat === latest.position?.matchWinnerSeat);
+      await expect(viewer.getByRole("status").filter({ hasText: winner ? `${winner.name} wins.` : "Hand complete" })).toBeVisible();
       await expect(viewer.getByRole("group", { name: "Your cards" })).toHaveCount(0);
       await expect(viewer.getByRole("button", { name: /call|raise|fold|next hand/i })).toHaveCount(0);
       await fitsPhone(viewer);

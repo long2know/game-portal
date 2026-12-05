@@ -112,10 +112,11 @@
   position: absolute; inset: calc(100% - 1px) auto auto 50%; transform: translateX(-50%);
   display: flex; justify-content: center; gap: 2px; white-space: nowrap;
 }
-.poker-seat-marks span, .poker-no-cards {
+.poker-seat-marks :is(span, abbr), .poker-no-cards {
   border: 1px solid #8e785b; border-radius: 4px; padding: .12em .34em;
   background: #26362c; color: #f4e3bf; font-size: clamp(.58rem, 2.2cqi, .73rem); font-weight: 690; line-height: 1.16;
 }
+.poker-seat-marks .poker-blind { text-decoration: none; }
 .poker-seat-marks .poker-dealer { color: #261b14; background: #d6ba8b; border-color: #f0d7a8; }
 .poker-seat-marks .poker-turn { color: #201810; background: #ffdea4; border-color: #ffebb9; }
 .poker-seat-cards {

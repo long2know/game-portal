@@ -15,6 +15,7 @@ type HandResult = {
 };
 type Position = HoldemPublicPosition & {
   revision: number; smallBlind: number; bigBlind: number; actingSeat: number | null;
+  smallBlindSeat: number; bigBlindSeat: number;
   ownCards: HoldemCard[]; result: HandResult | null;
   legalActions: { canFold: boolean; canCheck: boolean; callAmount: number | null; bet: Wager | null; raise: Wager | null } | null;
 };
@@ -129,6 +130,7 @@ function view(play: (action: Action) => void, next: () => void): MatchView<Posit
       surface.show({ position: { handNumber, buttonSeat, street, potChips, board, seats, matchWinnerSeat },
         roster: table.seats, turnSeat: actingSeat }, {
         viewerSeat: table.seat, blinds: [position.smallBlind, position.bigBlind], hands,
+        blindSeats: [position.smallBlindSeat, position.bigBlindSeat],
         chipsAwarded: result ? [...awardTotals.values()].reduce((total, chips) => total + chips, 0) : null,
       });
       if (before && live && !reduced.matches && document.documentElement.dataset.reducedMotion !== "true") {

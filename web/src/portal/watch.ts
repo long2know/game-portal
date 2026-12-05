@@ -191,6 +191,7 @@ export function watch(main: HTMLElement, mount: string): void {
           const { position, turnSeat } = view;
           if (view.status === "finished" && position.matchWinnerSeat != null)
             text(result, `${name(position.matchWinnerSeat)} wins.`);
+          else if (turnSeat === null) text(result, "Hand complete");
           const table = new createHoldem("Hold’em spectator table");
           table.show({ position, roster: view.seats, turnSeat });
           seats.hidden = true;

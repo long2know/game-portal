@@ -15,6 +15,7 @@ export type HoldemPublicPosition = {
 type PublicTable = { position: HoldemPublicPosition; roster: readonly Seat[]; turnSeat: number | null };
 type PlayerPresentation = {
   viewerSeat: number; blinds: readonly [number, number]; chipsAwarded: number | null;
+  blindSeats: readonly [number, number];
   hands: ReadonlyMap<number, { faces: readonly HoldemCard[]; category?: string }>;
 };
 
@@ -52,8 +53,12 @@ function renderSeat({ position, roster, turnSeat }: PublicTable, chair: HoldemPu
   const acting = seat === turnSeat;
   const state = folded ? "Folded" : isAllIn ? "All-in" : !dealtIn ? "Sitting out" : "";
   const hand = player?.hands.get(seat);
+  const blind = seat === player?.blindSeats[0] ? "Small blind" : seat === player?.blindSeats[1] ? "Big blind" : null;
+  const blindMark = blind ? el("abbr", "poker-blind", blind === "Small blind" ? "SB" : "BB") : null;
+  if (blindMark && blind) blindMark.title = blind;
   const marks = el("div", "poker-seat-marks",
     ...(dealer ? [el("span", "poker-dealer", "Dealer")] : []),
+    ...(blindMark ? [blindMark] : []),
     ...(acting ? [el("span", "poker-turn", "To act")] : []),
     ...(state ? [el("span", "poker-seat-state", state)] : []),
     ...(hand?.category ? [el("span", "poker-category", hand.category)] : []));
