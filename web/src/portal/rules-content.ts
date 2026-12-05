@@ -48,7 +48,7 @@ export const guides: Record<RuleId, RuleGuide> = {
           "When the final live tile comes up for a normal draw, players are offered it in order. Four passes draw the hand. If you take it, win with it or discard that exact tile; only Hu may claim it.",
           "All opponents pay on a self-draw; only the source pays each winner on a discard or rob. Before birds, a plain win is 1 point per payer; big patterns add at 3 points each on a self-draw or 6 on a catch. Add 1 per unit if the dealer pays or wins that payment. Winning on a rolled replacement adds one big unit; winning on a Bu replacement does not.",
           "Birds are separate scoring reveals from the remaining wall after Hu. Starting with the dealer at rank 1, count around the four seats (so 1, 5 and 9 hit the dealer). A bird on the payer or winner doubles that payment; two hits make it triple, not quadruple. On a win with the offered last tile, that tile itself is the only bird. Draws reveal none.",
-          "A match lasts one or four hands, including draws. A sole winner deals next; if several players win together, the source deals next.",
+          "A match lasts one or four hands, including draws. A sole winner deals next; if several players win together, the source deals next. On a draw, the dealer stays unless the last tile was offered: the seat that took it deals, or the first seat offered it if all four passed.",
         ],
       },
     ],
@@ -216,7 +216,7 @@ export const guides: Record<RuleId, RuleGuide> = {
         heading: "Use the action buttons",
         bullets: [
           "Check if you have nothing to call. If someone has put in more, Call to match it (or put in all your remaining chips if you are short), Fold to give up the pot, or Raise when allowed.",
-          "A Bet opens the wagering for at least 10 chips unless you are all-in for less. A full Raise increases the current wager by at least the last full bet or raise size, with a minimum increase of 10 chips. Enter your new total for this round, not just the extra chips. A short all-in may not reopen raising for someone who already acted.",
+          "A Bet starts the action for at least 10 play chips unless you are all-in for less. A full Raise increases the current bet by at least the last full bet or raise size, with a minimum increase of 10 chips. Enter your new total for this round, not just the extra chips. A short all-in may not reopen raising for someone who already acted.",
         ],
       },
       {
