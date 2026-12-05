@@ -1,0 +1,45 @@
+.rules-library {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.rules-library .insights-filters label { font-weight: 680; }
+.rules-library .insights-status { font-size: .9rem; }
+.rules-guide { display: grid; gap: clamp(.85rem, 3vw, 1.25rem); }
+.rules-guide h2 { font-size: clamp(1.55rem, 4vw, 2.15rem); }
+.rules-guide h3 { color: var(--jade); font-size: 1.23rem; }
+.rules-guide section { display: grid; gap: .5rem; }
+.rules-guide :is(p, ul) { max-inline-size: 66ch; }
+.rules-guide ul { margin: 0; padding-inline-start: 1.35rem; }
+.rules-guide li + li { margin-block-start: .35rem; }
+.rules-figure {
+  display: grid;
+  gap: .65rem;
+  max-inline-size: 37rem;
+  margin: 0;
+  padding: clamp(.65rem, 2.5vw, .95rem);
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: #192b22;
+}
+.rules-figure figcaption { color: var(--muted); font-size: .9rem; }
+.rules-rack, .rules-example-row { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+.rules-tile-set { display: grid; gap: .22rem; font-size: .77rem; }
+.rules-example { display: grid; gap: .45rem; }
+.rules-example-row > span:first-child { font-size: .85rem; }
+.rules-example .rules-example-row > span:first-child { min-inline-size: 7em; }
+.rules-cells { display: inline-flex; gap: .2rem; }
+.rules-cell {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1.6rem;
+  block-size: 1.6rem;
+  border: 1px solid currentColor;
+  border-radius: .22rem;
+  color: #23362a;
+  background: var(--ivory);
+  font-size: .88rem;
+  font-weight: 720;
+}
+.rules-disc { border-radius: 50%; }
+.rules-dark { color: var(--ivory); background: #15241b; }
+.rules-empty { color: var(--ivory); background: transparent; border-style: dashed; }

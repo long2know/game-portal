@@ -8,12 +8,16 @@ Set `GamePortal__Enabled=true` to enable the game APIs and portal shell (the nat
 `/portal/word-tiles/`, `/portal/farkle/`, `/portal/backgammon/`, `/portal/lantern-run/`, `/portal/seal-dash/`,
 `/portal/xiangqi/`, `/portal/gomoku/`, `/portal/mahjong-solitaire/`, `/portal/big-two/`,
 `/portal/koi-koi/`, `/portal/nonograms/`, `/portal/jade-harbors/`, `/portal/minesweeper/`, `/portal/conquest/`,
-and the Daily Court feature at `/portal/daily-court/`. `/portal/mahjong/` and
+the Daily Court feature at `/portal/daily-court/`, and the public Rules reader at
+`/portal/rules/`. `/portal/mahjong/` and
 its nested SPA routes serve the existing Changsha Mahjong client. The bare routes return
 a 308 with the query intact. Browsers retain the original fragment because the redirect
 does not supply one. Other shell
 paths return 404. The build publishes `index.html` and `portal.html` outside `wwwroot`.
 The same routes and redirects use `/game-portal/` when configured with `BASE_URL=/game-portal`.
+
+The Rules reader is a static reference for the native catalog, including Daily
+Court. Opening or filtering it does not call any game or session API or start a table.
 
 Lantern Run has no game API, multiplayer rooms, or invite links. It runs in the browser
 and stores only the local best finished score, separately for each mount such as `/portal/`

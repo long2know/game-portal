@@ -17,8 +17,8 @@ const mount = app.dataset.base ?? "/";
 const route = location.pathname.startsWith(mount) ? location.pathname.slice(mount.length).replace(/\/$/, "") : "";
 const localRoute = route === "daily-court" || isLocalGameId(route) ? route : null;
 const playRoute = !localRoute && route !== "mahjong" && Object.hasOwn(catalog, route) ? route as PlayId : null;
-const utilityRoute = route === "watch" || route === "stats" || route === "leaderboards";
-const publicOnly = route === "watch" || route === "leaderboards";
+const publicOnly = route === "watch" || route === "leaderboards" || route === "rules";
+const utilityRoute = publicOnly || route === "stats";
 const json = mountedJson(mount);
 const accountSession = publicOnly ? null : trackAccountSession(mount, !localRoute && route !== "lantern-run");
 let guest: Guest | undefined;
@@ -124,6 +124,8 @@ if (route === "watch") {
   void openView("My stats", async () => (await import("./stats")).stats(main, mount, openAccount));
 } else if (route === "leaderboards") {
   void openView("Leaderboards", async () => (await import("./leaderboards")).leaderboards(main, mount));
+} else if (route === "rules") {
+  void openView("Rules", async () => (await import("./rules-page")).rulesPage(main, mount));
 } else if (localRoute) {
   void openView(localRoute === "daily-court" ? "Daily Court" : catalog[localRoute].name,
     async () => (await import("./games/local-games")).mountLocal(localRoute, { main, mount }));

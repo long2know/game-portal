@@ -107,6 +107,7 @@ test("lobby presents twenty-three real destinations with local, cold catalog art
   ];
   expect(lobbyAssets).toHaveLength(coldAssets.length);
   expect(lobbyAssets.map(asset => asset.pathname.split("/").pop())).toEqual(expect.arrayContaining(coldAssets));
+  expect(lobbyAssets.filter(asset => /\/rules-page-/.test(asset.pathname))).toEqual([]);
   expect(reads).toEqual(["GET"]);
   expect(assets.has(href("api/guest"))).toBe(false);
   expect(assets.has(href("api/account/session"))).toBe(false);
@@ -116,6 +117,110 @@ test("lobby presents twenty-three real destinations with local, cold catalog art
     return gzipSync(await response.body()).length;
   }));
   expect(gzipSync(await html.body()).length + compressed.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(24 * 1024);
+});
+
+test("Rules opens every native guide and filters it in place without game or session traffic", async ({ page, baseURL }) => {
+  const mount = new URL(baseURL!);
+  const destination = new URL("rules/", mount);
+  const names = ["Changsha Mahjong", "Chess", "Go", "Reversi", "Checkers", "Chinese Checkers", "Texas Hold’em",
+    "Solitaire", "Sudoku", "Jade Letters", "Farkle", "Backgammon", "Lantern Run", "Seal Dash", "Xiangqi", "Gomoku",
+    "Mahjong Solitaire", "Big Two", "Koi-Koi", "Ink Grids", "Jade Harbors", "Minesweeper", "Conquest", "Daily Court"];
+  await page.setViewportSize({ width: 320, height: 740 });
+  const saves = receive(page, new URL("api/saves", mount).href, "GET");
+  await page.goto(mount.href);
+  await saves;
+  const rules = page.getByRole("region", { name: "Welcome to Jade Court" }).getByRole("link", { name: "Rules", exact: true });
+  await expect(rules).toHaveAttribute("href", destination.pathname);
+  const musicKey = `${mount.pathname}court-music`;
+  await page.evaluate(key => localStorage.setItem(key, "pending-on"), musicKey);
+
+  const requests: URL[] = [];
+  const sockets: string[] = [];
+  page.on("request", request => requests.push(new URL(request.url())));
+  page.on("websocket", socket => sockets.push(socket.url()));
+  const shell = receive(page, destination.href, "GET");
+  await rules.click();
+  await expect(page).toHaveURL(destination.href);
+  await expect(page).toHaveTitle("Rules · Jade Court");
+  const { "cache-control": cache, "set-cookie": cookie } = (await shell).headers();
+  expect(cache).toBe("no-cache");
+  expect(cookie).toBeUndefined();
+  await expect(page.getByRole("button", { name: /Account|Online lobby|Music/ })).toHaveCount(0);
+
+  const main = page.getByRole("main");
+  await expect(main.getByRole("heading", { name: "Rules", exact: true, level: 1 })).toBeVisible();
+  const game = main.getByLabel("Game", { exact: true });
+  const headings = main.getByRole("heading", { level: 2 });
+  await expect(game).toHaveValue("all");
+  await expect(game.locator("option")).toHaveText(["All games", ...names]);
+  await expect(headings).toHaveText(names);
+  const articles = main.getByRole("article");
+  await expect(articles).toHaveCount(names.length);
+  const gaps = await articles.evaluateAll(guides => guides.filter(guide => {
+    const goal = guide.querySelector(".rules-goal");
+    const sections = [...guide.querySelectorAll("h3")];
+    return !goal?.lastChild?.textContent?.trim() || !sections.length ||
+      sections.some(heading => !heading.nextElementSibling?.textContent?.trim());
+  }).map(guide => guide.querySelector("h2")?.textContent));
+  expect(gaps).toEqual([]);
+  await expect(main.getByRole("article", { name: "Jade Letters", exact: true })).toContainText(/Duel/);
+  await expect(main.getByRole("article", { name: "Daily Court", exact: true })).toContainText(/UTC/);
+  for (const [name, caption] of [
+    ["Changsha Mahjong", /four sets and a pair.*seven pairs/],
+    ["Reversi", /bracket two white discs.*flip to black/],
+    ["Ink Grids", /2, 1 clue.*one empty square/],
+  ] as const) {
+    const figure = main.getByRole("article", { name, exact: true }).getByRole("figure");
+    await expect(figure.getByRole("img")).toBeVisible();
+    await expect(figure.locator("figcaption")).toHaveText(caption);
+  }
+  await fitsPhone(page);
+  const daily = main.getByRole("heading", { name: "Daily Court", level: 2 });
+  await expect(daily).not.toBeInViewport();
+  await daily.scrollIntoViewIfNeeded();
+  await expect(daily).toBeInViewport();
+  await expect(main.getByRole("link", { name: "Back to lobby", exact: true })).toHaveAttribute("href", mount.pathname);
+
+  const isIcon = (url: URL) => /\/assets\/jade-court-[\w-]+\.svg$/.test(url.pathname);
+  const beforeFiltering = requests.filter(url => !isIcon(url));
+  expect(beforeFiltering.map(url => url.pathname)).toEqual(expect.arrayContaining([
+    expect.stringMatching(/\/assets\/rules-page-[\w-]+\.js$/), expect.stringMatching(/\/assets\/rules-page-[\w-]+\.css$/),
+  ]));
+  const back = page.getByRole("link", { name: "‹ All games", exact: true });
+  await expect(back).toHaveAttribute("href", mount.pathname);
+  await back.focus();
+  await page.keyboard.press("Tab");
+  await expect(game).toBeFocused();
+  await expect(game).toHaveCSS("outline-style", "solid");
+  expect((await game.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await game.selectOption("nonograms");
+  await expect(headings).toHaveText(["Ink Grids"]);
+  await expect(game).toBeFocused();
+  await fitsPhone(page);
+  await page.keyboard.press("End");
+  await expect(headings).toHaveText(["Daily Court"]);
+  await page.keyboard.press("Home");
+  await expect(headings).toHaveText(names);
+  await expect(game).toBeFocused();
+  await expect(page).toHaveURL(destination.href);
+  expect(requests.filter(url => !isIcon(url))).toEqual(beforeFiltering);
+  await page.keyboard.press("Shift+Tab");
+  await expect(back).toBeFocused();
+
+  const bookmark = new URL("rules?from=bookmark#reader", mount);
+  await page.goto(bookmark.href);
+  await expect(page).toHaveURL(new URL("rules/?from=bookmark#reader", mount).href);
+  await expect(game).toHaveValue("all");
+  await expect(headings).toHaveText(names);
+  expect(requests.filter(url => url.origin !== mount.origin || !url.pathname.startsWith(mount.pathname) ||
+    !/^(?:rules\/?|assets\/(?:(?:portal|insights|rules-page)-[\w-]+\.(?:js|css)|jade-court-[\w-]+\.svg))$/
+      .test(url.pathname.slice(mount.pathname.length))).map(url => url.href)).toEqual([]);
+  expect(sockets).toEqual([]);
+  expect(await page.context().cookies()).toEqual([]);
+  expect(await page.evaluate(key => localStorage.getItem(key), musicKey)).toBe("pending-on");
+  await page.evaluate(key => localStorage.removeItem(key), musicKey);
+  await back.press("Enter");
+  await expect(page).toHaveURL(mount.href);
 });
 
 test("catalog links announce the game and player context without changing the invitations", async ({ page }) => {
@@ -500,6 +605,7 @@ test("320px catalog keeps previews, copy and all hero actions usable in tab orde
 
   const choose = page.getByRole("link", { name: "Choose a game ↓", exact: true });
   const play = page.getByRole("link", { name: "Play Mahjong", exact: true });
+  const rules = page.getByRole("link", { name: "Rules", exact: true });
   const publicTables = page.getByRole("link", { name: "Public Tables", exact: true });
   const leaderboards = page.getByRole("link", { name: "Leaderboards", exact: true });
   const browse = page.getByRole("button", { name: "Browse scenes", exact: true });
@@ -508,12 +614,14 @@ test("320px catalog keeps previews, copy and all hero actions usable in tab orde
   const racer = page.getByRole("link", { name: "Poly Vector Racer", exact: true });
   const featured = page.getByRole("link", { name: "Take a seat", exact: true });
   const chess = page.getByRole("link", { name: "Set up Chess", exact: true });
-  for (const control of [choose, play, publicTables, leaderboards, browse, daily, nfl, racer, featured, chess]) {
+  for (const control of [choose, play, rules, publicTables, leaderboards, browse, daily, nfl, racer, featured, chess]) {
     const { width, height } = (await control.boundingBox())!;
     expect(Math.min(width, height)).toBeGreaterThanOrEqual(44);
   }
   await expect(choose).toBeInViewport({ ratio: 1 });
   await expect(play).toBeInViewport({ ratio: 1 });
+  await expect(rules).toBeInViewport({ ratio: 1 });
+  await expect(rules).toHaveJSProperty("href", href("rules/"));
   await expect(publicTables).toBeInViewport({ ratio: 1 });
   await expect(publicTables).toHaveJSProperty("href", href("watch/"));
   await expect(leaderboards).toBeInViewport({ ratio: 1 });
@@ -544,11 +652,11 @@ test("320px catalog keeps previews, copy and all hero actions usable in tab orde
   }
   await page.setViewportSize({ width: 320, height: 740 });
   await choose.focus();
-  for (const control of [play, publicTables, leaderboards, browse, daily, nfl, racer, featured, chess]) {
+  for (const control of [play, rules, publicTables, leaderboards, browse, daily, nfl, racer, featured, chess]) {
     await page.keyboard.press("Tab");
     await expect(control).toBeFocused();
     await expect(control).toHaveCSS("outline-style", "solid");
-    if (control === publicTables || control === leaderboards || control === browse || control === daily) {
+    if (control === rules || control === publicTables || control === leaderboards || control === browse || control === daily) {
       // Native focus scrolling can leave the bottom edge less than one pixel outside the viewport.
       if (control === daily) await daily.evaluate(link => {
         const clipped = link.getBoundingClientRect().bottom - window.innerHeight;

@@ -32,10 +32,10 @@ public sealed class PortalMountTests
         using var image = await http.GetAsync(imageUrl);
         await AssertShareImage(image);
         Assert.NotEqual(portal, mahjong);
-        foreach (var feature in new[] { "watch", "stats", "leaderboards" })
+        foreach (var feature in new[] { "watch", "stats", "leaderboards", "rules" })
         {
             Assert.Equal(portal, await ReadShell(mount + "/" + feature + "/"));
-            using var bare = await http.GetAsync(mount + "/" + feature + "?from=shortcut&mode=private");
+            using var bare = await http.GetAsync(mount + "/" + feature + "?from=shortcut&mode=private#reader");
             Assert.Equal(HttpStatusCode.PermanentRedirect, bare.StatusCode);
             Assert.Equal(mount + "/" + feature + "/?from=shortcut&mode=private", bare.Headers.Location?.OriginalString);
         }
@@ -68,10 +68,12 @@ public sealed class PortalMountTests
             }
         }
         foreach (var path in new[] { "/big-two/", "/daily-court/", "/koi-koi/", "/nonograms/", "/jade-harbors/", "/minesweeper/", "/seal-dash/",
-            "/conquest/", "/watch/", "/stats/", "/leaderboards/" })
+            "/conquest/", "/watch/", "/stats/", "/leaderboards/", "/rules/" })
         {
             using var head = await http.SendAsync(new HttpRequestMessage(HttpMethod.Head, mount + path));
+            Assert.Equal(HttpStatusCode.OK, head.StatusCode);
             Assert.Equal("text/html", head.Content.Headers.ContentType?.MediaType);
+            Assert.True(head.Headers.CacheControl?.NoCache);
             Assert.Empty(await head.Content.ReadAsByteArrayAsync());
         }
 
@@ -87,7 +89,7 @@ public sealed class PortalMountTests
             mount + "/seal-dash/private-table/", mount + "/seal-dash-extra/", mount + "/api/seal-dash", "/seal-dash/",
             mount + "/conquest/private-table/", mount + "/conquest-extra/", "/conquest/", "/api/conquest/resume",
             mount + "/watch/private-table/", mount + "/watch-extra/", "/watch/", mount + "/stats/unknown",
-            mount + "/leaderboards/unknown" })
+            mount + "/leaderboards/unknown", mount + "/rules/unknown", mount + "/rules-extra/", mount + "/api/rules", "/rules/" })
         {
             using var missing = await http.GetAsync(path);
             Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
@@ -161,7 +163,7 @@ public sealed class PortalMountTests
         Assert.Equal(standalone, await http.GetStringAsync("/mahjong/conquest/"));
         await BoardTableTests.Error(await http.GetAsync("/mahjong/api/conquest/resume"),
             HttpStatusCode.NotFound, "invalid_request");
-        foreach (var feature in new[] { "watch", "stats", "leaderboards" })
+        foreach (var feature in new[] { "watch", "stats", "leaderboards", "rules" })
             Assert.Equal(standalone, await http.GetStringAsync($"/mahjong/{feature}/"));
         await BoardTableTests.Error(await http.GetAsync("/mahjong/api/leaderboards/all"),
             HttpStatusCode.NotFound, "invalid_request");
