@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request, Response } from "@playwright/test";
 import type { ClientMessage, ServerMessage, Snapshot } from "../src/protocol";
+import type { HoldemPublicPosition } from "../src/portal/games/holdem-table";
 import type { MahjongWatch } from "../src/portal/watch-mahjong";
 import { accountButton, accountDialog, recovered } from "./account-support";
 import { fitsPhone, receive, tap, urls } from "./portal-support";
@@ -15,6 +16,10 @@ type Witness = {
   game: string; status: string; revision: number; seats: { name: string; bot: boolean }[];
   position: { board?: Card[] } | null; takeBotRoomId?: string;
 };
+type HoldemWitness = Omit<Witness, "position" | "seats"> & {
+  position: HoldemPublicPosition | null; turnSeat: number | null;
+  seats: { seat: number; name: string; bot: boolean; occupied: boolean }[];
+};
 type MahjongWitness = MahjongWatch & { takeBotRoomId?: string };
 type Directory = { groups: { game: string; tables: { tableId: string; join?: "seat" | "bot" | "rated" | null }[] }[] };
 
@@ -24,10 +29,61 @@ const publicRow = (directory: Directory, game: string, tableId: string) =>
 const shareDialog = (page: Page) => page.getByRole("dialog", { name: "Share a watch link" });
 const watchBoard = (page: Page) => page.getByRole("region", { name: "Mahjong spectator table", exact: true });
 const hallAsset = /\/assets\/(?:watch-mahjong|tile-suits|hall-dragon|actors)-[\w-]+\.(?:js|css|svg)$/;
+const pokerTableAsset = /\/assets\/holdem-(?:table|cast)-[\w-]+\.(?:js|css|svg)$/;
+const pokerPlayerAsset = /\/assets\/holdem-(?!table-|cast-)[\w-]+\.(?:js|css)$/;
+const pokerWatch = (page: Page) => page.getByRole("region", { name: "Hold’em spectator table", exact: true });
 const places = ["near", "right", "far", "left"] as const;
 async function body<T>(response: Response): Promise<T> {
   expect(response.ok(), `${response.request().method()} ${new URL(response.url()).pathname}: ${response.status()}`).toBe(true);
   return response.json();
+}
+
+async function assertPokerWatch(page: Page, witness: HoldemWitness) {
+  const { position, turnSeat, seats } = witness;
+  expect(position).not.toBeNull();
+  const publicView = position!;
+  expect(Object.keys(publicView).sort()).toEqual(["board", "buttonSeat", "handNumber", "matchWinnerSeat", "potChips", "seats", "street"]);
+  const table = pokerWatch(page);
+  const roster = table.getByRole("list", { name: "Seats and chip counts" });
+  const community = table.getByRole("group", { name: "Community cards", exact: true });
+  await expect(page.getByRole("list", { name: "Table seats", exact: true })).toHaveCount(0);
+  await expect(roster.getByRole("listitem")).toHaveCount(publicView.seats.length);
+  await expect(table.locator(".poker-pot")).toHaveText(`${publicView.potChips} chips in the pot`);
+  await expect(community.getByRole("img")).toHaveCount(publicView.board.length);
+  await expect(community.locator(":scope > *")).toHaveCount(5);
+  let backCount = 0;
+  for (const chair of publicView.seats) {
+    expect(Object.keys(chair).sort()).toEqual(["dealtIn", "folded", "handCommitted", "isAllIn", "seat", "stack", "streetCommitted"]);
+    const row = roster.locator(`[data-seat="${chair.seat}"]`);
+    const name = seats.find(item => item.seat === chair.seat)!.name;
+    await expect(row.locator(".poker-seat-name")).toHaveText(name);
+    await expect(row.locator(".poker-stack")).toHaveText(`${chair.stack} chips`);
+    await expect(row.getByText("Dealer", { exact: true })).toHaveCount(chair.seat === publicView.buttonSeat ? 1 : 0);
+    await expect(row.getByText("To act", { exact: true })).toHaveCount(chair.seat === turnSeat ? 1 : 0);
+    backCount += chair.dealtIn ? 2 : 0;
+    await expect(row.getByRole("img", { name: "Face-down card" })).toHaveCount(chair.dealtIn ? 2 : 0);
+    await expect(row.locator(".poker-commitment")).toHaveCount(chair.streetCommitted ? 1 : 0);
+    if (chair.streetCommitted) {
+      await expect(row.getByRole("group", { name: `${name}: ${chair.streetCommitted} chips committed this street` }))
+        .toHaveText(`In ${chair.streetCommitted}`);
+    }
+  }
+  await expect(roster.getByRole("img")).toHaveCount(backCount);
+  await expect(table.getByRole("button")).toHaveCount(0);
+  await expect(table.getByRole("spinbutton")).toHaveCount(0);
+  await expect(table.getByRole("group", { name: "Your cards" })).toHaveCount(0);
+  expect(await table.evaluate(table => {
+    const box = (selector: string) => table.querySelector(selector)!.getBoundingClientRect();
+    const felt = box(".poker-felt"), slots = box(".poker-community");
+    const plates = [...table.querySelectorAll(".poker-nameplate")].map(node => node.getBoundingClientRect());
+    const center = (b: DOMRect) => b.top + b.height / 2;
+    const chipsOnFelt = [...table.querySelectorAll(".poker-commitment")].every(chip => {
+      const { left, right, top, bottom } = chip.getBoundingClientRect();
+      return left >= felt.left && right <= felt.right && top >= felt.top && bottom <= felt.bottom;
+    });
+    return center(plates[0]) > center(slots) && plates.slice(1).some(plate => center(plate) < center(slots)) &&
+      slots.left >= felt.left && slots.right <= felt.right && chipsOnFelt;
+  })).toBe(true);
 }
 
 async function share(page: Page, url: Url, game: string, tableId: string,
@@ -124,7 +180,7 @@ test.describe("mounted watch and stats", () => {
       "Requires a mounted Jade Court server.");
   });
 
-  test("a host shares live Hold’em with an anonymous watcher, then revokes access", async ({ page, browser, baseURL }) => {
+  test("a host shares live Hold’em with an anonymous watcher, then revokes access", async ({ page, browser, baseURL }, info) => {
     const url = urls(baseURL!);
     const tables = url("api/poker/tables");
     const observers = await browser.newContext({ viewport: { width: 320, height: 730 }, hasTouch: true });
@@ -134,11 +190,15 @@ test.describe("mounted watch and stats", () => {
       const peer = await players.newPage();
       const calls: string[] = [];
       const mahjongArt: string[] = [];
+      const pokerArt: string[] = [];
+      const playerJs: string[] = [];
       let sockets = 0;
       viewer.on("request", request => {
         const path = new URL(request.url()).pathname;
         if (path.includes("/api/")) calls.push(path);
         if (hallAsset.test(path)) mahjongArt.push(path);
+        if (pokerTableAsset.test(path)) pokerArt.push(path);
+        if (pokerPlayerAsset.test(path)) playerJs.push(path);
       });
       viewer.on("websocket", () => { sockets++; });
       const showWrites: string[] = [];
@@ -165,6 +225,7 @@ test.describe("mounted watch and stats", () => {
       await expect(viewer.getByRole("heading", { name: "Watch Texas Hold’em" })).toBeVisible();
       await expect(viewer.getByRole("status").filter({ hasText: "Waiting for players" })).toBeVisible();
       await expect(viewer.getByRole("list", { name: "Table seats" })).toContainText("Amber Dealer");
+      expect(pokerArt).toEqual([]);
 
       await peer.goto(url(`holdem/#invite=${waiting.invite}`));
       await peer.getByRole("textbox", { name: "Display name" }).fill("Plum Guest");
@@ -174,6 +235,15 @@ test.describe("mounted watch and stats", () => {
       expect(guest.position.ownCards).toHaveLength(2);
       await expect(peer.getByRole("button", { name: "Watch sharing" })).toHaveCount(0);
       const host = await (await page.request.get(`${tables}/${waiting.id}`)).json() as Poker;
+      await viewer.bringToFront();
+      const dealt = await body<HoldemWitness>(await receive(viewer, url("api/watch/read"), "POST"));
+      expect(dealt.position?.board).toEqual([]);
+      expect(dealt.turnSeat).toBe(host.position.actingSeat);
+      await assertPokerWatch(viewer, dealt);
+      expect(pokerArt.some(path => path.includes("/holdem-cast-"))).toBe(true);
+      await viewer.screenshot({ path: info.outputPath("holdem-watch-320.png"), fullPage: true });
+
+      await page.bringToFront();
       const [leader, other] = host.position.actingSeat === host.seat ? [page, peer] : [peer, page];
       const acting = leader === page ? host : guest;
       await leader.getByRole("spinbutton", { name: "Street total (chips)" }).fill(String(acting.position.legalActions.raise.maxTo));
@@ -187,13 +257,13 @@ test.describe("mounted watch and stats", () => {
 
       await viewer.bringToFront();
       const updated = await receive(viewer, url("api/watch/read"), "POST");
-      const latest = await body<Witness>(updated);
+      const latest = await body<HoldemWitness>(updated);
       expect(latest.revision).toBeGreaterThan(before.revision);
       expect(latest.position?.board).toEqual(final.position.board);
       expect(latest.position).not.toHaveProperty("ownCards");
       expect(latest.position).not.toHaveProperty("legalActions");
       expect(latest.position).not.toHaveProperty("result");
-      await expect(viewer.getByRole("group", { name: "Community cards" }).getByRole("img")).toHaveCount(5);
+      await assertPokerWatch(viewer, latest);
       await expect(viewer.getByRole("group", { name: "Your cards" })).toHaveCount(0);
       await expect(viewer.getByRole("button", { name: /call|raise|fold|next hand/i })).toHaveCount(0);
       await fitsPhone(viewer);
@@ -210,11 +280,56 @@ test.describe("mounted watch and stats", () => {
       await expect(viewer.getByRole("status").filter({ hasText: "This watch link is no longer available" })).toBeVisible();
       await expect(viewer.getByRole("group", { name: "Community cards" })).toHaveCount(0);
       await expect(viewer.getByRole("list", { name: "Table seats" })).toHaveCount(0);
+      await expect(pokerWatch(viewer)).toHaveCount(0);
       expect([...new Set(calls)]).toEqual([new URL(url("api/watch/read")).pathname]);
       expect(sockets).toBe(0);
       expect(mahjongArt).toEqual([]);
+      expect(playerJs).toEqual([]);
       expect(await observers.cookies()).toEqual([]);
     } finally { await Promise.all([observers.close(), players.close()]); }
+  });
+
+  test("public Hold’em paints the public table without granting admission", async ({ page, request, baseURL }) => {
+    const url = urls(baseURL!);
+    const headers = { origin: new URL(baseURL!).origin };
+    const tables = url("api/poker/tables");
+    const guest = await request.post(url("api/guest"), { headers, data: { displayName: "Copper Pine" } });
+    expect(guest.ok()).toBe(true);
+    const made = await request.post(tables, { headers, data: { players: 4, bots: true, visibility: "public" } });
+    expect(made.ok()).toBe(true);
+    const { id } = await made.json() as Poker;
+    const publicPath = url(`api/watch/public/holdem/${id}`);
+    const playerView = url(`api/poker/tables/${id}`);
+    const pokerArt: string[] = [];
+    page.on("request", read => { if (pokerTableAsset.test(read.url())) pokerArt.push(read.url()); });
+    await page.goto(url("watch/"));
+    const row = page.getByRole("listitem").filter({ has: page.locator(`#watch-table-holdem-${id}`) });
+    const name = row.getByRole("link", { name: "Watch Copper Pine’s table", exact: true });
+    await expect(name).toBeVisible();
+    await expect(row.getByRole("link", { name: "Join Copper Pine’s table", exact: true })).toHaveCount(0);
+    expect(pokerArt).toEqual([]);
+    const read = receive(page, publicPath, "GET");
+    await name.tap();
+    const response = await read;
+    expect(await response.request().headerValue("cookie")).toBeNull();
+    expect(await response.headerValue("set-cookie")).toBeNull();
+    await assertPokerWatch(page, await body<HoldemWitness>(response));
+    expect((await page.request.get(playerView)).status()).toBe(401);
+    expect(await page.context().cookies()).toEqual([]);
+    await page.getByRole("link", { name: "Back to public tables", exact: true }).tap();
+    await expect(name).toBeVisible();
+    await expect(pokerWatch(page)).toHaveCount(0);
+    const { code } = await (await request.post(url("api/watch/link"), { headers, data: { game: "holdem", tableId: id, enabled: true } })).json();
+    const bearer = receive(page, url("api/watch/read"), "POST");
+    await page.goto(url(`watch/#watch=${code}`));
+    await assertPokerWatch(page, await body<HoldemWitness>(await bearer));
+    const off = await request.post(url("api/watch/link"), { headers, data: { game: "holdem", tableId: id, enabled: false } });
+    expect(await off.json()).toEqual({ code: null });
+    await expect(page.getByRole("status").filter({ hasText: "This watch link is no longer available" })).toBeVisible();
+    await expect(pokerWatch(page)).toHaveCount(0);
+    await expect(page.getByRole("group", { name: "Community cards" })).toHaveCount(0);
+    const stillPublic = await request.get(publicPath);
+    expect(stillPublic.ok()).toBe(true);
   });
 
   test("board hosts can share a playable position without exposing move controls", async ({ page, browser, baseURL }) => {
@@ -227,6 +342,8 @@ test.describe("mounted watch and stats", () => {
     const anonymous = await browser.newContext({ viewport: { width: 320, height: 730 }, hasTouch: true });
     try {
       const viewer = await anonymous.newPage();
+      const pokerRequests: string[] = [];
+      viewer.on("request", read => { if (pokerTableAsset.test(read.url())) pokerRequests.push(read.url()); });
       const response = receive(viewer, url("api/watch/read"), "POST");
       await viewer.goto(href);
       const view = await body<Witness>(await response);
@@ -234,6 +351,7 @@ test.describe("mounted watch and stats", () => {
       expect(view.position).not.toHaveProperty("moves");
       const board = viewer.getByRole("group", { name: "Reversi board" });
       await expect(board.getByRole("img", { name: /white disc|black disc/ })).toHaveCount(4);
+      expect(pokerRequests).toEqual([]);
       await expect(board.getByRole("button")).toHaveCount(0);
       await fitsPhone(viewer);
     } finally { await anonymous.close(); }

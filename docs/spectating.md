@@ -20,6 +20,12 @@ it never guesses move order from missed revisions. Watching pauses polling
 in a hidden tab and removes the board if the link or public table becomes
 unavailable.
 
+After Hold’em is dealt, watchers see the same felt, dealer and turn markers,
+pot, five community slots, and current-street commitments beside each seat.
+Seat zero stays on the near side for all watchers. Dealt seats show only
+face-down cards, including at a showdown, and the watch table has no game
+controls. While waiting, it still shows the public roster.
+
 The host shares `watch/#watch=<code>` relative to the portal mount. The fragment
 stays in the browser; the watcher sends the code only in a POST body. Treat the
 link as a bearer secret: anyone who receives it can forward it.

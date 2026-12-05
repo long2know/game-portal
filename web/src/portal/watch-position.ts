@@ -11,9 +11,6 @@ type Board = { rows: number; columns: number; cells: Cell[]; scores: number[] | 
 type Card = { rank: number; suit: number };
 type Group<T> = { seats: ({ seat: number } & T)[] };
 type Outcome = { winnerSeat: number | null };
-type Holdem = Group<{ stack: number; streetCommitted: number; folded: boolean; isAllIn: boolean }> & {
-  handNumber: number; street: number; potChips: number; board: Card[]; matchWinnerSeat: number | null;
-};
 type Words = { rows: number; columns: number; scores: number[]; rackSizes: number[]; bagCount: number; winners: number[];
   board: { row: number; column: number; tile: { letter: string; points: number; blank: boolean } }[];
   premiums: { row: number; column: number; kind: string }[];
@@ -85,14 +82,6 @@ function boardGame(game: BoardId, state: Board, name: SeatName): HTMLElement[] {
 function cards(label: string, items: Card[], empty: string): HTMLElement {
   return items.length ? group("div", "watch-pieces watch-cards", label, items.map(card =>
     cardFace({ rank: card.rank, suit: suits[card.suit] }))) : el("p", "muted", empty);
-}
-
-function holdem(state: Holdem, name: SeatName): HTMLElement[] {
-  return [el("p", "", `Hand ${state.handNumber} · ${["Preflop", "Flop", "Turn", "River"][state.street]}`),
-    el("p", "", `Pot: ${count(state.potChips, "chip")}`),
-    el("h3", "", "Community cards"), cards("Community cards", state.board, "No community cards dealt yet."),
-    scoreList("Chip counts", state.seats.map(seat => `${name(seat.seat)}: ${count(seat.stack, "chip")}${
-      seat.folded ? " · Folded" : seat.isAllIn ? " · All-in" : seat.streetCommitted ? ` · ${count(seat.streetCommitted, "chip")} in this street` : ""}`))];
 }
 
 function words(state: Words, name: SeatName): HTMLElement[] {
@@ -234,7 +223,6 @@ export function watchPosition(game: string, position: object, name: SeatName, fi
     view = boardGame(game, state, name);
     winners = state.winners;
   } else switch (game) {
-    case "holdem": view = holdem(position as Holdem, name); winners = oneWinner((position as Holdem).matchWinnerSeat); break;
     case "word-tiles": view = words(position as Words, name); winners = (position as Words).winners; break;
     case "farkle": view = farkle(position as DiceGame, name); winners = (position as DiceGame).winners; break;
     case "backgammon": view = backgammon(position as Backgammon, name); winners = oneWinner((position as Backgammon).winner); break;

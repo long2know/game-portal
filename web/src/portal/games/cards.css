@@ -1,8 +1,8 @@
-.poker-felt, .solitaire-board {
+.solitaire-board {
   position: relative; isolation: isolate;
   background: #735137 url("./card-table-timber.svg") 0 0 / 216px 56px;
 }
-.poker-felt::before, .solitaire-board::before {
+.solitaire-board::before {
   content: ""; position: absolute; inset: 3px; z-index: -1; pointer-events: none;
   border: 1px solid #26302a; border-radius: 5px;
   background: var(--card-baize) url("./card-table-baize.svg") 0 0 / 72px 48px;

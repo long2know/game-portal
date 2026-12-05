@@ -3,16 +3,18 @@ import { apiCode, mountedJson } from "./api";
 import type { Seat } from "./api";
 import type { GameId } from "./catalog";
 import { button, el, link, text } from "./dom";
+import type { HoldemPublicPosition } from "./games/holdem-table";
 import { gameName, insights, statusLine as liveStatus } from "./insights";
 import { isInviteGame, isInviteTable } from "./invite-handoff";
 import type { InviteGame, InviteTable } from "./invite-handoff";
 import { fragmentPath, isMahjongRoomId, isWatchCode } from "./watch-link";
 import type { MahjongWatch, MahjongWatchBoard } from "./watch-mahjong";
 
-type View = (MahjongWatch | {
-  game: Exclude<GameId, "mahjong">; status: MahjongWatch["status"];
-  turnSeat: number | null; seats: Seat[]; position: object | null;
-}) & { revision: number; takeBotRoomId?: string | null };
+type PublicTableView = { status: MahjongWatch["status"]; turnSeat: number | null; seats: Seat[] };
+type View = (MahjongWatch | (PublicTableView & (
+  { game: "holdem"; position: HoldemPublicPosition | null } |
+  { game: Exclude<GameId, "mahjong" | "holdem">; position: object | null }
+))) & { revision: number; takeBotRoomId?: string | null };
 const tableStatuses = { waiting: "Waiting", playing: "In progress", betweenHands: "Between hands" };
 type PublicTable = {
   tableId: string; hostName: string; status: keyof typeof tableStatuses;
@@ -23,6 +25,7 @@ type Group = { game: InviteGame; tables: PublicTable[] };
 type Target = { kind: "directory" } | { kind: "invalid" } | ({ kind: "public" } & InviteTable) | { kind: "link"; code: string };
 type RenderPosition = typeof import("./watch-position").watchPosition;
 type BoardConstructor = typeof import("./watch-mahjong").MahjongWatchBoard;
+type HoldemConstructor = typeof import("./games/holdem-table").HoldemTable;
 const pollDelay = 4_000;
 const liveMahjongDelay = 2_500;
 
@@ -158,7 +161,8 @@ export function watch(main: HTMLElement, mount: string): void {
     text(notice, sections.length ? "" : "No public tables right now. Refresh to check again.");
   }
 
-  function paint(view: View, renderPosition?: RenderPosition, createBoard?: BoardConstructor): void {
+  function paint(view: View, { renderPosition, createBoard, createHoldem }:
+    { renderPosition?: RenderPosition; createBoard?: BoardConstructor; createHoldem?: HoldemConstructor } = {}): void {
     const name = (seat: number) => view.seats.find(item => item.seat === seat)?.name || `Seat ${seat + 1}`;
     const title = gameName(view.game);
     text(heading, `Watch ${title}`);
@@ -180,19 +184,32 @@ export function watch(main: HTMLElement, mount: string): void {
       } else {
         if (mahjong && board.contains(document.activeElement)) heading.focus({ preventScroll: true });
         mahjong = undefined;
-        result.hidden = seats.hidden = false;
-        board.classList.add("insights-panel");
+        result.hidden = false;
         text(result, view.status === "waiting" ? "Waiting for players" : view.status === "finished" ? "Table finished" :
           view.turnSeat === null ? "Game in progress" : `${name(view.turnSeat)}’s turn`);
-        seats.replaceChildren(...view.seats.map(seat => {
-          const row = el("li", "", el("strong", "", seat.occupied ? name(seat.seat) : "Open seat"),
-            el("span", "", `Seat ${seat.seat + 1}${seat.bot ? " · Bot" : ""}${view.turnSeat === seat.seat ? " · Turn" : ""}`));
-          row.toggleAttribute("data-current", view.turnSeat === seat.seat);
-          return row;
-        }));
-        board.replaceChildren(el("h2", "", "Public play"), ...(view.position && renderPosition ?
-          renderPosition(view.game, view.position, name, view.status === "finished") :
-          [el("p", "muted", view.status === "waiting" ? "Play will appear here when the game starts." : "No moves have been played.")]));
+        if (view.game === "holdem" && view.position && createHoldem) {
+          const { position, turnSeat } = view;
+          if (view.status === "finished" && position.matchWinnerSeat != null)
+            text(result, `${name(position.matchWinnerSeat)} wins.`);
+          const table = new createHoldem("Hold’em spectator table");
+          table.show({ position, roster: view.seats, turnSeat });
+          seats.hidden = true;
+          seats.replaceChildren();
+          board.classList.remove("insights-panel");
+          board.replaceChildren(table.root);
+        } else {
+          seats.hidden = false;
+          board.classList.add("insights-panel");
+          seats.replaceChildren(...view.seats.map(seat => {
+            const row = el("li", "", el("strong", "", seat.occupied ? name(seat.seat) : "Open seat"),
+              el("span", "", `Seat ${seat.seat + 1}${seat.bot ? " · Bot" : ""}${view.turnSeat === seat.seat ? " · Turn" : ""}`));
+            row.toggleAttribute("data-current", view.turnSeat === seat.seat);
+            return row;
+          }));
+          board.replaceChildren(el("h2", "", "Public play"), ...(view.position && renderPosition ?
+            renderPosition(view.game, view.position, name, view.status === "finished") :
+            [el("p", "muted", view.status === "waiting" ? "Play will appear here when the game starts." : "No moves have been played.")]));
+        }
       }
     }
 
@@ -233,12 +250,16 @@ export function watch(main: HTMLElement, mount: string): void {
       if (view.game === "mahjong" && view.position) {
         const { MahjongWatchBoard } = await import("./watch-mahjong");
         if (current.signal.aborted) return;
-        paint(view, undefined, MahjongWatchBoard);
+        paint(view, { createBoard: MahjongWatchBoard });
         if (view.position.phase !== "settled" && !view.position.paused) delay = liveMahjongDelay;
+      } else if (view.game === "holdem" && view.position) {
+        const { HoldemTable } = await import("./games/holdem-table");
+        if (current.signal.aborted) return;
+        paint(view, { createHoldem: HoldemTable });
       } else {
         const renderPosition = view.position ? (await import("./watch-position")).watchPosition : undefined;
         if (current.signal.aborted) return;
-        paint(view, renderPosition);
+        paint(view, { renderPosition });
       }
       if (document.activeElement === retry) heading.focus({ preventScroll: true });
       retry.hidden = true;

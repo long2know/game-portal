@@ -1,5 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect, request as apiRequest, test } from "@playwright/test";
 import type { Locator, Page, Response } from "@playwright/test";
+import type { HoldemPublicPosition } from "../src/portal/games/holdem-table";
 import type { HarborsAction, HarborsPosition } from "../src/portal/games/jade-harbors";
 
 type Table<P> = {
@@ -29,9 +30,8 @@ type KoiKoi = {
 };
 type KoiAction = { kind: "play"; cardId: number; targetId?: number } | { kind: "takeDraw"; targetId: number }
   | { kind: "score" } | { kind: "continue" };
-type Poker = {
-  handNumber: number; actingSeat: number | null; ownCards: Card[]; board: Card[];
-  potChips: number; seats: { seat: number; stack: number }[];
+type Poker = HoldemPublicPosition & {
+  actingSeat: number | null; ownCards: Card[];
   legalActions: { raise?: { minTo: number; maxTo: number }; canFold: boolean; canCheck: boolean; callAmount: number | null } | null;
   result: { reason: number; showdownHands: { seat: number; cards: Card[] }[] } | null; matchWinnerSeat: number | null;
 };
@@ -150,6 +150,61 @@ const wordFixture = (position: Words) => ({
 const pokerCards = (page: Page) => page.getByRole("group", { name: "Your cards", exact: true }).getByRole("img");
 const suitNames = ["clubs", "diamonds", "hearts", "spades"];
 const cardName = (rank: number, suit: string) => `${({ 1: "Ace", 11: "Jack", 12: "Queen", 13: "King", 14: "Ace" } as Record<number, string>)[rank] ?? rank} of ${suit}`;
+const pokerTable = (page: Page) => page.getByRole("region", { name: "Hold’em table", exact: true });
+
+async function assertPokerLayout(page: Page, { seat: me, position }: Table<Poker>) {
+  const table = pokerTable(page);
+  const roster = table.getByRole("list", { name: "Seats and chip counts" });
+  const seats = position.seats.length;
+  await expect(roster.getByRole("listitem")).toHaveCount(seats);
+  const community = table.getByRole("group", { name: "Community cards" });
+  await expect(community.locator(":scope > *")).toHaveCount(5);
+  await expect(roster.locator(`[data-seat="${position.buttonSeat}"]`).getByText("Dealer", { exact: true })).toBeVisible();
+  for (const { seat, streetCommitted } of position.seats) {
+    const chair = roster.locator(`[data-seat="${seat}"]`);
+    const label = seat === me ? "You" : await chair.locator(".poker-seat-name").textContent();
+    await expect(chair.locator(".poker-commitment")).toHaveCount(streetCommitted > 0 ? 1 : 0);
+    if (streetCommitted) {
+      await expect(chair.getByRole("group", { name: `${label}: ${streetCommitted} chips committed this street` }))
+        .toHaveText(`In ${streetCommitted}`);
+    }
+  }
+  const layout = await table.evaluate(table => {
+    const box = (el: Element) => el.getBoundingClientRect();
+    const center = (b: DOMRect) => ({ x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 });
+    const felt = table.querySelector(".poker-felt")!;
+    const bounds = box(felt);
+    const midpoint = center(bounds);
+    const inside = (b: DOMRect) => b.left >= bounds.left - 1 && b.right <= bounds.right + 1 &&
+      b.top >= bounds.top - 1 && b.bottom <= bounds.bottom + 1;
+    const chipsOnFelt = [...table.querySelectorAll(".poker-commitment")].every(chip => {
+      const plate = center(box(chip.closest(".poker-seat")!.querySelector(".poker-nameplate")!));
+      const amount = box(chip);
+      const c = center(amount);
+      return inside(amount) && (c.x - plate.x) * (midpoint.x - plate.x) + (c.y - plate.y) * (midpoint.y - plate.y) > 0;
+    });
+    const placements = [...table.querySelectorAll<HTMLElement>(".poker-seat")].map(seat => {
+      const c = center(box(seat.querySelector(".poker-nameplate")!));
+      return { seat: Number(seat.dataset.seat), angle: Math.atan2(midpoint.x - c.x, c.y - midpoint.y), y: c.y };
+    });
+    const blocks = [...table.querySelectorAll(".poker-hand-caption, .poker-pot, .poker-community, .poker-nameplate, .poker-seat-cards, .poker-commitment")];
+    const overlaps = blocks.flatMap((item, i) => blocks.slice(i + 1).flatMap(other => {
+      const a = box(item), b = box(other);
+      return Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 &&
+        Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2 ? [[item.textContent || item.className, other.textContent || other.className]] : [];
+    }));
+    return {
+      curved: getComputedStyle(felt).borderTopLeftRadius.includes("%"), chipsOnFelt, placements, overlaps,
+      boardInside: [".poker-pot", ".poker-community"].every(selector => inside(box(table.querySelector(selector)!))),
+    };
+  });
+  expect(layout.curved && layout.chipsOnFelt && layout.boardInside, "pot, cards, and inward commitments stay on the curved felt").toBe(true);
+  expect(layout.overlaps).toEqual([]);
+  expect(layout.placements.map(item => item.seat)).toEqual(Array.from({ length: seats }, (_, i) => (me + i) % seats));
+  expect(layout.placements[0].y).toBeGreaterThan(Math.max(...layout.placements.slice(1).map(item => item.y)));
+  const angles = layout.placements.slice(1).map(item => (item.angle + 2 * Math.PI) % (2 * Math.PI));
+  expect(angles).toEqual([...angles].sort((a, b) => a - b));
+}
 
 const flowerHand = (page: Page) => page.getByRole("group", { name: "Your cards", exact: true });
 const flowerField = (page: Page) => page.getByRole("group", { name: "Field cards", exact: true });
@@ -1694,7 +1749,8 @@ test.describe("mounted Jade Court expansion", () => {
         await expect(pokerCards(page).and(page.getByRole("img", { name: cardName(card.rank, suitNames[card.suit]), exact: true }))).toBeVisible();
       }
       await expect(roster.getByRole("img", { name: "Face-down card", exact: true })).toHaveCount(2 * (players - 1));
-      await expect(roster.getByRole("img")).toHaveCount(2 * (players - 1));
+      await expect(roster.locator(".poker-seat-cards:not(.poker-own)").getByRole("img")).toHaveCount(2 * (players - 1));
+      await assertPokerLayout(page, opening);
 
       const amount = position.legalActions!.callAmount;
       const action = button(page, amount === null ? "Check" : `Call ${amount}`);
@@ -1709,6 +1765,10 @@ test.describe("mounted Jade Court expansion", () => {
       await expect(roster).toBeInViewport({ ratio: 1 });
       await page.screenshot({ path: info.outputPath(`holdem-${players}-seats-320.png`), fullPage: true });
       if (players === 6) {
+        await page.setViewportSize({ width: 1366, height: 900 });
+        await page.evaluate(() => scrollTo(0, 0));
+        await assertPokerLayout(page, opening);
+        await page.screenshot({ path: info.outputPath("holdem-six-desktop.png"), fullPage: true });
         await action.evaluate(control => control.scrollIntoView({ block: "center", behavior: "instant" }));
         await expect(action).toBeInViewport({ ratio: 1 });
         await page.setViewportSize({ width: 740, height: 320 });
@@ -1718,6 +1778,7 @@ test.describe("mounted Jade Court expansion", () => {
         for (const item of [pot, community, pokerCards(page).first(), ...actions]) {
           await expect(item).toBeInViewport({ ratio: 1 });
         }
+        await assertPokerLayout(page, opening);
         await page.screenshot({ path: info.outputPath("holdem-six-short-landscape.png"), fullPage: true });
       }
       const acted = watch(page, `${game}/${opening.id}/actions`);
@@ -1732,6 +1793,7 @@ test.describe("mounted Jade Court expansion", () => {
       await page.reload();
       expect(await body<Table<Poker>>(await resumed)).toMatchObject({ seat: opening.seat, revision: saved.revision });
       await expect.poll(async () => (await ink()).map(item => item.href)).toEqual(portraitsBySeat);
+      await assertPokerLayout(page, saved);
     });
   }
 
@@ -1752,6 +1814,7 @@ test.describe("mounted Jade Court expansion", () => {
     invitation.hash = new URLSearchParams({ invite: waiting.invite! }).toString();
     await expect(page.getByRole("textbox", { name: "Invite link" })).toHaveValue(invitation.href);
     await expect(button(page, "Invite players")).toBeEnabled();
+    await expect(pokerTable(page)).toHaveCount(0);
     await fits(page);
   });
 
@@ -1764,6 +1827,7 @@ test.describe("mounted Jade Court expansion", () => {
     const opening = await body<Table<Poker>>(await created);
     const endpoint = `${game}/${opening.id}`;
     await expect(pokerCards(page)).toHaveCount(2);
+    await assertPokerLayout(page, opening);
     const opposite = page.getByRole("list", { name: "Seats and chip counts" });
     await expect(opposite.getByRole("img", { name: "Face-down card" })).toHaveCount(2);
     await expect(page.getByText(/Hand 1 · Preflop · Blinds/)).toBeVisible();
@@ -1774,12 +1838,19 @@ test.describe("mounted Jade Court expansion", () => {
     await expect(amount).toHaveValue(String(range.minTo));
     await targets(button(page, "Raise"), button(page, "Fold"), button(page, "Leave table"));
     await fits(page);
+    await amount.fill(String(range.maxTo + 1));
+    const actions: unknown[] = [];
+    page.on("request", req => { if (req.url() === `${endpoint}/actions`) actions.push(req.postDataJSON()); });
+    await button(page, "Raise").tap();
+    expect(await amount.evaluate((input: HTMLInputElement) => input.validity.rangeOverflow)).toBe(true);
+    await amount.fill(String(range.minTo));
     await page.screenshot({ path: info.outputPath("holdem-bot-320.png"), fullPage: true });
     await desktopCrop(page, page.locator(".holdem-layout"), info.outputPath("holdem-desktop.png"));
     const raised = watch(page, `${endpoint}/actions`);
     await button(page, "Raise").tap();
     const raise = await raised;
     expect(raise.request().postDataJSON()).toEqual({ revision: opening.revision, action: { kind: "raise", to: range.minTo } });
+    expect(actions).toHaveLength(1);
     let after = await body<Table<Poker>>(raise);
     for (let turn = 0; !after.position.result && turn < 4; turn++) {
       expect(after.position.actingSeat).toBe(opening.seat);
@@ -1826,7 +1897,7 @@ test.describe("mounted Jade Court expansion", () => {
       invitation.search = "?from=friend";
       await visitor.goto(invitation.href);
       await expect(visitor).toHaveURL(invitation.href);
-      await visitor.getByRole("textbox", { name: "Display name" }).fill("Visitor");
+      await visitor.getByRole("textbox", { name: "Display name" }).fill("Amethyst Terrace");
       const joined = watch(visitor, url("api/poker/join"));
       await button(visitor, "Join table").tap();
       const view = await body<Table<Poker>>(await joined);
@@ -1846,6 +1917,11 @@ test.describe("mounted Jade Court expansion", () => {
       const hostView = await page.request.get(endpoint);
       const host = await hostView.json() as Table<Poker>;
       await assertCards(page, host.position.ownCards);
+      await assertPokerLayout(page, host);
+      await assertPokerLayout(visitor, view);
+      const seatPortraits = (viewer: Page) => pokerTable(viewer).locator(".poker-portrait use").evaluateAll(uses =>
+        Object.fromEntries(uses.map(use => [(use.closest("[data-seat]") as HTMLElement).dataset.seat, use.getAttribute("href")])));
+      expect(await seatPortraits(visitor)).toEqual(await seatPortraits(page));
       expect(new Set([...host.position.ownCards, ...view.position.ownCards].map(card => `${card.rank}/${card.suit}`)).size).toBe(4);
       expect(host.position.result).toBeNull();
       const leader = host.position.actingSeat === host.seat ? page : visitor;
@@ -1856,6 +1932,10 @@ test.describe("mounted Jade Court expansion", () => {
       await button(leader, "Raise").tap();
       const allIn = await body<Table<Poker>>(await raised);
       expect(allIn.position.result).toBeNull();
+      await expect(pokerTable(responder).locator(`[data-seat="${acting.seat}"]`).getByText("All-in", { exact: true })).toBeVisible();
+      await expect(pokerTable(responder).locator(`[data-seat="${acting.seat}"] .poker-commitment`))
+        .toHaveText(`In ${allIn.position.seats.find(item => item.seat === acting.seat)!.streetCommitted}`);
+      await assertPokerLayout(responder, { ...allIn, seat: responder === page ? host.seat : view.seat });
       const called = watch(responder, `${endpoint}/actions`);
       await button(responder, /^Call \d+$/).tap();
       const showdown = await body<Table<Poker>>(await called);
@@ -1867,10 +1947,83 @@ test.describe("mounted Jade Court expansion", () => {
       for (const viewer of [page, visitor]) {
         await expect(viewer.getByRole("img", { name: "Face-down card", exact: true })).toHaveCount(0);
         await expect(viewer.getByRole("group", { name: "Community cards" }).getByRole("img")).toHaveCount(5);
+        const theirSeat = viewer === page ? view.seat : host.seat;
+        const reveals = pokerTable(viewer).locator(`[data-seat="${theirSeat}"] .poker-seat-cards`).getByRole("img");
+        await expect(reveals).toHaveCount(2);
+        for (const face of showdown.position.result!.showdownHands.find(item => item.seat === theirSeat)!.cards) {
+          await expect(reveals.and(viewer.getByRole("img", { name: cardName(face.rank, suitNames[face.suit]), exact: true }))).toBeVisible();
+        }
+        await assertPokerLayout(viewer, { ...showdown, seat: viewer === page ? host.seat : view.seat });
         await expect(button(viewer, "Next hand")).toHaveCount(showdown.position.matchWinnerSeat == null ? 1 : 0);
       }
       await fits(visitor);
       await visitor.screenshot({ path: info.outputPath("holdem-showdown-320.png"), fullPage: true });
     } finally { await peer.close(); }
+  });
+
+  test("Hold’em cues only a confirmed live commitment and respects reduced motion", async ({ page, baseURL }) => {
+    const url = (path: string) => new URL(path, baseURL).href;
+    const headers = { origin: new URL(baseURL!).origin };
+    const tables = url("api/poker/tables");
+    const peer = await apiRequest.newContext({ extraHTTPHeaders: headers });
+    await page.addInitScript(() => document.addEventListener("DOMContentLoaded", () => {
+      document.documentElement.dataset.chipCues = "";
+      new MutationObserver(records => {
+        for (const added of records.flatMap(record => [...record.addedNodes])) {
+          if (added instanceof HTMLElement && added.matches(".poker-chip-flight") && added.getAnimations().length) {
+            document.documentElement.dataset.chipCues += added.closest<HTMLElement>("[data-seat]")!.dataset.seat!;
+          }
+        }
+      }).observe(document.documentElement, { childList: true, subtree: true });
+    }, { once: true }));
+    try {
+      const guest = await peer.post(url("api/guest"), { data: { displayName: "Copper Guest" } });
+      expect(guest.ok()).toBe(true);
+      await page.goto(url("holdem/"));
+      const made = watch(page, tables);
+      await button(page, "Invite a friend").tap();
+      const waiting = await body<Table<null>>(await made);
+      const joined = await peer.post(url("api/poker/join"), { data: { invite: waiting.invite } });
+      expect(joined.ok()).toBe(true);
+      const { seat } = await joined.json() as Table<Poker>;
+      const endpoint = `${tables}/${waiting.id}`;
+      const cues = (expected: string) => expect(page.locator("html")).toHaveAttribute("data-chip-cues", expected);
+      const exchange = async () => {
+        await expect(button(page, "Raise")).toBeEnabled();
+        const raised = watch(page, `${endpoint}/actions`);
+        await button(page, "Raise").tap();
+        const host = await body<Table<Poker>>(await raised);
+        const player = await (await peer.get(endpoint)).json() as Table<Poker>;
+        const to = player.position.legalActions!.raise!.minTo;
+        const response = await peer.post(`${endpoint}/actions`, { data: { revision: host.revision, action: { kind: "raise", to } } });
+        expect(response.ok()).toBe(true);
+        const accepted = await response.json() as Table<Poker>;
+        expect(accepted.revision).toBe(host.revision + 1);
+        expect(accepted.position.street).toBe(host.position.street);
+        await expect(pokerTable(page).locator(`[data-seat="${seat}"] .poker-commitment`)).toHaveText(`In ${to}`);
+        return to;
+      };
+      await expect(pokerTable(page)).toBeVisible();
+      await cues("");
+      await exchange();
+      await cues(String(seat));
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await exchange();
+      await cues(String(seat));
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      const saved = await page.request.patch(url("api/profile"), {
+        headers, data: { preferences: { reducedMotion: true, sound: true, music: false, volume: .7 } },
+      });
+      expect(saved.ok()).toBe(true);
+      await page.reload();
+      await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "true");
+      await expect(pokerTable(page)).toBeVisible();
+      await cues("");
+      const to = await exchange();
+      await cues("");
+      await page.reload();
+      await expect(pokerTable(page).locator(`[data-seat="${seat}"] .poker-commitment`)).toHaveText(`In ${to}`);
+      await cues("");
+    } finally { await peer.dispose(); }
   });
 });

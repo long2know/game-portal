@@ -1,58 +1,45 @@
 import "./holdem.css";
-import { button, el, svg, text } from "../dom";
+import { button, el, text } from "../dom";
 import type { PortalHost } from "../host";
-import { cardFace, suits } from "./cards";
+import { HoldemTable } from "./holdem-table";
+import type { HoldemCard, HoldemPublicPosition } from "./holdem-table";
 import { Multiplayer, nameAt } from "./multiplayer";
 import type { MatchView, MultiplayerTable } from "./multiplayer";
 import { field } from "./shared";
 
-type Card = { rank: number; suit: number };
-type Seat = {
-  seat: number; stack: number; streetCommitted: number; handCommitted: number; dealtIn: boolean; folded: boolean; isAllIn: boolean;
-};
 type Wager = { minTo: number; maxTo: number };
 type HandResult = {
   reason: number;
   pots: { chips: number; awards: { seat: number; chips: number }[] }[];
-  showdownHands: { seat: number; cards: Card[]; rank: { category: number } }[];
+  showdownHands: { seat: number; cards: HoldemCard[]; rank: { category: number } }[];
 };
-type Position = {
-  handNumber: number; buttonSeat: number; smallBlindSeat: number; bigBlindSeat: number;
-  smallBlind: number; bigBlind: number; street: number; actingSeat: number | null; currentBet: number;
-  potChips: number; seats: Seat[]; board: Card[]; ownCards: Card[]; result: HandResult | null; matchWinnerSeat: number | null;
+type Position = HoldemPublicPosition & {
+  revision: number; smallBlind: number; bigBlind: number; actingSeat: number | null;
+  ownCards: HoldemCard[]; result: HandResult | null;
   legalActions: { canFold: boolean; canCheck: boolean; callAmount: number | null; bet: Wager | null; raise: Wager | null } | null;
 };
 type Action = { kind: "fold" | "check" | "call" | "bet" | "raise"; to?: number };
-const streets = ["Preflop", "Flop", "Turn", "River"];
 const categories = ["High card", "One pair", "Two pair", "Three of a kind", "Straight", "Flush",
   "Full house", "Four of a kind", "Straight flush"];
-const cast = ["fox", "rabbit", "tanuki", "dragon", "crane", "otter"] as const;
-const castSheet = new URL("./holdem-cast.svg?no-inline", import.meta.url).href;
 
-function cards(projected: Card[]): HTMLElement[] {
-  return projected.map(card => cardFace({ rank: card.rank, suit: suits[card.suit] }));
-}
-
-function portrait(index: number): SVGSVGElement {
-  const art = svg("svg", { class: "poker-portrait", viewBox: "0 0 48 48", "aria-hidden": "true", focusable: "false" });
-  art.append(svg("use", { href: `${castSheet}#${cast[index]}` }));
-  return art;
+function confirmedCommit(before: MultiplayerTable<Position>, after: MultiplayerTable<Position>): number | null {
+  const a = before.position!, b = after.position!;
+  // The host can batch bot turns into one outer revision; the engine revision must advance only once.
+  if (before.id !== after.id || after.revision !== before.revision + 1 || b.revision !== a.revision + 1 ||
+    a.handNumber !== b.handNumber || a.street !== b.street || a.result || b.result || a.actingSeat == null) return null;
+  const actor = a.actingSeat;
+  const member = before.seats.find(item => item.seat === actor);
+  const nextMember = after.seats.find(item => item.seat === actor);
+  if (member?.bot !== nextMember?.bot || member?.name !== nextMember?.name) return null;
+  const committed = (position: Position) => position.seats.find(item => item.seat === actor)?.streetCommitted ?? 0;
+  return committed(b) > committed(a) ? actor : null;
 }
 
 function view(play: (action: Action) => void, next: () => void): MatchView<Position> {
   const status = el("p", "feature-status");
   status.tabIndex = -1;
   status.setAttribute("role", "status");
-  const header = el("p", "eyebrow");
-  const pot = el("strong", "poker-pot");
-  const board = el("div", "poker-community");
-  board.setAttribute("role", "group");
-  board.setAttribute("aria-label", "Community cards");
-  const own = el("div", "poker-own");
-  own.setAttribute("role", "group");
-  own.setAttribute("aria-label", "Your cards");
-  const seats = el("ul", "poker-seats");
-  seats.setAttribute("aria-label", "Seats and chip counts");
+  const surface = new HoldemTable("Hold’em table");
   const awards = el("p", "poker-awards");
   const nextHand = button("Next hand", "button primary", next);
   const fold = button("Fold", "button secondary", () => play({ kind: "fold" }));
@@ -74,13 +61,19 @@ function view(play: (action: Action) => void, next: () => void): MatchView<Posit
   let action: "bet" | "raise" = "bet";
   let previous = "";
   let enabled = false;
+  let live: MultiplayerTable<Position> | undefined;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const resetMotion = () => { live = undefined; surface.stopCommit(); };
+  reduced.addEventListener("change", resetMotion);
+  document.addEventListener("court-motion-preference", resetMotion);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) resetMotion(); });
+  window.addEventListener("pagehide", resetMotion);
+  window.addEventListener("offline", resetMotion);
   wager.addEventListener("submit", event => {
     event.preventDefault();
     if (enabled && !wager.hidden && chips.checkValidity()) play({ kind: action, to: chips.valueAsNumber });
   });
-  const root = el("div", "feature-stack holdem-layout",
-    el("section", "poker-felt", header, pot, board,
-      el("div", "poker-own-lane", el("p", "eyebrow", "Your hand"), own), seats), controls);
+  const root = el("div", "feature-stack holdem-layout", surface.root, controls);
   return {
     root,
     show(table, canPlay) {
@@ -121,48 +114,29 @@ function view(play: (action: Action) => void, next: () => void): MatchView<Posit
       if (active instanceof HTMLElement && active.closest("[hidden]")) status.focus();
 
       const stamp = `${table.id}/${table.revision}`;
+      const before = live;
+      if (canPlay && !document.hidden) live = table;
+      else resetMotion();
       if (stamp === previous) return;
       previous = stamp;
-      text(header, `Hand ${position.handNumber} · ${streets[position.street]} · Blinds ${position.smallBlind}/${position.bigBlind}`);
-      text(pot, result ? `${[...awardTotals.values()].reduce((total, chips) => total + chips, 0)} chips awarded` :
-        `${position.potChips} chips in the pot`);
-      board.replaceChildren(...cards(position.board), ...Array.from({ length: 5 - position.board.length }, () => {
-        const slot = el("span", "poker-card-slot");
-        slot.setAttribute("aria-hidden", "true");
-        return slot;
-      }));
-      own.replaceChildren(...(position.ownCards.length ? cards(position.ownCards) : [el("span", "feature-hint", "No cards this hand.")]));
-      seats.replaceChildren(...position.seats.map(item => renderSeat(table, position, item)));
+      const hands = new Map<number, { faces: HoldemCard[]; category?: string }>();
+      hands.set(table.seat, { faces: position.ownCards });
+      for (const shown of result?.showdownHands ?? []) {
+        hands.set(shown.seat, { faces: shown.seat === table.seat ? position.ownCards : shown.cards,
+          category: categories[shown.rank.category] ?? "Shown hand" });
+      }
+      const { handNumber, buttonSeat, street, potChips, board, seats } = position;
+      surface.show({ position: { handNumber, buttonSeat, street, potChips, board, seats, matchWinnerSeat },
+        roster: table.seats, turnSeat: actingSeat }, {
+        viewerSeat: table.seat, blinds: [position.smallBlind, position.bigBlind], hands,
+        chipsAwarded: result ? [...awardTotals.values()].reduce((total, chips) => total + chips, 0) : null,
+      });
+      if (before && live && !reduced.matches && document.documentElement.dataset.reducedMotion !== "true") {
+        const seat = confirmedCommit(before, live);
+        if (seat != null) surface.confirmCommit(seat);
+      }
     },
   };
-}
-
-function renderSeat(table: MultiplayerTable<Position>, position: Position, seat: Seat): HTMLElement {
-  const { seat: index } = seat;
-  const name = nameAt(table, index);
-  const acting = position.actingSeat === index;
-  const shown = position.result?.showdownHands.find(item => item.seat === index);
-  const marks = [
-    acting ? "To act" : "",
-    index === position.buttonSeat ? "Dealer" : "",
-    index === position.smallBlindSeat ? "Small blind" : "",
-    index === position.bigBlindSeat ? "Big blind" : "",
-    seat.folded ? "Folded" : seat.isAllIn ? "All-in" : !seat.dealtIn ? "Sitting out" : "",
-    seat.streetCommitted ? `${seat.streetCommitted} in this street` : "",
-  ].filter(Boolean);
-  const row = el("li", "poker-seat",
-    el("div", "poker-nameplate", portrait(index),
-      el("div", "", el("strong", "poker-seat-name", name), el("p", "poker-stack", `${seat.stack} chips`))));
-  if (marks.length) row.append(el("p", "feature-hint", marks.join(" · ")));
-  row.toggleAttribute("data-acting", acting);
-  if (index !== table.seat && seat.dealtIn) {
-    const privateCards = el("div", "poker-seat-cards", ...(shown ? cards(shown.cards) : [cardFace(), cardFace()]));
-    privateCards.setAttribute("role", "group");
-    privateCards.setAttribute("aria-label", `${name}’s cards`);
-    row.append(privateCards);
-  }
-  if (shown) row.append(el("p", "feature-hint", categories[shown.rank.category] ?? "Shown hand"));
-  return row;
 }
 
 export function mount(host: PortalHost): void {
