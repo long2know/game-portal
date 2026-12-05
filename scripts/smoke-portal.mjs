@@ -17,7 +17,7 @@ const mount = pathname.slice(0, -1);
 const extraClientRoutes = [
   'holdem', 'solitaire', 'sudoku', 'word-tiles', 'farkle', 'backgammon', 'lantern-run', 'seal-dash', 'mahjong-solitaire', 'big-two',
   'daily-court', 'koi-koi', 'nonograms', 'jade-harbors', 'minesweeper', 'conquest',
-  'watch', 'stats', 'leaderboards',
+  'watch', 'stats', 'leaderboards', 'rules',
 ];
 const newBoards = { xiangqi: 'standard', gomoku: 'freestyle' };
 assert(['http:', 'https:'].includes(app.protocol) && ['/portal', '/game-portal'].includes(mount)
