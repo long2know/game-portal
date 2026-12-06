@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { LanternCourse, pace } from "../src/portal/games/lantern-course";
+import { expectCatalogCaption } from "./portal-support";
 
 const epoch = Date.UTC(2026, 10, 22, 20);
 const runner = (page: Page) => page.locator(".lantern-run");
@@ -92,7 +93,7 @@ test.describe("published Lantern Run", () => {
     const card = page.getByRole("link", { name: "Play Lantern Run" });
     await expect(card).toHaveAttribute("href", `${mount}lantern-run/`);
     await expect(card.locator("svg")).toBeVisible();
-    await expect(page.getByText("23 games · No account required")).toBeVisible();
+    await expectCatalogCaption(page);
     const assets = () => [...paths].filter(path => /\/assets\/lantern-run-/.test(path));
     expect(assets()).toEqual([]);
     await card.click();

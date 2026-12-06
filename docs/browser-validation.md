@@ -202,7 +202,7 @@ replaying on a poll, reload or with reduced motion. Those fixture snapshots do
 not qualify the scoring engine or server admission.
 
 The [catalog spec](../web/e2e/catalog.spec.ts) asserts the order and painted marks
-of all twenty-three destinations. It also opens `nonograms/` as **Ink Grids** with a
+of every native destination. It also opens `nonograms/` as **Ink Grids** with a
 remembered music preference and verifies no music controls, guest or social
 requests.
 
@@ -219,7 +219,7 @@ Dash at both portal mounts.
 ```sh
 BASE_URL=http://127.0.0.1:8912/portal/ npm --prefix web run test:e2e -- \
   e2e/seal-dash.spec.ts e2e/catalog.spec.ts --project=chromium --project=webkit \
-  --grep 'Seal Dash|original courses|optional airborne ring|holding jump|lobby presents twenty-three real destinations'
+  --grep 'Seal Dash|original courses|optional airborne ring|holding jump|lobby presents .* real destinations'
 ```
 
 ## Asset and feedback budget

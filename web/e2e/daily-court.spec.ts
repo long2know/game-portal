@@ -5,7 +5,7 @@ import { puzzleIndex, utcEdition } from "../src/portal/daily-edition";
 import { mahjongSolitaireProgressKey } from "../src/portal/games/mahjong-solitaire-save";
 import { MahjongStack } from "../src/portal/games/mahjong-stack";
 import { checkLattice, paintedUses } from "./east-court-support";
-import { fitsPhone } from "./portal-support";
+import { expectCatalogCaption, fitsPhone } from "./portal-support";
 
 const firstDate = new Date("2026-11-25T14:00:00Z");
 const currentDay = utcEdition(firstDate);
@@ -121,7 +121,7 @@ test.describe("published Daily Court", () => {
     await expect(start).toHaveAttribute("href", `${mount}daily-court/`);
     await paintedUses(shelf, ".daily-stamp use", 1);
     expect((await start.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-    await expect(page.getByText("23 games · No account required")).toBeVisible();
+    await expectCatalogCaption(page);
     await fitsPhone(page);
     expect(coldRequests.filter(path => /daily-court|daily-xiangqi|xiangqi-board|solitaire-well/.test(path))).toEqual([]);
     await page.screenshot({ path: info.outputPath("daily-shelf-320.png") });

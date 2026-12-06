@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test";
 import type { Page, Response } from "@playwright/test";
 import type { Table } from "../src/portal/api";
+import { catalog } from "../src/portal/catalog";
 
 export const urls = (baseURL: string) => {
   const base = new URL(baseURL);
@@ -17,6 +18,11 @@ export function receive(page: Page, url: string, method: string) {
 
 export async function fitsPhone(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+}
+
+export async function expectCatalogCaption(page: Page) {
+  const games = page.getByRole("region", { name: "Choose a game", exact: true });
+  await expect(games.getByText(`${Object.keys(catalog).length} games · No account required`, { exact: true })).toBeVisible();
 }
 
 export type Point = [number, number];

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { dashCourses, SealRun } from "../src/portal/games/seal-dash-course";
+import { expectCatalogCaption } from "./portal-support";
 
 type Hold = readonly [from: number, until: number];
 const inkJumps: Hold[] = [1270, 2500, 3750, 5230, 6590, 8110, 9520, 10890].map(t => [t, t + 80]);
@@ -129,7 +130,7 @@ test.describe("mounted Seal Dash", () => {
     await expect(card).toHaveAttribute("href", route.pathname);
     await expect(card.locator("use")).toHaveAttribute("href", /\/assets\/catalog-marks-[\w-]+\.svg#seal-dash$/);
     expect(traffic.filter(url => /\/assets\/seal-dash-/.test(url.pathname))).toEqual([]);
-    await expect(page.getByText("23 games · No account required")).toBeVisible();
+    await expectCatalogCaption(page);
     await saves;
     traffic.length = 0;
     await card.click();
