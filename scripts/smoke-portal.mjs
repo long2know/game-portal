@@ -370,13 +370,15 @@ if (phase === 'seed') {
   const host = await guest('Portal Smoke Host');
   const visitor = await guest('Portal Smoke Visitor');
   const outsider = await guest('Portal Smoke Outsider');
-  assert.equal(new Set([host, visitor, outsider]).size, 3, 'Independent guests shared a cookie');
+  const wordHost = await guest('Portal Smoke Word Host');
+  const diceHost = await guest('Portal Smoke Dice Host');
+  const guests = { host, visitor, outsider, wordHost, diceHost };
+  assert.equal(new Set(Object.values(guests)).size, 5, 'Independent guests shared a cookie');
   assert.equal(await upgradeStatus(origin), 401, 'Unauthenticated mounted WebSocket');
   assert.equal(await upgradeStatus(null, host), 403, 'Origin-less mounted WebSocket');
   assert.equal(await upgradeStatus('https://unrelated-origin.invalid', host), 403, 'Cross-origin mounted WebSocket');
   assert.equal(await upgradeStatus(origin, host), 101, 'Same-origin mounted WebSocket');
 
-  const guests = { host, visitor, outsider };
   const { value: solo } = await json(tables, {
     cookie: host,
     body: { game: 'chess', variant: 'standard', players: 2, bots: true, botDifficulty: 'hard', visibility: 'public' },
@@ -428,13 +430,13 @@ if (phase === 'seed') {
   const expansion = await playExpansion(jsonValue, guests);
   await checkNewSaves(guests, boards, expansion);
   await writeFile(stateFile, JSON.stringify({
-    host, visitor, outsider, botReply, visitorMove, reversiInvite: waiting.invite, boards, expansion,
+    guests, botReply, visitorMove, reversiInvite: waiting.invite, boards, expansion,
   }), { mode: 0o600, flag: 'wx' });
   console.log('Verified portal routes, cookies, WebSocket admission, and the public directory; watched Chess, joined Koi-Koi, and exchanged Reversi moves.');
 } else {
-  const { host, visitor, outsider, botReply, visitorMove, reversiInvite, boards, expansion } =
+  const { guests, botReply, visitorMove, reversiInvite, boards, expansion } =
     JSON.parse(await readFile(stateFile, 'utf8'));
-  const guests = { host, visitor, outsider };
+  const { host, visitor, outsider } = guests;
   await checkNewSaves(guests, boards, expansion);
   for (const game of Object.keys(newBoards)) {
     const saved = boards[game];

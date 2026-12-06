@@ -732,10 +732,12 @@ async function seedConquest(call, { visitor, outsider }) {
 
 export async function playExpansion(call, guests) {
   const poker = await seedPoker(call, guests);
-  const words = await seedWords(call, guests);
+  // Keep the variable deal and dice retries off the main host's production write quota.
+  const words = await seedWords(call, { ...guests, host: guests.wordHost });
   const solo = await seedSolo(call, guests);
-  const farkle = await seedFarkle(call, guests);
-  const backgammon = await seedBackgammon(call, guests);
+  const diceGuests = { ...guests, host: guests.diceHost };
+  const farkle = await seedFarkle(call, diceGuests);
+  const backgammon = await seedBackgammon(call, diceGuests);
   const bigTwo = await seedBigTwo(call, guests);
   const harbors = await seedHarbors(call, guests);
   const conquest = await seedConquest(call, guests);
@@ -747,18 +749,19 @@ export async function playExpansion(call, guests) {
   return { poker, words, solo, farkle, backgammon, bigTwo, harbors, conquest };
 }
 
-export async function resumeExpansion(call, { host, visitor, outsider }, state) {
-  for (const game of ['poker', 'words', 'farkle', 'backgammon']) {
+export async function resumeExpansion(call, { host, visitor, outsider, wordHost, diceHost }, state) {
+  const owners = { poker: host, words: wordHost, farkle: diceHost, backgammon: diceHost };
+  for (const [game, owner] of Object.entries(owners)) {
     const { botReply, pair } = state[game];
-    assert.deepEqual(await readSeat(call, game, botReply, host), botReply, `${game} did not restore the bot reply`);
-    const resumed = await Promise.all([host, visitor].map(cookie => readSeat(call, game, pair[0], cookie)));
+    assert.deepEqual(await readSeat(call, game, botReply, owner), botReply, `${game} did not restore the bot reply`);
+    const resumed = await Promise.all([owner, visitor].map(cookie => readSeat(call, game, pair[0], cookie)));
     assert.deepEqual(resumed, pair, `${game} did not restore the public position and both private seats`);
     if (game === 'words') {
       checkWordProjection(botReply);
       checkWordProjection(resumed[0], resumed[1]);
       checkWordProjection(resumed[1], resumed[0]);
     }
-    for (const cookie of [host, visitor]) {
+    for (const cookie of [owner, visitor]) {
       assert.deepEqual(await call(`api/${game}/resume`, { cookie }), { tableId: pair[0].id },
         `${game} did not offer to resume the restored private table`);
     }
