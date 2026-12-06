@@ -32,7 +32,7 @@ export const catalog: Record<GameId, { name: string; seats: string; description:
     description: "Chain jumps to move all your pegs to the opposite point.",
   },
   holdem: {
-    name: "Texas Hold’em", seats: "2–6 players",
+    name: "Texas Hold’em", seats: "2–8 players",
     description: "Read the board, manage your stack, and play the odds with play chips only.",
   },
   solitaire: {

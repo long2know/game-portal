@@ -46,6 +46,7 @@ test("lobby presents twenty-three real destinations with local, cold catalog art
     "nonograms", "jade-harbors", "minesweeper", "conquest"];
   const cards = page.getByRole("region", { name: "Choose a game" }).getByRole("link");
   await expect(cards).toHaveCount(games.length);
+  await expect(cards.filter({ has: page.getByRole("heading", { name: "Texas Hold’em", exact: true }) })).toContainText("2–8 players");
   await expect(cards.filter({ hasText: "↗" })).toHaveCount(0);
   const more = page.getByRole("region", { name: "More games", exact: true });
   await expect(more.getByRole("link")).toHaveCount(2);
@@ -163,6 +164,9 @@ test("Rules opens every native guide and filters it in place without game or ses
       sections.some(heading => !heading.nextElementSibling?.textContent?.trim());
   }).map(guide => guide.querySelector("h2")?.textContent));
   expect(gaps).toEqual([]);
+  const holdem = main.getByRole("article", { name: "Texas Hold’em", exact: true });
+  await expect(holdem.getByText("2–8 players", { exact: true })).toBeVisible();
+  await expect(holdem).toContainText(/Play with up to seven bots, invite friends, or open a public table/);
   await expect(main.getByRole("article", { name: "Jade Letters", exact: true })).toContainText(/Duel/);
   await expect(main.getByRole("article", { name: "Daily Court", exact: true })).toContainText(/UTC/);
   for (const [name, caption] of [

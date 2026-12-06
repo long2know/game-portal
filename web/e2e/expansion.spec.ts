@@ -162,7 +162,7 @@ async function assertPokerLayout(page: Page, { seat: me, position }: Table<Poker
   await expect(roster.locator(`[data-seat="${position.buttonSeat}"]`).getByText("Dealer", { exact: true })).toBeVisible();
   await expect(roster.locator(`[data-seat="${position.smallBlindSeat}"] abbr[title="Small blind"]`)).toHaveText("SB");
   await expect(roster.locator(`[data-seat="${position.bigBlindSeat}"] abbr[title="Big blind"]`)).toHaveText("BB");
-  for (const { seat, streetCommitted } of position.seats) {
+  for (const { seat, streetCommitted, dealtIn } of position.seats) {
     const chair = roster.locator(`[data-seat="${seat}"]`);
     const label = seat === me ? "You" : await chair.locator(".poker-seat-name").textContent();
     await expect(chair.locator(".poker-commitment")).toHaveCount(streetCommitted > 0 ? 1 : 0);
@@ -170,8 +170,12 @@ async function assertPokerLayout(page: Page, { seat: me, position }: Table<Poker
       await expect(chair.getByRole("group", { name: `${label}: ${streetCommitted} chips committed this street` }))
         .toHaveText(`In ${streetCommitted}`);
     }
+    if (seats > 6 && seat !== me && !position.result?.showdownHands.some(hand => hand.seat === seat)) {
+      await expect(chair.getByRole("img", { name: "Face-down card", exact: true })).toHaveCount(dealtIn ? 2 : 0);
+      await expect(chair.getByRole("img")).toHaveCount(dealtIn ? 2 : 0);
+    }
   }
-  const layout = await table.evaluate(table => {
+  const layout = await table.evaluate((table, expanded) => {
     const box = (el: Element) => el.getBoundingClientRect();
     const center = (b: DOMRect) => ({ x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 });
     const felt = table.querySelector(".poker-felt")!;
@@ -190,18 +194,25 @@ async function assertPokerLayout(page: Page, { seat: me, position }: Table<Poker
       return { seat: Number(seat.dataset.seat), angle: Math.atan2(midpoint.x - c.x, c.y - midpoint.y), y: c.y };
     });
     const blocks = [...table.querySelectorAll(".poker-hand-caption, .poker-pot, .poker-community, .poker-nameplate, .poker-seat-cards, .poker-commitment")];
+    if (expanded) blocks.push(...table.querySelectorAll(".poker-seat-marks > *"));
     const overlaps = blocks.flatMap((item, i) => blocks.slice(i + 1).flatMap(other => {
       const a = box(item), b = box(other);
       return Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 &&
         Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2 ? [[item.textContent || item.className, other.textContent || other.className]] : [];
     }));
+    const stage = box(table.querySelector(".poker-stage")!);
+    const clipped = expanded ? blocks.filter(item => {
+      const { left, right, top, bottom } = box(item);
+      return left < stage.left - 1 || right > stage.right + 1 || top < stage.top - 1 || bottom > stage.bottom + 1;
+    }).map(item => item.textContent || item.className) : [];
     return {
       curved: getComputedStyle(felt).borderTopLeftRadius.includes("%"), chipsOnFelt, placements, overlaps,
-      boardInside: [".poker-pot", ".poker-community"].every(selector => inside(box(table.querySelector(selector)!))),
+      clipped, boardInside: [".poker-pot", ".poker-community"].every(selector => inside(box(table.querySelector(selector)!))),
     };
-  });
+  }, seats > 6);
   expect(layout.curved && layout.chipsOnFelt && layout.boardInside, "pot, cards, and inward commitments stay on the curved felt").toBe(true);
   expect(layout.overlaps).toEqual([]);
+  expect(layout.clipped).toEqual([]);
   expect(layout.placements.map(item => item.seat)).toEqual(Array.from({ length: seats }, (_, i) => (me + i) % seats));
   expect(layout.placements[0].y).toBeGreaterThan(Math.max(...layout.placements.slice(1).map(item => item.y)));
   const angles = layout.placements.slice(1).map(item => (item.angle + 2 * Math.PI) % (2 * Math.PI));
@@ -1687,19 +1698,26 @@ test.describe("mounted Jade Court expansion", () => {
     await expect(page.getByText("Last move: Seat 1 played AT (+2).")).toBeVisible();
   });
 
-  for (const players of [4, 6]) {
+  for (const players of [4, 6, 8]) {
     test(`Hold’em deals ${players} illustrated seats without exposing opponents’ cards`, async ({ page, baseURL }, info) => {
       const url = (path: string) => new URL(path, baseURL).href;
       const assets = new URL(url("assets/"));
       const isCast = (href: string) => href.startsWith(assets.href) && /\/holdem-cast-[\w-]+\.svg$/.test(href);
       const artRequests: string[] = [];
-      page.on("request", request => { if (isCast(request.url())) artRequests.push(request.url()); });
+      page.on("request", request => {
+        if (request.url().startsWith(assets.href) &&
+          /\/(?:holdem-cast|card-back|card-linen|card-table-[\w-]+|poker-chip|bellot-[\w-]+)-[\w-]+\.svg$/.test(request.url())) {
+          artRequests.push(request.url());
+        }
+      });
       await page.goto(url("holdem/"));
       const picker = page.getByRole("combobox", { name: "Players", exact: true });
       await expect(picker).toHaveValue("2");
       if (players === 4) {
-        await expect(picker).toHaveAccessibleDescription(/2–6 players.*select 4 players.*three bots or invite three friends/);
-        await expect(picker.locator("option")).toHaveText(["2 players", "3 players", "4 players", "5 players", "6 players"]);
+        await expect(picker).toHaveAccessibleDescription(/2–8 players.*seven bots.*seven seats/);
+        await expect(picker.locator("option")).toHaveText([
+          "2 players", "3 players", "4 players", "5 players", "6 players", "7 players", "8 players",
+        ]);
         await targets(picker);
       }
       await picker.selectOption({ label: `${players} players` });
@@ -1759,18 +1777,22 @@ test.describe("mounted Jade Court expansion", () => {
       const leave = button(page, "Leave table");
       const actions = [action, ...(position.legalActions!.canFold ? [button(page, "Fold")] : []),
         ...(position.legalActions!.raise ? [button(page, "Raise")] : [])];
+      if (players === 8 && position.legalActions!.raise) {
+        actions.push(page.getByRole("spinbutton", { name: "Street total (chips)" }));
+      }
       await targets(leave, ...actions);
       await fits(page);
-      if (players === 6) {
+      if (players >= 6) {
         await roster.evaluate(list => list.scrollIntoView({ block: "center", behavior: "instant" }));
       }
       await expect(roster).toBeInViewport({ ratio: 1 });
       await page.screenshot({ path: info.outputPath(`holdem-${players}-seats-320.png`), fullPage: true });
-      if (players === 6) {
+      if (players >= 6) {
+        const label = players === 6 ? "six" : "eight";
         await page.setViewportSize({ width: 1366, height: 900 });
         await page.evaluate(() => scrollTo(0, 0));
         await assertPokerLayout(page, opening);
-        await page.screenshot({ path: info.outputPath("holdem-six-desktop.png"), fullPage: true });
+        await page.screenshot({ path: info.outputPath(`holdem-${label}-desktop.png`), fullPage: true });
         await action.evaluate(control => control.scrollIntoView({ block: "center", behavior: "instant" }));
         await expect(action).toBeInViewport({ ratio: 1 });
         await page.setViewportSize({ width: 740, height: 320 });
@@ -1781,10 +1803,21 @@ test.describe("mounted Jade Court expansion", () => {
           await expect(item).toBeInViewport({ ratio: 1 });
         }
         await assertPokerLayout(page, opening);
-        await page.screenshot({ path: info.outputPath("holdem-six-short-landscape.png"), fullPage: true });
+        await page.screenshot({ path: info.outputPath(`holdem-${label}-short-landscape.png`), fullPage: true });
       }
       const acted = watch(page, `${game}/${opening.id}/actions`);
-      await action.tap();
+      if (players === 8) {
+        await action.focus();
+        await page.keyboard.press("Tab");
+        const nextControl = actions[1];
+        await expect(nextControl).toBeFocused();
+        await expect(nextControl).toHaveCSS("outline-style", "solid");
+        await page.keyboard.press("Shift+Tab");
+        await expect(action).toBeFocused();
+        await page.keyboard.press("Enter");
+      } else {
+        await action.tap();
+      }
       const turn = await acted;
       expect(turn.request().postDataJSON()).toEqual({
         revision: opening.revision, action: { kind: amount === null ? "check" : "call" },
@@ -1798,6 +1831,24 @@ test.describe("mounted Jade Court expansion", () => {
       await assertPokerLayout(page, saved);
     });
   }
+
+  test("public Hold’em fits seven dealt seats on a phone", async ({ page, baseURL }) => {
+    const url = (path: string) => new URL(path, baseURL).href;
+    await page.goto(url("holdem/"));
+    await page.getByRole("combobox", { name: "Players", exact: true }).selectOption("7");
+    await page.getByRole("combobox", { name: "Table visibility" }).selectOption("public");
+    const created = watch(page, url("api/poker/tables"));
+    await button(page, "Play with bots").tap();
+    const response = await created;
+    expect(response.request().postDataJSON()).toEqual({ players: 7, bots: true, visibility: "public" });
+    const table = await body<Table<Poker>>(response);
+    expect(table.position.seats).toHaveLength(7);
+    await fits(page);
+    await assertPokerLayout(page, table);
+    await page.setViewportSize({ width: 740, height: 320 });
+    await fits(page);
+    await assertPokerLayout(page, table);
+  });
 
   test("private Hold’em opens the selected four human seats and keeps the invite link", async ({ page, baseURL }) => {
     const url = (path: string) => new URL(path, baseURL).href;

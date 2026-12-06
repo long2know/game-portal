@@ -20,7 +20,7 @@ type PlayerPresentation = {
 };
 
 const streets = ["Preflop", "Flop", "Turn", "River"];
-const cast = ["fox", "rabbit", "tanuki", "dragon", "crane", "otter"] as const;
+const cast = ["fox", "rabbit", "tanuki", "dragon", "crane", "otter", "stag", "owl"] as const;
 const castSheet = new URL("./holdem-cast.svg?no-inline", import.meta.url).href;
 // Clockwise from six o'clock. Rotate the seat IDs, not the portraits or cards.
 const spots = [
@@ -29,6 +29,8 @@ const spots = [
   ["near", "left", "far", "right"],
   ["near", "lower-left", "upper-left", "upper-right", "lower-right"],
   ["near", "lower-left", "upper-left", "far", "upper-right", "lower-right"],
+  ["near", "lower-left", "side-left", "back-left", "back-right", "side-right", "lower-right"],
+  ["near", "lower-left", "side-left", "upper-left", "far", "upper-right", "side-right", "lower-right"],
 ];
 
 function cards(projected: readonly HoldemCard[]): HTMLElement[] {
@@ -97,6 +99,7 @@ export class HoldemTable {
   private readonly pot = el("strong", "poker-pot");
   private readonly board = el("div", "poker-community");
   private readonly seats = el("ul", "poker-seats");
+  private readonly stage: HTMLElement;
   private flight?: Animation;
 
   constructor(label: string) {
@@ -106,8 +109,8 @@ export class HoldemTable {
     this.seats.setAttribute("aria-label", "Seats and chip counts");
     const rail = el("div", "poker-rail", el("div", "poker-felt"));
     rail.setAttribute("aria-hidden", "true");
-    this.root = el("section", "poker-table", el("div", "poker-stage", rail,
-      el("div", "poker-board", this.caption, this.pot, this.board), this.seats));
+    this.stage = el("div", "poker-stage", rail, el("div", "poker-board", this.caption, this.pot, this.board), this.seats);
+    this.root = el("section", "poker-table", this.stage);
     this.root.setAttribute("aria-label", label);
   }
 
@@ -125,6 +128,7 @@ export class HoldemTable {
     const order = [...seats].sort((a, b) => a.seat - b.seat);
     const near = order.findIndex(seat => seat.seat === (player?.viewerSeat ?? 0));
     order.push(...order.splice(0, Math.max(0, near)));
+    this.stage.classList.toggle("poker-wide", order.length > 6);
     this.seats.replaceChildren(...order.map((seat, i) => renderSeat(table, seat, spots[order.length - 2][i], player)));
   }
 

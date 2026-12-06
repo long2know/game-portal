@@ -79,4 +79,29 @@
       <path fill="none" stroke="#8faaa1" d="m10 44 4-2m22 0 3 2"/>
     </g>
   </symbol>
+  <symbol id="stag" viewBox="0 0 48 48">
+    <g stroke="#49352d" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+      <path fill="#596b57" d="M5 46q3-10 15-12l7-1q12 2 17 13Z"/>
+      <path fill="#cfa870" d="M12 39l7-4 5 5 6-5 7 4-10 6h-6Z"/>
+      <path fill="none" stroke="#67472f" stroke-width="2.6" d="M19 22Q14 15 13 4m3 13-7-3-3-6m7 1-4-4m20 16q5-6 7-17m-4 13 7-3 3-6m-7 1 4-4"/>
+      <path fill="#ac7454" d="M16 26q-8 0-11-8 7-2 14 3m10-1q6-5 14-3-2 7-9 9Z"/>
+      <path fill="#c89160" d="M14 25q0-9 10-10 9 0 11 8l-1 6-4 9q-5 5-11 0l-4-9Z"/>
+      <path fill="#e0b789" stroke="none" d="M18 29q4-3 7 0 3-4 7-2l-3 10q-4 4-9 0Z"/>
+      <path fill="none" d="M17 25q2-2 4 0m7-1q2-2 4 0m-9 8 2 1 2-2m-5 5q3 2 6-1"/>
+      <path fill="none" stroke="#f0cf9c" stroke-width="1" d="m18 21 3-2m1 2 2-1m-15 0 3 2m25-2 3-1"/>
+      <path fill="none" stroke="#9d9f72" d="m10 44 3-2m22 0 3 2"/>
+    </g>
+  </symbol>
+  <symbol id="owl" viewBox="0 0 48 48">
+    <g stroke="#3b3440" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+      <path fill="#79606c" d="M4 46q6-12 21-12 14-1 19 12Z"/>
+      <path fill="#ccb09b" d="m12 39 5-3 7 5 8-5 5 3-10 6h-5Z"/>
+      <path fill="#7b7687" d="m7 23 1-16 11 6q6-3 12 0l11-6 1 16q3 9-5 14-10 6-22 2Q5 36 7 23Z"/>
+      <path fill="#daceaa" d="M11 22q3-8 13-2 10-6 15 2 4 9-5 13-5 2-10-2-5 4-10 1-7-4-3-12Z"/>
+      <path fill="#bd8955" d="m21 26 4-2 4 2-4 6Z"/>
+      <path fill="#61493f" stroke="none" d="M15 25a2.1 2.8 0 1 0 4.2 0 2.1 2.8 0 1 0-4.2 0m15 0a2.1 2.8 0 1 0 4.2 0 2.1 2.8 0 1 0-4.2 0"/>
+      <path fill="none" stroke="#efe0b3" stroke-width=".95" d="m12 14 4 2m18 0 4-2m-19 23 2 1m5 0 2-1"/>
+      <path fill="none" stroke="#ae8790" d="m9 44 4-2m22 0 4 2"/>
+    </g>
+  </symbol>
 </svg>

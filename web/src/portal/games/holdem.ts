@@ -143,7 +143,7 @@ function view(play: (action: Action) => void, next: () => void): MatchView<Posit
 
 export function mount(host: PortalHost): void {
   new Multiplayer(host, {
-    game: "holdem", endpoint: "poker", playerCounts: [2, 3, 4, 5, 6], view,
-    setupHint: "Choose 2–6 players, including you. For four, select 4 players, then play with three bots or invite three friends.",
+    game: "holdem", endpoint: "poker", playerCounts: [2, 3, 4, 5, 6, 7, 8], view,
+    setupHint: "Choose 2–8 players, including you. At an eight-player table, play with seven bots or open seven seats for other players.",
   });
 }

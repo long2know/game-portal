@@ -208,6 +208,7 @@ export const guides: Record<RuleId, RuleGuide> = {
       {
         heading: "Blinds and the deal",
         paragraphs: [
+          "Tables seat 2–8 players, including you. Play with up to seven bots, invite friends, or open a public table.",
           "Everyone starts with 1,000 chips. The small and big blinds are 5 and 10; they are forced contributions before play. Each player gets two private cards. Community cards appear as the three-card flop, the turn and the river, with a round of play before the flop and after each reveal.",
           "Before the flop, play starts after the big blind. Later it starts after the dealer button. With two players, the button posts the small blind and acts first before the flop, last afterward.",
         ],

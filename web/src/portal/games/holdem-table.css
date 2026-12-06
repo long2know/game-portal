@@ -183,5 +183,135 @@
   .poker-seat[data-spot$="right"] .poker-seat-cards { left: 65%; }
   .poker-seat .poker-own { --pocket-card: clamp(1.5rem, 5.75cqi, 1.75rem); }
 }
+
+/* Full rings reserve separate pockets and inward chip lanes around the board. */
+.poker-stage.poker-wide {
+  --plate: min(29.5cqi, 8.75rem);
+  --avatar: clamp(2rem, 4.7cqi, 2.4rem);
+  --side-plate: min(25cqi, var(--plate));
+  --corner: max(16.5%, calc(var(--plate) / 2 + 4px));
+  --flank: max(13%, calc(var(--side-plate) / 2 + 4px));
+  --board-width: min(45%, 15rem);
+  block-size: clamp(30rem, 75cqi, 32rem);
+}
+.poker-wide .poker-board { inset-block-start: 47.5%; inline-size: var(--board-width); }
+.poker-wide .poker-hand-caption, .poker-wide .poker-pot { white-space: normal; }
+.poker-wide .poker-pot { max-inline-size: 100%; padding-inline: .42em; font-size: clamp(.79rem, 2.9cqi, 1.24rem); }
+.poker-wide .poker-seat {
+  --cx: var(--chip-x); --cy: var(--chip-y);
+  --sx: var(--seat-x); --px: var(--pocket-x, var(--seat-x));
+}
+.poker-wide .poker-seat[data-spot$="right"] {
+  --sx: calc(100% - var(--seat-x)); --px: calc(100% - var(--pocket-x, var(--seat-x)));
+  --cx: calc(100% - var(--chip-x));
+}
+.poker-wide .poker-seat[data-spot="near"] {
+  --seat-x: 50%; --sy: 88%; --py: 76%; --chip-x: 50%; --chip-y: 60%;
+}
+.poker-wide .poker-seat[data-spot="near"][data-you] { --py: 77.2%; }
+.poker-wide .poker-seat[data-spot="far"] {
+  --seat-x: 50%; --sy: 11%; --py: 30.5%; --chip-x: 50%; --chip-y: 34.8%;
+}
+.poker-wide .poker-seat:is([data-spot^="upper"], [data-spot^="back"]) {
+  --seat-x: var(--corner); --sy: 16.5%; --py: 30.5%; --chip-x: 28%; --chip-y: 34.8%;
+}
+.poker-wide .poker-seat[data-spot^="back"] { --seat-x: 28%; --sy: 15.5%; }
+.poker-wide .poker-seat[data-spot^="side"] {
+  --seat-x: var(--flank); --sy: 51.5%; --py: 64%; --chip-x: 34.5%; --chip-y: 65.8%;
+}
+.poker-wide .poker-seat[data-spot^="lower"] {
+  --seat-x: var(--corner); --sy: 83.3%; --py: 69.8%; --chip-x: 34.5%; --chip-y: 69.8%;
+}
+.poker-wide .poker-seat-anchor { display: contents; }
+.poker-wide .poker-nameplate {
+  position: absolute; inset: var(--sy) auto auto var(--sx); transform: translate(-50%, -50%);
+  grid-template-areas: "portrait stack" "name name"; row-gap: 2px;
+  inline-size: var(--plate); z-index: 1;
+}
+.poker-wide .poker-seat[data-spot^="side"] .poker-nameplate { inline-size: var(--side-plate); }
+.poker-wide .poker-seat-copy { display: contents; }
+.poker-wide .poker-portrait { grid-area: portrait; }
+.poker-wide .poker-stack { grid-area: stack; }
+.poker-wide .poker-seat-name { grid-area: name; font-size: clamp(.7rem, 2.42cqi, .86rem); }
+.poker-wide .poker-seat-name, .poker-wide .poker-stack { white-space: normal; overflow-wrap: anywhere; }
+.poker-wide .poker-seat-marks { flex-wrap: wrap; inline-size: 100%; gap: 1px 2px; }
+.poker-wide .poker-seat-marks span { white-space: normal; text-align: center; }
+.poker-wide .poker-seat:is([data-spot^="side"], [data-spot^="upper"], [data-spot^="back"]) .poker-seat-marks {
+  inset-block: auto calc(100% - 1px);
+}
+.poker-wide .poker-seat .poker-seat-cards {
+  --pocket-card: clamp(1.05rem, 3.8cqi, 1.66rem);
+  inset: var(--py) auto auto var(--px); transform: translate(-50%, -50%);
+}
+.poker-wide .poker-seat .poker-own { --pocket-card: clamp(2.15rem, 6.4cqi, 2.65rem); }
+.poker-wide .poker-commitment { font-size: clamp(.65rem, 2.2cqi, .81rem); }
+.watch-content:has(.poker-wide) .insights-status { overflow-wrap: anywhere; }
+@container (max-width: 360px) {
+  .poker-wide .poker-seat:is([data-spot^="upper"], [data-spot^="back"]) { --py: 29.4%; --chip-y: 33.7%; }
+}
+@container (min-width: 451px) {
+  .poker-wide .poker-board { inset-block-start: 51.2%; }
+  .poker-wide .poker-seat[data-spot="near"] { --chip-y: 65.5%; }
+  .poker-wide .poker-seat[data-spot="near"][data-you] { --py: 75.5%; }
+  .poker-wide .poker-seat[data-spot="far"] { --chip-y: 36.7%; }
+  .poker-wide .poker-seat[data-spot^="side"] { --pocket-x: 8.5%; --py: 65%; }
+  .poker-wide .poker-seat:is([data-spot^="side"], [data-spot^="lower"]) { --chip-x: 30%; }
+  .poker-wide .poker-seat[data-spot^="side"] .poker-seat-cards { --pocket-card: clamp(1.05rem, 3.8cqi, 1.35rem); }
+}
+@media (min-width: 42rem) and (max-height: 28rem) and (orientation: landscape) {
+  .poker-stage.poker-wide {
+    --plate: min(20cqi, 7rem);
+    --avatar: 1.35rem;
+    --side-plate: var(--plate);
+    --corner: calc(var(--plate) / 2 + 4px);
+    --flank: var(--corner);
+    --board-width: min(27%, 9.5rem);
+    --card-lane: calc(var(--plate) + 24px);
+    --chip-lane: max(calc(var(--plate) + 33px), 28.5%);
+    --cross-lane: calc((100% - var(--board-width)) / 2 - 33px);
+    block-size: 13.5rem;
+  }
+  .poker-wide .poker-board { inset-block-start: 54.5%; }
+  .poker-wide .poker-hand-caption { font-size: .64rem; }
+  .poker-wide .poker-pot { font-size: clamp(.7rem, 2.45cqi, .82rem); padding-inline: .33em; gap: .26em; }
+  .poker-wide .poker-nameplate { row-gap: 1px; }
+  .poker-wide .poker-seat-name {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+    font-size: clamp(.64rem, 2.3cqi, .72rem); line-height: 1.08;
+  }
+  .poker-wide .poker-seat-marks :is(span, abbr) { font-size: .59rem; }
+  .poker-wide .poker-seat[data-spot="near"] {
+    --sy: 84%; --py: 88.5%; --chip-x: var(--cross-lane); --chip-y: 65.5%;
+  }
+  .watch-content .poker-stage.poker-wide { block-size: 14.5rem; }
+  .watch-content .poker-wide .poker-seat[data-spot="near"] { --sy: 83%; }
+  .poker-wide .poker-seat[data-spot="far"] {
+    --sy: 14.5%; --py: 15%; --chip-x: var(--cross-lane); --chip-y: 32.5%;
+  }
+  .poker-wide .poker-seat[data-spot="near"][data-you] { --py: 88.5%; }
+  .poker-wide .poker-seat:is([data-spot="near"], [data-spot="far"]) .poker-seat-cards {
+    --px: calc(50% + var(--plate) / 2 + var(--pocket-card) + 6px);
+  }
+  .poker-wide .poker-seat[data-spot^="upper"] {
+    --sy: 18%; --pocket-x: var(--card-lane); --py: 15%; --chip-x: var(--chip-lane); --chip-y: 24%;
+  }
+  .poker-wide .poker-seat[data-spot^="back"] {
+    --seat-x: 25.5%; --sy: 16.7%; --pocket-x: calc(var(--seat-x) + var(--plate) / 2 + 21px); --py: 13%;
+    --chip-x: calc(var(--seat-x) + var(--plate) / 2 + 33px); --chip-y: 26%;
+  }
+  .poker-wide .poker-seat[data-spot^="side"] {
+    --sy: 49%; --pocket-x: var(--card-lane); --py: 42%; --chip-x: var(--chip-lane); --chip-y: 55%;
+  }
+  .poker-wide .poker-seat[data-spot^="lower"] {
+    --sy: 82%; --pocket-x: var(--card-lane); --py: 83.5%; --chip-x: var(--chip-lane); --chip-y: 75.5%;
+  }
+  .poker-wide .poker-seat:is([data-spot^="side"], [data-spot^="upper"], [data-spot^="back"]) .poker-seat-marks {
+    inset-block: calc(100% - 1px) auto;
+  }
+  .poker-wide .poker-seat .poker-seat-cards,
+  .poker-wide .poker-seat[data-spot^="side"] .poker-seat-cards { --pocket-card: clamp(.8rem, 3.15cqi, .95rem); }
+  .poker-wide .poker-seat .poker-own { --pocket-card: clamp(1.2rem, 4.6cqi, 1.4rem); }
+  .poker-wide .poker-commitment { font-size: .68rem; }
+}
 @media (prefers-reduced-motion: reduce) { .poker-chip-flight { display: none; } }
 :root[data-reduced-motion="true"] .poker-chip-flight { display: none; }
