@@ -1833,11 +1833,15 @@ test.describe("mounted Jade Court expansion", () => {
         await page.goto(url(""));
         await button(page, "Start fresh: Texas Hold’em").tap();
         const fresh = watch(page, game);
+        const opened = page.waitForResponse(response =>
+          response.request().method() === "GET" && response.url().startsWith(`${game}/`) &&
+          response.url() !== `${game}/${saved.id}`);
         await page.getByRole("dialog", { name: "Start fresh?", exact: true })
           .getByRole("button", { name: "Start fresh", exact: true }).tap();
         const response = await fresh;
+        expect(response.ok()).toBe(true);
         expect(response.request().postDataJSON()).toEqual({ players: 8, bots: true });
-        const next = await body<Table<Poker>>(response);
+        const next = await body<Table<Poker>>(await opened);
         expect(next.id).not.toBe(saved.id);
         await expect(page).toHaveURL(url("holdem/"));
         await expect(pokerTable(page).getByRole("listitem")).toHaveCount(8);
