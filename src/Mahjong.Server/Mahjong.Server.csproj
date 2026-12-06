@@ -3,7 +3,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.9.6</Version>
+    <Version>0.9.7</Version>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
     <ClientDist Condition="'$(ClientDist)' == ''">../../web/dist</ClientDist>
