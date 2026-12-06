@@ -145,7 +145,7 @@ function checkPokerProjection(table, rival) {
 }
 
 async function seedPoker(call, guests) {
-  const { host, visitor } = guests;
+  const { host, visitor, outsider } = guests;
   const botTable = await createTable(call, 'poker', host, true);
   assert.equal(botTable.status, 'playing', 'Hold’em bot table did not start');
   assert.equal(botTable.seats[1]?.bot, true, 'Hold’em did not seat a bot');
@@ -157,6 +157,18 @@ async function seedPoker(call, guests) {
   assert.equal(botReply.position.actingSeat, botTable.seat, 'Hold’em bot did not return the turn');
   assert.deepEqual(botReply.position.ownCards, botTable.position.ownCards, 'Hold’em bot reply changed the guest’s cards');
   checkPokerProjection(botReply);
+
+  const wide = await createTable(call, 'poker', outsider, true, 8);
+  assert.deepEqual(wide.seats.map(({ seat, occupied, bot }) => [seat, occupied, bot]),
+    Array.from({ length: 8 }, (_, seat) => [seat, true, seat !== 0]),
+    'Eight-seat Hold’em must fill the seven seats other than the player');
+  checkPokerProjection(wide);
+  assert.equal(wide.position.actingSeat, wide.seat, 'Wait for the human before committing play');
+  const wideReply = await act(call, 'poker', wide, outsider, { kind: 'fold' });
+  assert(wideReply.position.revision > wide.position.revision + 1
+    && wideReply.position.result !== null && wideReply.position.seats[0].folded,
+    'The seven bots must finish the hand after the human folds');
+  assert.deepEqual(wideReply.position.ownCards, wide.position.ownCards);
 
   const [creator, joined] = await invitePair(call, 'poker', guests);
   checkPokerProjection(creator, joined);
@@ -175,7 +187,7 @@ async function seedPoker(call, guests) {
   assert.deepEqual(checked.position.ownCards, joined.position.ownCards, 'Hold’em changed the guest’s deal');
   checkPokerProjection(readHost, checked);
   checkPokerProjection(checked, readHost);
-  return { botReply, pair: [readHost, checked] };
+  return { botReply, pair: [readHost, checked], wideReply };
 }
 
 function checkWordProjection(table, rival) {
@@ -752,6 +764,12 @@ export async function resumeExpansion(call, { host, visitor, outsider }, state) 
     }
     await call(tablePath(game, pair[0]), { cookie: outsider, status: 404, error: 'room_not_found' });
   }
+  const { wideReply } = state.poker;
+  assert.deepEqual(await call('api/poker/resume', { cookie: outsider }), { tableId: wideReply.id },
+    'The player must be able to resume the eight-seat bot table');
+  assert.deepEqual(await readSeat(call, 'poker', wideReply, outsider), wideReply,
+    'The eight-seat bot table must restore its committed hand and own cards');
+  await call(tablePath('poker', wideReply), { cookie: host, status: 404, error: 'room_not_found' });
   for (const [game, played] of Object.entries(state.solo)) {
     assert.deepEqual(await call(`api/solo/${game}`, { cookie: host }), { table: played },
       `${game} did not restore the actual move`);
