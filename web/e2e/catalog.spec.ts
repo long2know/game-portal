@@ -10,7 +10,7 @@ test.beforeEach(({ baseURL }) => {
   test.skip(!baseURL || !/^\/(?:game-)?portal\/$/.test(new URL(baseURL).pathname), "Requires the published portal.");
 });
 
-test("lobby presents twenty-three real destinations with local, cold catalog art", async ({ page, baseURL, request }) => {
+test("lobby presents twenty-five real destinations with local, cold catalog art", async ({ page, baseURL, request }) => {
   const mount = new URL(baseURL!);
   const href = (path: string) => new URL(path, mount).href;
   await page.setViewportSize({ width: 320, height: 740 });
@@ -43,7 +43,7 @@ test("lobby presents twenty-three real destinations with local, cold catalog art
   await expect(page.getByRole("region", { name: "Continue playing" })).toHaveCount(0);
   const games = ["mahjong", "chess", "go", "reversi", "checkers", "chinese-checkers", "holdem", "solitaire",
     "sudoku", "word-tiles", "farkle", "backgammon", "lantern-run", "seal-dash", "xiangqi", "gomoku", "mahjong-solitaire", "big-two", "koi-koi",
-    "nonograms", "jade-harbors", "minesweeper", "conquest"];
+    "nonograms", "jade-harbors", "minesweeper", "conquest", "pool", "craps"];
   const cards = page.getByRole("region", { name: "Choose a game" }).getByRole("link");
   await expect(cards).toHaveCount(games.length);
   await expect(cards.filter({ has: page.getByRole("heading", { name: "Texas Hold’em", exact: true }) })).toContainText("2–8 players");
@@ -108,7 +108,7 @@ test("lobby presents twenty-three real destinations with local, cold catalog art
   ];
   expect(lobbyAssets).toHaveLength(coldAssets.length);
   expect(lobbyAssets.map(asset => asset.pathname.split("/").pop())).toEqual(expect.arrayContaining(coldAssets));
-  expect(lobbyAssets.filter(asset => /\/rules-page-/.test(asset.pathname))).toEqual([]);
+  expect(lobbyAssets.filter(asset => /\/(?:rules-page|pool|craps|felt|art)-/.test(asset.pathname))).toEqual([]);
   expect(reads).toEqual(["GET"]);
   expect(assets.has(href("api/guest"))).toBe(false);
   expect(assets.has(href("api/account/session"))).toBe(false);
@@ -125,7 +125,7 @@ test("Rules opens every native guide and filters it in place without game or ses
   const destination = new URL("rules/", mount);
   const names = ["Changsha Mahjong", "Chess", "Go", "Reversi", "Checkers", "Chinese Checkers", "Texas Hold’em",
     "Solitaire", "Sudoku", "Jade Letters", "Farkle", "Backgammon", "Lantern Run", "Seal Dash", "Xiangqi", "Gomoku",
-    "Mahjong Solitaire", "Big Two", "Koi-Koi", "Ink Grids", "Jade Harbors", "Minesweeper", "Conquest", "Daily Court"];
+    "Mahjong Solitaire", "Big Two", "Koi-Koi", "Ink Grids", "Jade Harbors", "Minesweeper", "Conquest", "Pool", "Craps", "Daily Court"];
   await page.setViewportSize({ width: 320, height: 740 });
   const saves = receive(page, new URL("api/saves", mount).href, "GET");
   await page.goto(mount.href);
@@ -168,6 +168,8 @@ test("Rules opens every native guide and filters it in place without game or ses
   await expect(holdem.getByText("2–8 players", { exact: true })).toBeVisible();
   await expect(holdem).toContainText(/Play with up to seven bots, invite friends, or open a public table/);
   await expect(main.getByRole("article", { name: "Jade Letters", exact: true })).toContainText(/Duel/);
+  await expect(main.getByRole("article", { name: "Pool", exact: true })).toContainText(/call a pocket for the 8/);
+  await expect(main.getByRole("article", { name: "Craps", exact: true })).toContainText(/pushes Don’t Pass/);
   await expect(main.getByRole("article", { name: "Daily Court", exact: true })).toContainText(/UTC/);
   for (const [name, caption] of [
     ["Changsha Mahjong", /four sets and a pair.*seven pairs/],
@@ -249,6 +251,10 @@ test("catalog links announce the game and player context without changing the in
     "Solo · Arcade Jump ink teeth and fly a kite through mountain shutters.");
   await expect(page.getByRole("link", { name: "Set up Conquest", exact: true })).toHaveAccessibleDescription(
     "2–6 players · Territory strategy Deploy troops, roll for contested borders, and capture the chart.");
+  await expect(page.getByRole("link", { name: "Set up Pool", exact: true })).toHaveAccessibleDescription(
+    "1–4 players · 8-ball or 9-ball Break the rack, aim your cue, and run the table.");
+  await expect(page.getByRole("link", { name: "Set up Craps", exact: true })).toHaveAccessibleDescription(
+    "1–12 players · Play chips Call Pass or Don’t Pass, then roll for the point.");
 });
 
 test("Ink Grids opens its canonical browser-only route without guest, music, or social traffic", async ({

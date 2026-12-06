@@ -7,7 +7,7 @@ namespace Mahjong.Server.Seated;
 internal static class SeatedApi
 {
     public delegate bool TryReadAction<TAction>(JsonElement body, out TAction action);
-    private sealed record StartRequest(int Players, bool Bots, bool IsPublic);
+    private sealed record StartRequest(int Players, bool Bots, bool IsPublic, string? Variant);
     private sealed record JoinRequest(string Key, bool ByTableId);
     private sealed record ActionRequest<TAction>(long Revision, TAction Action);
 
@@ -16,8 +16,9 @@ internal static class SeatedApi
     {
         var routes = app.MapGroup("/api/" + rules.Game);
         routes.MapPost("/tables", (HttpContext context, SeatedTables tables) => ForGuestAsync(context, true,
-            async (guest, stop) => await HttpApi.ReadJsonAsync(context, ReadStart) is { } request
-                ? Json(await tables.CreateAsync(rules, guest, request.Players, request.Bots, request.IsPublic, stop)) : Invalid()))
+            async (guest, stop) => await HttpApi.ReadJsonAsync(context, body => ReadStart(body, rules.Variants)) is { } request
+                ? Json(await tables.CreateAsync(rules, guest, request.Players, request.Bots, request.IsPublic,
+                    request.Variant, stop)) : Invalid()))
             .RequireRateLimiting(Write);
         routes.MapPost("/join", (HttpContext context, SeatedTables tables) => ForGuestAsync(context, true,
             async (guest, stop) =>
@@ -68,9 +69,18 @@ internal static class SeatedApi
                 })).RequireRateLimiting(Write);
     }
 
-    private static StartRequest? ReadStart(JsonElement body) => Wire.Fields(body, "players", "bots", "visibility")
-        && body.Get("players").Int(out var players) && body.Get("bots").TryFlag(out var bots)
-        && TryPublicVisibility(body, out var isPublic) ? new(players, bots, isPublic) : null;
+    private static StartRequest? ReadStart(JsonElement body, SeatedVariants? variants)
+    {
+        if (!(variants is null ? Wire.Fields(body, "players", "bots", "visibility")
+                : Wire.Fields(body, "players", "bots", "visibility", "variant"))
+            || !body.Get("players").Int(out var players) || !body.Get("bots").TryFlag(out var bots)
+            || !TryPublicVisibility(body, out var isPublic))
+            return null;
+
+        var field = body.Get("variant");
+        var variant = field.ValueKind == JsonValueKind.Undefined ? variants?.Default : field.AsString();
+        return variants is null || variants.Contains(variant) ? new(players, bots, isPublic, variant) : null;
+    }
 
     private static JoinRequest? ReadJoin(JsonElement body) => ReadInvite(body) is { } invite ? new(invite, false)
         : Wire.Fields(body, "tableId") && body.Get("tableId").AsString() is { } id && IsKey(id) ? new(id, true) : null;

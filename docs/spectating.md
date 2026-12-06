@@ -120,9 +120,13 @@ The `position` fields are separately allowlisted; they are not player DTOs:
 | Farkle | `phase`, `scores`, `dice`, `kept` (indexes into `dice`), `diceToRoll`, `turnPoints`, `winners`. |
 | Backgammon | `points`, `bar`, `off`, `dice`, `remaining`, `openingRoll`, `winner`. |
 | Conquest | `phase`, `turn`, `winnerSeat`, `endReason`, `regions:[{id,name,bonus}]`, `territories:[{id,name,region,x,y,seat,troops,neighbors}]`, `seats:[{seat,territories,troops,eliminated}]`. |
+| Pool | `variant`, `turnSeat`, `seats:[{seat,side,group}]`, `ballInHand`, `balls:[{id,x,y,pocketed}]`, `targetBall`, `winners`, `finished`, `shotNumber`, `foul`, `motion` (null or `{frameMs,frames}` for the latest committed shot). Frames are arrays of the same public ball rows. |
+| Craps | `phase`, `round`, `totalRounds`, `shooter`, `turnSeat`, `point`, `dice`, `rollNumber`, `seats:[{seat,stack,bet,stake,decided}]`, `winners`, `lastResult` (null or the [public roll recap](craps-rules.md#snapshot-contract)). |
 
 Snapshots omit chat, private tiles/cards/resources, legal actions, random
 inputs, raw checkpoints, guest IDs, join links, and rating/command receipts.
 Mahjong's `revealedTiles` is only the existing public opening proof. The
 spectator gets no decision windows or deadlines, replacement candidates or
 stack selections, and no winning-hand inventory, even after settlement.
+Pool never includes a caller's `actionMotion` trace in a watch snapshot.
+Craps shows only committed dice; neither watching nor polling may roll or bet.

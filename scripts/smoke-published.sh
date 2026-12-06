@@ -43,6 +43,10 @@ case "$portal" in
       echo "Missing or changed Mahjong calls notice: $publish/licenses/Mahjong-Calls-NOTICE.txt" >&2
       exit 1
     fi
+    if ! cmp -s scripts/licenses/Pooltool-NOTICE.txt "$publish/licenses/Pooltool-NOTICE.txt"; then
+      echo "Missing or changed Pooltool notice: $publish/licenses/Pooltool-NOTICE.txt" >&2
+      exit 1
+    fi
     runtime=scripts/smoke-portal.mjs
     ;;
   false) runtime=scripts/smoke-runtime.mjs ;;

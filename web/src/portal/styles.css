@@ -270,62 +270,6 @@ h1 { letter-spacing: -.036em; }
   border-radius: 7px; background: var(--court-timber);
   box-shadow: inset 0 0 0 1px #4e372b, inset 0 0 0 2px #956a4e, var(--court-rim);
 }
-[data-side="ivory"] { --piece-face: #e9d7ad; --piece-edge: #a7885d; --piece-engrave: #624525; --piece-rim: #b99d71; }
-[data-side="onyx"] { --piece-face: #373a32; --piece-edge: #1d231d; --piece-engrave: #aa9b77; --piece-rim: #77755f; }
-[data-side="cinnabar"] { --piece-face: var(--table-oxide); --piece-edge: #682f23; --piece-engrave: #f0d29d; --piece-rim: #ae6f54; }
-[data-side="jade"] { --piece-face: #7b9c75; --piece-edge: #3e563a; --piece-rim: #9bad7a; }
-[data-side="amber"] { --piece-face: #c9a359; --piece-edge: #705022; --piece-rim: #c7a76c; }
-[data-side="plum"] { --piece-face: #a781a0; --piece-edge: #573b51; --piece-rim: #b69aa8; }
-[data-side="teal"] { --piece-face: #6c9a9e; --piece-edge: #30555c; --piece-rim: #87a8a9; }
-.token {
-  position: relative; display: grid; place-items: center; width: 91%; height: 91%;
-  border-radius: 50%; pointer-events: none;
-}
-.token:has(.chess-form) { width: 100%; height: 100%; }
-.token:has(.chess-form)::before {
-  content: ""; position: absolute; inset: auto 14% 10% 33%; height: 10%;
-  border-radius: 53% 45% 48% 38%; background: #2c302877;
-}
-.chess-form { position: relative; display: block; width: 100%; height: 100%; }
-.token:where([data-piece="stone"], [data-piece="disc"], [data-piece="man"], [data-piece="peg"], [data-game="checkers"] [data-piece="king"]) {
-  aspect-ratio: 1; background: var(--court-bone) var(--piece-face);
-  border: 1px solid var(--piece-edge); box-shadow: inset 0 -1px var(--piece-rim), 1px 2px var(--piece-edge);
-}
-.token:where([data-piece="disc"], [data-piece="man"], [data-game="checkers"] [data-piece="king"])::before {
-  content: ""; position: absolute; inset: 13%; border: 1px solid var(--piece-engrave); border-radius: 50%;
-}
-.token[data-piece="peg"] { width: 83%; height: auto; }
-.board-grid .token[data-piece="stone"] {
-  background-size: 38px 32px;
-  box-shadow: inset -1px -2px var(--piece-rim), 1px 2px #503b29;
-}
-.board-grid .token[data-piece="stone"][data-side="onyx"] { --piece-rim: #282b26; --piece-face: #383a32; }
-.board-grid .token[data-piece="stone"][data-side="ivory"] { --piece-rim: #c4ad87; --piece-face: #e6d9b8; }
-.square[data-last] .token[data-piece="stone"]::before {
-  content: ""; width: 30%; aspect-ratio: 1; border-radius: 50%;
-  border: clamp(1px, .17vw, 2px) solid var(--last-ink, #4a3625); box-shadow: 0 0 0 1px var(--piece-face);
-}
-.token[data-side="onyx"] { --last-ink: #ffe6ab; }
-.board-grid .token[data-piece="disc"] {
-  background: var(--court-grain) 0 20% / 140px 40px var(--piece-face);
-  box-shadow: inset -1px -2px var(--piece-edge), 1px 2px #1c3127, 2px 4px #243d33;
-}
-.board-grid .token[data-piece="disc"][data-side="onyx"] { --piece-face: #33342d; --piece-edge: #1c221d; }
-[data-game="checkers"] .token {
-  background: var(--court-grain) 35% 50% / 170px 44px var(--piece-face);
-  box-shadow: inset -1px -2px var(--piece-edge), 1px 2px var(--piece-edge), 2px 4px #482e24;
-}
-[data-game="checkers"] .token::before { border: 3px double var(--piece-edge); inset: 12%; }
-.token[data-piece="peg"] {
-  background-size: 26px 23px;
-  box-shadow: inset -1px -1px var(--piece-edge), 1px 2px #38281c;
-}
-.token[data-piece="peg"]::before {
-  content: ""; inline-size: 40%; aspect-ratio: 1; border-radius: 50%;
-  border-inline-start: 1px solid var(--piece-edge);
-}
-.checker-crown { width: 58%; height: 58%; fill: none; stroke: var(--piece-engrave); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-
 .court-footer {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
   margin-top: auto; padding-block: 19px 0; color: var(--muted); font-size: .81rem;
@@ -389,6 +333,5 @@ h1 { letter-spacing: -.036em; }
 @media (forced-colors: active) {
   :is(.hero-study, .lobby .tableau, .board-frame)::before,
   :is(.hero-study, .lobby .tableau)::after { display: none; }
-  .token { forced-color-adjust: none; }
   :where(button, input, select, a):focus-visible { outline-color: Highlight; }
 }

@@ -87,6 +87,8 @@ Hold’em and Solitaire use original [baize](../web/src/portal/games/card-table-
 
 Hold’em’s eight [original seat portraits](../web/src/portal/games/holdem-cast.svg) use matte inks: fox, rabbit, tanuki, dragon, crane, otter, stag and owl. The dealt-table renderer layers the original baize, timber and stamped chip into a racetrack with raised trim. The art is not requested on setup or Rules. Watching loads the shared table only when a Hold’em position arrives, without loading the seated client.
 
+Pool’s [WebGL2 table](../web/src/portal/games/pool-gl.ts) uses original meshes and directional shading for the rails, cushions, pockets, and balls. The numbered overlay and top-down SVG fallback use the same positions and coordinate controls. Craps uses [procedural 3D cube geometry](../web/src/portal/games/craps-die.ts), projected into SVG with original inset pips. The largest visible face is always the value committed by the host. Neither frontend imports Pooltool artwork, fonts, textures, or other media. The lobby carries only the two marks in the existing catalog sheet; Rules and the public directory do not load these renderers. Watching a running table loads its shared surface but not its player controls.
+
 From the pinned [SVG-cards source](https://github.com/htdebeer/SVG-cards/blob/6d88bf9c594997b82bc5668ab0877a4e9b717665/svg-cards-indented.svg), only the Jack, Queen and King paintings for each suit ship. The editable SVGs keep the two mirrored placements and original inks; the publisher copies them verbatim to separate fingerprinted same-origin URLs. Each costs roughly 13–19 KiB gzip and is requested only when its face is rendered. The lobby, card backs, numbers and Aces never request the court illustrations. Rank and suit indices remain native, with a typographic fallback if an illustration is unavailable. See the [shipped notices](../scripts/licenses/Bellot-Courts-NOTICE.txt) for source hashes, exact license and authors files, and how to replace the artwork.
 
 [Lichess analysis](https://lichess.org/analysis), [CardGames.io Backgammon](https://cardgames.io/backgammon/) and [Board Game Arena Farkle](https://boardgamearena.com/gamepanel?game=farkle) informed the focus on readable pieces and controls; no layouts or assets were copied.
@@ -101,8 +103,8 @@ The portal cold asset inventory is five files:
 its entry JS and CSS, the shared emblem, the Go study, and the catalog sheet.
 The Mahjong child still fetches three: its entry JS and CSS and the emblem.
 The budgets below include the served HTML at each mount. Board-lattice,
-square and move-mark styles load with the board renderer (including Daily
-Xiangqi), not on the lobby. The catalog marks use the existing sheet;
+square, piece and move-mark styles load with the board renderer (including
+Daily Xiangqi), not on the lobby. The catalog marks use the existing sheet;
 the game modules and playable art are not requested there.
 
 Mahjong spectating uses the same table surface, Hall cast and suited sheet as
@@ -110,6 +112,13 @@ the player view. Its board JavaScript and CSS are deferred until a Mahjong
 position arrives: the public directory, waiting screens, and other games'
 watch views do not request them. Tile backs need no suited glyphs, and watching
 does not load the player client, music, or sound effects.
+
+| Pool and Craps native browser build, including served HTML | Gzip bytes | Limit |
+|---|---:|---:|
+| `/portal/` | 24,130 | 24,576 |
+| `/game-portal/` | 24,132 | 24,576 |
+| `/portal/mahjong/` | 29,382 | 32,768 |
+| `/game-portal/mahjong/` | 29,385 | 32,768 |
 
 | 0.9.1 integrated native build, including served HTML | Gzip bytes | Limit |
 |---|---:|---:|

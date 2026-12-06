@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request, Response } from "@playwright/test";
 import type { ClientMessage, ServerMessage, Snapshot } from "../src/protocol";
+import type { CrapsView } from "../src/portal/games/craps-table";
 import type { HoldemPublicPosition } from "../src/portal/games/holdem-table";
+import type { PoolView } from "../src/portal/games/pool-types";
 import type { MahjongWatch } from "../src/portal/watch-mahjong";
 import { accountButton, accountDialog, recovered } from "./account-support";
 import { fitsPhone, receive, tap, urls } from "./portal-support";
@@ -37,6 +39,107 @@ async function body<T>(response: Response): Promise<T> {
   expect(response.ok(), `${response.request().method()} ${new URL(response.url()).pathname}: ${response.status()}`).toBe(true);
   return response.json();
 }
+
+test.describe("public felt tables", () => {
+  for (const [game, name] of [["pool", "Pool"], ["craps", "Craps"]] as const) {
+    test(`${name} joins through Public Tables and shows its shared table to an anonymous spectator`,
+      async ({ page, browser, baseURL }, info) => {
+        test.skip(!baseURL || !/^\/(?:game-)?portal\/$/.test(new URL(baseURL).pathname), "Requires the published portal.");
+        const url = urls(baseURL!);
+        const guest = await browser.newContext({ viewport: { width: 320, height: 760 }, isMobile: true, hasTouch: true });
+        const anonymous = await browser.newContext({ viewport: { width: 320, height: 760 }, isMobile: true, hasTouch: true });
+        const third = game === "pool" ? await browser.newContext({ hasTouch: true }) : undefined;
+        try {
+          const peer = await guest.newPage(), viewer = await anonymous.newPage();
+          const hostName = `${name} Cedar`;
+          await page.goto(url(`${game}/`));
+          await page.getByRole("combobox", { name: "Players", exact: true }).selectOption(third ? "3" : "2");
+          await page.getByRole("combobox", { name: "Table visibility", exact: true }).selectOption("public");
+          await page.getByRole("textbox", { name: "Display name" }).fill(hostName);
+          const created = receive(page, url(`api/${game}/tables`), "POST");
+          await tap(page, third ? "Invite friends" : "Invite a friend");
+          const waiting = await body<{ id: string; status: string }>(await created);
+          expect(waiting.status).toBe("waiting");
+          const routes: string[] = [];
+          viewer.on("request", request => routes.push(new URL(request.url()).pathname));
+          await viewer.goto(url("watch/"));
+          const row = viewer.getByRole("list", { name: `Public ${name} tables`, exact: true }).getByRole("listitem")
+            .filter({ has: viewer.locator(`#watch-table-${game}-${waiting.id}`) });
+          const join = row.getByRole("link", { name: `Join ${hostName}’s table`, exact: true });
+          const href = await join.getAttribute("href");
+          expect(new URL(href!, url()).href).toBe(url(`${game}/#join=${waiting.id}`));
+          const read = url(`api/watch/public/${game}/${waiting.id}`);
+          const watching = receive(viewer, read, "GET");
+          await row.getByRole("link", { name: `Watch ${hostName}’s table`, exact: true }).tap();
+          const first = await watching;
+          expect(first.headers()["set-cookie"]).toBeUndefined();
+          expect(await body<Witness>(first)).toMatchObject({ game, status: "waiting", position: null });
+          await expect(viewer.getByText("Play will appear here when the game starts.", { exact: true })).toBeVisible();
+          expect(routes.filter(path => /\/assets\/(?:pool|craps|felt)-/.test(path))).toEqual([]);
+          await peer.goto(new URL(href!, url()).href);
+          await peer.getByRole("textbox", { name: "Display name" }).fill(`${name} Pine`);
+          const joined = receive(peer, url(`api/${game}/join`), "POST");
+          await tap(peer, "Join table");
+          const reply = await joined;
+          expect(reply.request().postDataJSON()).toEqual({ tableId: waiting.id });
+          type Joined = { id: string; seat: number; status: string; position: PoolView | CrapsView };
+          let table = await body<Joined>(reply);
+          expect(table).toMatchObject({ id: waiting.id, seat: 1, status: third ? "waiting" : "playing" });
+          if (third) {
+            const invited = await third.newPage();
+            const invitation = await page.getByLabel("Invite link", { exact: true }).inputValue();
+            const code = new URLSearchParams(new URL(invitation).hash.slice(1)).get("invite");
+            expect(code).toBeTruthy();
+            expect(new URL(invitation).pathname).toBe(new URL(url("pool/")).pathname);
+            await invited.goto(invitation);
+            const invitedJoin = receive(invited, url("api/pool/join"), "POST");
+            await tap(invited, "Join table");
+            const invitedReply = await invitedJoin;
+            expect(invitedReply.request().postDataJSON()).toEqual({ invite: code });
+            table = await body<Joined>(invitedReply);
+            expect(table).toMatchObject({ id: waiting.id, seat: 2, status: "playing" });
+          }
+          await expect(viewer.getByRole("heading", { name: `Watch ${name}`, exact: true })).toBeVisible();
+          const after = viewer.waitForResponse(async response => response.url() === read && response.ok() &&
+            (await response.json()).position != null);
+          if (game === "pool") {
+            await expect(page.getByRole("button", { name: "Shoot", exact: true })).toBeEnabled();
+            await expect(peer.getByRole("button", { name: "Shoot", exact: true })).toBeHidden();
+            const scene = viewer.locator(".pool-stage");
+            await expect(scene).toHaveAttribute("data-shot", "0");
+            await expect(scene).toHaveAttribute("data-renderer", "webgl2");
+            const publicState = await body<{ position: PoolView }>(await after);
+            expect(publicState.position.balls).toEqual((table.position as PoolView).balls);
+            await expect(scene.locator(".pool-ball-mark:not([data-off])")).toHaveCount(publicState.position.balls.length);
+          } else {
+            await expect(peer.getByRole("button", { name: "Roll dice", exact: true })).toBeHidden();
+            await expect(peer.getByRole("button", { name: "Pass", exact: true })).toBeHidden();
+            await tap(page, "Don’t Pass");
+            await expect(peer.getByRole("button", { name: "Sit out", exact: true })).toBeEnabled();
+            const skipping = receive(peer, url(`api/craps/tables/${waiting.id}/actions`), "POST");
+            await tap(peer, "Sit out");
+            expect(await body(await skipping)).toMatchObject({ position: { phase: "rolling" } });
+            const rolling = receive(peer, url(`api/craps/tables/${waiting.id}/actions`), "POST");
+            await tap(peer, "Roll dice");
+            const roll = await rolling;
+            expect(roll.request().postDataJSON().action).toEqual({ kind: "roll" });
+            const { position } = await body<{ position: CrapsView }>(roll);
+            await expect(viewer.getByRole("img", { name: `Dice: ${position.dice.join(" and ")}` })).toBeVisible({ timeout: 14_000 });
+            expect((await after).headers()["set-cookie"]).toBeUndefined();
+          }
+          await expect(viewer.getByRole("button", { name: /Shoot|Roll dice|Sit out/ })).toHaveCount(0);
+          expect(routes.filter(path => path.includes("/api/") && !path.includes("/api/watch/"))).toEqual([]);
+          expect(await anonymous.cookies()).toEqual([]);
+          expect(routes.some(path => new RegExp(`/assets/${game}-table-`).test(path))).toBe(true);
+          expect(routes.filter(path => new RegExp(`/assets/${game}-(?!table-|types-)[\\w-]+\\.js$`).test(path))).toEqual([]);
+          await fitsPhone(viewer);
+          await viewer.screenshot({ path: info.outputPath(`${game}-watch-320.png`), fullPage: true });
+        } finally {
+          await Promise.all([guest.close(), anonymous.close(), third?.close()]);
+        }
+      });
+  }
+});
 
 async function assertPokerWatch(page: Page, witness: HoldemWitness) {
   const { position, turnSeat, seats } = witness;
@@ -1129,6 +1232,7 @@ test.describe("mounted watch and stats", () => {
     expect(await body(all)).toEqual({ boards: expect.arrayContaining([
       { game: "chess", metric: "elo", players: [] }, { game: "chess", metric: "wins", players: [] },
       { game: "holdem", metric: "wins", players: [] }, { game: "word-tiles", metric: "wins", players: [] },
+      { game: "pool", metric: "wins", players: [] }, { game: "craps", metric: "wins", players: [] },
     ]) });
     await expect(page.getByRole("heading", { name: "All games", exact: true })).toBeVisible();
     await expect(page.getByLabel("Ranking")).toBeHidden();
@@ -1137,6 +1241,14 @@ test.describe("mounted watch and stats", () => {
     await page.getByText(/^Rankings with no players/).tap();
     await expect(page.getByText("Texas Hold’em · Wins", { exact: true })).toBeVisible();
     await expect(page.getByText("Jade Letters · Wins", { exact: true })).toBeVisible();
+    await expect(page.getByText("Pool · Wins", { exact: true })).toBeVisible();
+    await expect(page.getByText("Craps · Wins", { exact: true })).toBeVisible();
+    for (const [id, name] of [["pool", "Pool"], ["craps", "Craps"]]) {
+      const selected = receive(page, url(`api/leaderboards?game=${id}&metric=wins`), "GET");
+      await game.selectOption(id);
+      expect(await body(await selected)).toEqual({ game: id, metric: "wins", players: [] });
+      await expect(page.getByRole("heading", { name: `${name} · Wins`, exact: true })).toBeVisible();
+    }
 
     await game.selectOption("sudoku");
     await expect(page.getByRole("heading", { name: "Sudoku · Wins" })).toBeVisible();
@@ -1144,6 +1256,8 @@ test.describe("mounted watch and stats", () => {
     expect(leaderboardRequests).toEqual([
       `GET ${url("api/leaderboards?game=chess&metric=elo")}`,
       `GET ${url("api/leaderboards/all")}`,
+      `GET ${url("api/leaderboards?game=pool&metric=wins")}`,
+      `GET ${url("api/leaderboards?game=craps&metric=wins")}`,
       `GET ${url("api/leaderboards?game=sudoku&metric=wins")}`,
     ]);
     expect(await context.cookies()).toEqual([]);

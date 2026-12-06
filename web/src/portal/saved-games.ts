@@ -5,14 +5,16 @@ import { catalog, isBoardId } from "./catalog";
 import type { GameId } from "./catalog";
 import { Confirmation } from "./confirm";
 import { button, el, link, text } from "./dom";
+import { poolVariants, type PoolVariant } from "./games/pool-types";
 import { isInviteTable, openAcceptedTable } from "./invite-handoff";
 import type { InviteTable } from "./invite-handoff";
 
 const seated = { holdem: "poker", "word-tiles": "words", farkle: "farkle", backgammon: "backgammon",
-  "big-two": "big-two", "koi-koi": "koi-koi", "jade-harbors": "jade-harbors", conquest: "conquest" } as const;
+  "big-two": "big-two", "koi-koi": "koi-koi", "jade-harbors": "jade-harbors", conquest: "conquest", pool: "pool", craps: "craps" } as const;
 type Target = InviteTable | { game: "solitaire" | "sudoku"; tableId: null };
 type Save = Target & { variant: string | null; players: number | null; botDifficulty?: BotDifficulty; canStartFresh: boolean };
 type FreshTable = Pick<Table, "id" | "status" | "seat" | "seats">;
+type SeatedFreshTable = FreshTable & { variant?: PoolVariant };
 type Row = { game: GameId; note: string; resume: HTMLElement; fresh?: HTMLElement };
 const changed = "This save changed or is no longer available. Continue to check it, or reload the list.";
 const cannotOpen = "Couldn’t open the exact saved table. Allow session storage and try again.";
@@ -28,15 +30,17 @@ function readSave(value: unknown): Save | undefined {
   }
   else return;
   const variant = typeof raw.variant === "string" && raw.variant.length <= 64 ? raw.variant : null;
-  const maxPlayers = target.game === "holdem" ? 8 : 6;
+  const felt = target.game === "pool" || target.game === "craps";
+  const maxPlayers = target.game === "craps" ? 12 : target.game === "pool" ? 4 : target.game === "holdem" ? 8 : 6;
   const players = typeof raw.players === "number" && Number.isInteger(raw.players) &&
-    raw.players >= 2 && raw.players <= maxPlayers ? raw.players : null;
+    raw.players >= (felt ? 1 : 2) && raw.players <= maxPlayers ? raw.players : null;
   const difficulty = raw.botDifficulty;
   const botDifficulty = difficulty === "easy" || difficulty === "standard" || difficulty === "hard" ? difficulty : undefined;
   return {
     ...target, variant, players, botDifficulty,
     canStartFresh: raw.canStartFresh === true && (target.game === "mahjong" ||
-      (target.tableId === null ? !!variant : !!players && (!isBoardId(target.game) || !!variant))),
+      (target.tableId === null ? !!variant : !!players && (target.game === "pool" ?
+        poolVariants.some(([id]) => id === variant) : !isBoardId(target.game) || !!variant))),
   };
 }
 
@@ -108,14 +112,17 @@ export async function showSaves(mount: string, before: HTMLElement, values: unkn
         destination = { game: save.game, tableId: fresh.id };
       } else {
         const endpoint = `api/${seated[save.game]}/tables`;
-        const prior = await json<FreshTable>(`${endpoint}/${encodeURIComponent(save.tableId)}`);
-        if (prior.status !== "playing" || !botHost(prior, save.tableId, save.players)) {
+        const prior = await json<SeatedFreshTable>(`${endpoint}/${encodeURIComponent(save.tableId)}`);
+        const variant = save.game === "pool" ? prior.variant : undefined;
+        if (prior.status !== "playing" || !botHost(prior, save.tableId, save.players) ||
+            save.game === "pool" && variant !== save.variant) {
           text(notice, changed);
           return;
         }
         writing = true;
-        const fresh = await json<FreshTable>(endpoint, "POST", { players: prior.seats.length, bots: true });
-        if (fresh.id === prior.id || !botHost(fresh, fresh.id, save.players)) throw new Error();
+        const fresh = await json<SeatedFreshTable>(endpoint, "POST", { players: prior.seats.length, bots: prior.seats.length > 1, variant });
+        if (fresh.id === prior.id || !botHost(fresh, fresh.id, save.players) ||
+            save.game === "pool" && fresh.variant !== variant) throw new Error();
         destination = { game: save.game, tableId: fresh.id };
       }
       openAcceptedTable(mount, destination);
@@ -136,13 +143,13 @@ export async function showSaves(mount: string, before: HTMLElement, values: unkn
     const resume = save.tableId !== null ? button("Continue", "button primary", () => navigate(save)) :
       link("Continue", `${mount}${save.game}/`, "button primary");
     resume.setAttribute("aria-label", `Continue ${title}`);
-    const note = save.tableId !== null ? save.canStartFresh ? "Bot table" : "Saved seat" : "Saved solo game";
+    const note = save.tableId === null || save.players === 1 ? "Saved solo game" : save.canStartFresh ? "Bot table" : "Saved seat";
     let fresh: HTMLButtonElement | undefined;
     if (save.canStartFresh) {
       const summary = save.game === "mahjong" ?
         "This keeps the same bots, settings and table total, but resets the match score. If the seat is open in another tab, you’ll take it over." :
         save.tableId === null ? `Starting again replaces your saved ${title} game.` :
-          "Create another bot table with the same settings. Your previous table won’t be closed or changed.";
+          `Create another ${save.players === 1 ? "solo game" : "bot table"} with the same settings. Your previous table won’t be closed or changed.`;
       fresh = button("Start fresh", "button secondary", () => {
         if (!busy) confirmations.show("Start fresh", summary, fresh!, () => void start(save));
       });

@@ -162,6 +162,11 @@ if ! docker exec "$container" cat /app/licenses/SCOWL-2020.12.07.txt \
   echo "Missing or changed SCOWL notice: /app/licenses/SCOWL-2020.12.07.txt" >&2
   exit 1
 fi
+if ! docker exec "$container" cat /app/licenses/Pooltool-NOTICE.txt \
+    | cmp -s scripts/licenses/Pooltool-NOTICE.txt -; then
+  echo "Missing or changed Pooltool notice: /app/licenses/Pooltool-NOTICE.txt" >&2
+  exit 1
+fi
 node scripts/smoke-portal.mjs seed "$origin/portal/" "$version" "$revision" "$work/guest-portal.json"
 portal_log=$(docker logs "$container" 2>&1)
 if grep -F 'Stockfish unavailable:' <<< "$portal_log"; then

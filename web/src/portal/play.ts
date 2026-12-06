@@ -15,6 +15,8 @@ const loaders = {
   "koi-koi": () => import("./games/koi-koi"),
   "jade-harbors": () => import("./games/jade-harbors"),
   conquest: () => import("./games/conquest"),
+  pool: () => import("./games/pool"),
+  craps: () => import("./games/craps"),
   "lantern-run": () => import("./games/lantern-run"),
 } satisfies Record<ExpansionId | "lantern-run", () => Promise<{ mount(host: PortalHost): void }>>;
 

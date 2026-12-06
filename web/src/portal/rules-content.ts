@@ -12,6 +12,32 @@ export type RuleGuide = {
 };
 
 export const guides: Record<RuleId, RuleGuide> = {
+  pool: {
+    goal: "Clear your group and call the 8-ball pocket, or legally pocket the 9-ball.",
+    sections: [
+      { heading: "Taking a shot", paragraphs: [
+        "Tap the felt to aim, or use the aim controls. Choose power, then shoot. Pocket an eligible ball to keep your turn. A scratch, no contact, hitting the wrong ball first, or no rail after contact without a pocket is a foul. The next player can place the cue ball on clear felt.",
+      ] },
+      { heading: "8-ball and 9-ball", bullets: [
+        "In 8-ball, after the break a legal pocket can assign solids and stripes. Clear your group, then call a pocket for the 8. Pocketing the 8 early, in the wrong pocket, or on a foul loses the rack.",
+        "In 9-ball, hit the lowest remaining number first. A legal combination can win by pocketing the 9. On a foul the 9 returns to the table if pocketed.",
+        "Play solo for practice, or share two to four seats. Players alternate between the two sides in shared play. These are Jade Court house rules.",
+      ] },
+    ],
+  },
+  craps: {
+    goal: "Finish with the largest stack after 12 rounds. Play chips have no cash value.",
+    sections: [
+      { heading: "Choose your line", paragraphs: [
+        "Each seat starts with 100 play chips. Choose Pass, Don’t Pass, or sit out when it’s your turn. Once everyone decides, any seated player can roll for the shooter. Only the server determines the two dice.",
+      ] },
+      { heading: "Come-out and point", bullets: [
+        "On the come-out, 7 or 11 wins Pass, 2 or 3 wins Don’t Pass, and 12 loses Pass but pushes Don’t Pass (returns the stake). Any other total becomes the point.",
+        "After a point is set, rolling it again wins Pass; rolling 7 first wins Don’t Pass and moves the shooter. Other rolls leave the point and line commitments in play. A win returns the stake plus the same number of play chips.",
+        "This table uses only the two line choices. There are no odds, side bets, buy-ins, or payments. Tied leaders share the win.",
+      ] },
+    ],
+  },
   mahjong: {
     goal: "Complete a winning hand (Hu), on your own draw or by claiming another player's tile. Points from each hand add to your match total.",
     sections: [

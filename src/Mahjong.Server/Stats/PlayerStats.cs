@@ -122,9 +122,10 @@ internal static class PlayerStats
             {
                 var totals = await TotalsAsync(db, unit.Game, player, stop);
                 totals.Completed++;
-                if (result.Winners.Length == 0) totals.Draws++;
-                else if (result.Winners.Contains(seat)) totals.Wins++;
-                else if (result.Losers is null || result.Losers.Contains(seat)) totals.Losses++;
+                if (result.Winners.Contains(seat)) totals.Wins++;
+                else if (result.Losers?.Contains(seat) == true) totals.Losses++;
+                else if (result.Winners.Length == 0) totals.Draws++;
+                else if (result.Losers is null) totals.Losses++;
             }
             db.PlayerStatUnits.Remove(participation);
         }

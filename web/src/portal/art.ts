@@ -1,3 +1,4 @@
+import "./pieces.css";
 import type { GameId } from "./catalog";
 import { catalogPreview } from "./catalog-art";
 import { el, svg } from "./dom";

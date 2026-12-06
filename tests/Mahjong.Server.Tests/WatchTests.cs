@@ -474,7 +474,9 @@ public sealed partial class WatchTests
             ("koi-koi", "koi-koi", 2, "phase dealerSeat round totalRounds matchWinnerSeat field drawnCard seats result", "field"),
             ("farkle", "farkle", 2, "phase scores dice kept diceToRoll turnPoints winners", "scores"),
             ("backgammon", "backgammon", 2, "points bar off dice remaining openingRoll winner", "points"),
-            ("conquest", "conquest", 2, "phase turn winnerSeat endReason regions territories seats", "territories")
+            ("conquest", "conquest", 2, "phase turn winnerSeat endReason regions territories seats", "territories"),
+            ("pool", "pool", 2, "variant turnSeat seats ballInHand balls targetBall winners finished shotNumber foul motion", "balls"),
+            ("craps", "craps", 2, "phase round totalRounds shooter turnSeat point dice rollNumber seats winners lastResult", "seats")
         })
         {
             var api = "/api/" + adapter;

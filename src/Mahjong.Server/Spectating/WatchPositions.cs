@@ -4,9 +4,11 @@ using JadeCourt.Games;
 using JadeCourt.Games.Backgammon;
 using JadeCourt.Games.BigTwo;
 using JadeCourt.Games.Conquest;
+using JadeCourt.Games.Craps;
 using JadeCourt.Games.Farkle;
 using JadeCourt.Games.Hanafuda;
 using JadeCourt.Games.Harbors;
+using JadeCourt.Games.Pool;
 using JadeCourt.Poker.Persistence;
 using JadeCourt.Words;
 using Mahjong.Rules;
@@ -29,7 +31,7 @@ internal static class WatchPositions
     {
         "holdem" => "poker",
         "word-tiles" => "words",
-        "big-two" or "jade-harbors" or "koi-koi" or "farkle" or "backgammon" or "conquest" => slug,
+        "big-two" or "jade-harbors" or "koi-koi" or "farkle" or "backgammon" or "conquest" or "pool" or "craps" => slug,
         _ => null
     };
 
@@ -106,6 +108,8 @@ internal static class WatchPositions
             "farkle" => Farkle(checkpoint),
             "backgammon" => Backgammon(checkpoint),
             "conquest" => Conquest(checkpoint),
+            "pool" => Pool(checkpoint),
+            "craps" => Craps(checkpoint),
             _ => throw new InvalidDataException()
         };
         return new(slug, table.Revision, table.Status, seats, table.Status == "playing" ? turnSeat : null, position);
@@ -226,6 +230,36 @@ internal static class WatchPositions
                 site.Id, site.Name, site.Region, site.X, site.Y, site.Seat, site.Troops, site.Neighbors
             }).ToArray(),
             seats = view.Seats.Select(chair => new { chair.Seat, chair.Territories, chair.Troops, chair.Eliminated }).ToArray()
+        });
+    }
+
+    private static (int?, object) Pool(string checkpoint)
+    {
+        var view = PoolGame.View(checkpoint);
+        return (view.TurnSeat, new
+        {
+            view.Variant, view.TurnSeat, view.BallInHand, view.Balls, view.TargetBall, view.Winners, view.Finished,
+            view.ShotNumber, view.Foul, view.Motion,
+            seats = view.Seats.Select(chair => new { chair.Seat, chair.Side, chair.Group }).ToArray()
+        });
+    }
+
+    private static (int?, object) Craps(string checkpoint)
+    {
+        var view = CrapsGame.View(checkpoint);
+        return (view.TurnSeat, new
+        {
+            view.Phase, view.Round, view.TotalRounds, view.Shooter, view.TurnSeat, view.Point, view.Dice,
+            view.RollNumber, view.Winners,
+            seats = view.Seats.Select(chair => new { chair.Seat, chair.Stack, chair.Bet, chair.Stake, chair.Decided }).ToArray(),
+            lastResult = view.LastResult is not { } result ? null : new
+            {
+                result.Round, result.Shooter, result.RollNumber, result.Dice, result.Total, result.Point, result.Outcome, result.Reason,
+                seats = result.Seats.Select(chair => new
+                {
+                    chair.Seat, chair.Bet, chair.Stake, chair.Outcome, chair.Returned, chair.Net, chair.Stack
+                }).ToArray()
+            }
         });
     }
 }

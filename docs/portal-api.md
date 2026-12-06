@@ -8,6 +8,7 @@ Set `GamePortal__Enabled=true` to enable the game APIs and portal shell (the nat
 `/portal/word-tiles/`, `/portal/farkle/`, `/portal/backgammon/`, `/portal/lantern-run/`, `/portal/seal-dash/`,
 `/portal/xiangqi/`, `/portal/gomoku/`, `/portal/mahjong-solitaire/`, `/portal/big-two/`,
 `/portal/koi-koi/`, `/portal/nonograms/`, `/portal/jade-harbors/`, `/portal/minesweeper/`, `/portal/conquest/`,
+`/portal/pool/`, `/portal/craps/`,
 the Daily Court feature at `/portal/daily-court/`, and the public Rules reader at
 `/portal/rules/`. `/portal/mahjong/` and
 its nested SPA routes serve the existing Changsha Mahjong client. The bare routes return
@@ -150,7 +151,7 @@ WebSocket `sync`; the list does not authorize a new membership or any write.
 | Game | Target and setup fields | When `canStartFresh` is true |
 | --- | --- | --- |
 | Shared boards | Catalog game ID, `tableId`, `variant`, `players`, and `botDifficulty` only for bot Chess (`standard` by default). | The guest owns the bot table. Creating another with those options preserves the prior table. |
-| Seated games | Catalog slug (`holdem`, `word-tiles`, `farkle`, `backgammon`, `big-two`, `koi-koi`, `jade-harbors`, or `conquest`), `tableId` and `players`. | The guest owns the bot table. Create another for the same player count; the prior table is unchanged. |
+| Seated games | Catalog slug (`holdem`, `word-tiles`, `farkle`, `backgammon`, `big-two`, `koi-koi`, `jade-harbors`, `conquest`, `pool`, or `craps`), `tableId`, `players`, and `variant` for Pool only. | The guest owns the bot table or a one-seat Pool or Craps table. Create another with the same options; one-seat tables use `bots: false`. The prior table is unchanged. |
 | Solitaire and Sudoku | `solitaire` or `sudoku` and the saved `variant`; `tableId` is `null`. | The guest has a save. Starting that variant through the existing endpoint replaces it. |
 | Changsha Mahjong | `mahjong` and the durable member's `tableId` (room ID); other setup fields are `null`. | The member is the room host with exactly three bots, and the room is `playing`, `betweenHands`, or `complete`. Restart in place only after normal WebSocket attachment, using `restartMatch` with the current room revision. |
 
@@ -237,7 +238,7 @@ invitation to the sender's open rated Chess table also includes `rated: true` fo
 sender and recipient only.
 
 `game` is one of `mahjong`, `chess`, `go`, `reversi`, `checkers`, `chinese-checkers`,
-`xiangqi`, `gomoku`, `holdem`, `word-tiles`, `farkle`, `backgammon`, `big-two`, `koi-koi`, `jade-harbors`, or `conquest`
+`xiangqi`, `gomoku`, `holdem`, `word-tiles`, `farkle`, `backgammon`, `big-two`, `koi-koi`, `jade-harbors`, `conquest`, `pool`, or `craps`
 (the existing HTTP paths for Hold'em and Word Tiles are still `/api/poker` and `/api/words`). Send uses the sender's own
 waiting table ID: the sender must be seated, or be the current host for Mahjong, and
 there must be an open human seat. Sending does not reserve a seat. An identical pending
@@ -406,9 +407,9 @@ toward those limits.
 
 All seated adapters accept the shared [visibility and join-by-ID contract](#public-tables).
 
-Hold’em, Jade Letters, Farkle, Backgammon, Big Two, Koi-Koi, Jade Harbors, and Conquest
+Hold’em, Jade Letters, Farkle, Backgammon, Big Two, Koi-Koi, Jade Harbors, Conquest, Pool, and Craps
 support `POST /api/{game}/tables/{id}/exit`, where `{game}` is the API path
-(`poker`, `words`, `farkle`, `backgammon`, `big-two`, `koi-koi`, `jade-harbors`, or `conquest`).
+(`poker`, `words`, `farkle`, `backgammon`, `big-two`, `koi-koi`, `jade-harbors`, `conquest`, `pool`, or `craps`).
 Send `{revision, nextHostSeat?}`. Success returns only the new `{revision}`.
 The caller loses membership and can no longer resume or read the player's view.
 
@@ -453,6 +454,74 @@ include `illegal_action`, `not_your_turn`, `hand_finished` (deal the next hand),
 (400); auth, member lookup, stale revision, and busy errors match boards. Waiting tables
 expire after 24 hours, playing tables after seven days, and closed or finished tables
 after 24 hours. Terminal tables cannot be resumed and do not count toward active limits.
+
+## Pool and play-chip Craps
+
+The `pool/` and `craps/` pages and `/api/pool` and `/api/craps` routes are
+portal-only, relative to the configured mount. Start a guest session with
+`POST /api/guest` if needed; no account is required. The shared seated cookie,
+same-origin checks, quotas, expiries, and [table exits](#seated-table-exits)
+apply. Both games are points-only: Craps play chips have no cash value and
+there are no purchases, payouts outside the match, transfers, or payments.
+
+| Method and path | Request → result |
+| --- | --- |
+| `POST /api/pool/tables` | `{players, bots, visibility?, variant?}`, with 1–4 seats. `variant` is `"eight-ball"` (default if omitted) or `"nine-ball"`. |
+| `POST /api/craps/tables` | `{players, bots, visibility?}`, with 1–12 seats. |
+| `POST /api/{pool\|craps}/join` | Exactly `{invite}` or public `{tableId}`. A retry as an existing member returns the current table. |
+| `GET /api/{pool\|craps}/tables/{id}` | A member's current committed view. |
+| `GET /api/{pool\|craps}/resume` | `{tableId}` for the caller's latest resumable table, or `null`. |
+| `POST /api/{pool\|craps}/tables/{id}/actions` | Exactly `{revision, action}`; see below. |
+
+`players: 1` requires `bots: false` and starts immediately, without a seat
+invite. With more seats, `bots: true` fills the other seats at creation;
+otherwise the table waits for every seat to fill. Only those waiting tables
+accept new members. Both games support public tables and recipient-bound
+invites. Pool alone accepts `variant`; an explicit `null`, an unknown value
+or a variant on another seated game's create request returns `invalid_request`.
+Pool persists the mode while waiting and throughout play, including in its
+[Continue playing](#continue-playing) entry.
+
+Responses have the standard seated envelope
+`{id, revision, status, seat, hostSeat, seats, invite, position, endReason?, defaultNextHostSeat?}`.
+Pool also includes top-level `variant` for waiting and dealt tables. A waiting
+table has `position: null`. Use the **outer** `revision` when writing,
+and reload the same table after `409 stale_room`. Invalid bodies (including
+unknown or duplicate fields) return `400 invalid_request`; a shot or bet
+by the wrong current player returns `400 not_your_turn`, and an action blocked
+by the game rules returns `400 illegal_action`. Neither game has a `/next` route.
+
+**Pool.** Send `action: {kind:"shoot",angle,power,cueX?,cueY?,pocket?}`.
+`angle` is a finite angle in radians in `[0, 2π)`, and `power` is a finite
+number in `(0, 1]`. Supply both cue coordinates as finite numbers or omit
+both. Placement is optional and is legal only with ball in hand, within the
+play surface and clear of other balls and pockets. Call a `pocket` (integer
+0–5) when shooting for the 8-ball in eight-ball, and omit it otherwise.
+See the [Pool rules](pool-rules.md) for table geometry and target rules.
+The projection contains `variant`, `turnSeat`, `seats:[{seat,side,group}]`,
+`ballInHand`, `balls:[{id,x,y,pocketed}]`, `targetBall`, `winners`, `finished`,
+`shotNumber`, `foul`, and `motion`. `motion` is `null` before the first shot
+and otherwise contains `{frameMs,frames}` for the latest committed shot.
+Each frame is an array of ball positions in the same format as `balls`;
+the final frame matches those committed positions.
+
+An accepted shoot response alone includes `actionMotion:{fromShotNumber,frameMs,frames}`
+for the caller's actual shot, where `fromShotNumber` is the shot count
+before the action. That trace can end at an intermediate position if bots
+reply; the response's `position` is always the authoritative final position.
+Do not treat the two traces as a continuous replay when other shots intervened.
+Reads, watches and retries do not run bots or return the action-only trace.
+
+**Craps.** During betting send `action: {kind:"pass",amount}`,
+`{kind:"dont-pass",amount}`, or `{kind:"skip"}` for the current bettor. `amount`
+is a positive whole number of the seat's available play chips; other actions
+take no amount. Bots make only their pending bets. Once betting closes,
+any seated human can send `action: {kind:"roll"}`, whether or not they are
+the shooter. Each accepted roll commits one independently generated pair of
+server dice; client-supplied dice and seeds are invalid. Any ensuing bot bets
+can commit in the same revision, but no bot rolls automatically.
+See [Craps rules and the snapshot contract](craps-rules.md#snapshot-contract) for
+the exact position fields and the recap of the latest settlement.
 
 ## Jade Letters
 

@@ -741,12 +741,55 @@ export async function playExpansion(call, guests) {
   const bigTwo = await seedBigTwo(call, guests);
   const harbors = await seedHarbors(call, guests);
   const conquest = await seedConquest(call, guests);
+  const felt = await seedFeltGames(call, guests);
   console.log('Played private Hold’em and Jade Letters with different guests and bots; drew one Solitaire card and marked a unique Sudoku.');
   console.log('Played Farkle and Backgammon against bots and invited guests; rejected client dice and unauthorized or stale writes.');
   console.log('Played a legal Big Two turn with three bots and verified the guest-only hand.');
   console.log('Completed Jade Harbors setup with two bots and verified a server roll, guest holdings, and public totals.');
   console.log('Played Conquest with a bot and verified the committed deployment and server-rolled battle.');
-  return { poker, words, solo, farkle, backgammon, bigTwo, harbors, conquest };
+  return { poker, words, solo, farkle, backgammon, bigTwo, harbors, conquest, felt };
+}
+
+async function seedFeltGames(call, { host, visitor, outsider }) {
+  const practice = await call('api/pool/tables', {
+    cookie: outsider, body: { players: 1, bots: false, variant: 'nine-ball' },
+  });
+  assert.deepEqual([practice.status, practice.invite, practice.position.variant, practice.position.balls.length],
+    ['playing', null, 'nine-ball', 10], 'Solo nine-ball must start without reserving any opponent seat');
+  const shot = await act(call, 'pool', practice, outsider, { kind: 'shoot', angle: 0, power: 1 });
+  assert.equal(shot.position.shotNumber, 1, 'Pool must commit the shot');
+  assert.notDeepEqual(shot.position.balls, practice.position.balls, 'Pool must resolve a real strike');
+  assert.deepEqual(shot.position.motion.frames.at(-1), shot.position.balls,
+    'The Pool shot trace must end on the committed table');
+  assert.deepEqual(shot.actionMotion,
+    { fromShotNumber: practice.position.shotNumber, ...shot.position.motion },
+    'The Pool response must attach the actual shot trace to the preceding position');
+
+  const teams = await call('api/pool/tables', { cookie: host, body: { players: 4, bots: true, variant: 'eight-ball' } });
+  assert.deepEqual(teams.seats.map(seat => seat.bot), [false, true, true, true], 'Pool must fill the other three seats');
+  assert.deepEqual([teams.position.variant, teams.position.balls.length], ['eight-ball', 16]);
+  assert.deepEqual(teams.position.seats.map(seat => seat.side), [0, 1, 0, 1], 'Four-seat Pool must assign two sides');
+
+  const diceTable = await createTable(call, 'craps', visitor, true, 12);
+  assert.deepEqual(diceTable.seats.map(seat => seat.bot), [false, ...Array(11).fill(true)], 'Craps must fill eleven bot seats');
+  assert.deepEqual([diceTable.status, diceTable.position.phase, diceTable.position.turnSeat, diceTable.position.dice],
+    ['playing', 'betting', 0, []], 'Craps must wait for the real player without rolling ahead');
+  const bet = await act(call, 'craps', diceTable, visitor, { kind: 'pass', amount: 10 });
+  assert.equal(bet.position.phase, 'rolling', 'The bots must commit their choices before the dice can roll');
+  assert.equal(bet.position.seats[0].stake, 10, 'The human’s committed chips must stay at the table');
+  await call(`${tablePath('craps', bet)}/actions`, {
+    cookie: visitor, body: { revision: bet.revision, action: { kind: 'roll', dice: [6, 6] } },
+    status: 400, error: 'invalid_request',
+  });
+  const rolled = await act(call, 'craps', bet, visitor, { kind: 'roll' });
+  assert.deepEqual([rolled.position.rollNumber, rolled.position.dice.length], [1, 2]);
+  assert(rolled.position.dice.every(face => Number.isInteger(face) && face >= 1 && face <= 6),
+    'Craps must roll two actual six-sided dice');
+  const total = rolled.position.dice[0] + rolled.position.dice[1];
+  if ([4, 5, 6, 8, 9, 10].includes(total)) assert.equal(rolled.position.point, total);
+  else assert.equal(rolled.position.lastResult.total, total);
+  console.log('Played solo nine-ball, dealt four-seat eight-ball and rolled a twelve-seat Craps table with eleven bots.');
+  return { shot, teams, rolled };
 }
 
 export async function resumeExpansion(call, { host, visitor, outsider, wordHost, diceHost }, state) {
@@ -798,4 +841,15 @@ export async function resumeExpansion(call, { host, visitor, outsider, wordHost,
     'Conquest did not restore the exact board, legal actions, and committed dice');
   await call(tablePath(conquestGame, conquest), { cookie: outsider, status: 404, error: 'room_not_found' });
   console.log('Restored Conquest with the original guest, exact board, and committed battle.');
+  const { shot, teams, rolled } = state.felt;
+  for (const [game, table, cookie, other] of [
+    ['pool', shot, outsider, visitor], ['pool', teams, host, outsider], ['craps', rolled, visitor, host],
+  ]) {
+    assert.deepEqual(await call(`api/${game}/resume`, { cookie }), { tableId: table.id });
+    const restored = await readSeat(call, game, table, cookie);
+    const { actionMotion, ...committed } = table;
+    assert.deepEqual(restored, committed, `${game} did not restore the committed position`);
+    await call(tablePath(game, table), { cookie: other, status: 404, error: 'room_not_found' });
+  }
+  console.log('Restored Pool and Craps with the original guests, ball positions, and dice.');
 }

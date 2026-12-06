@@ -16,7 +16,7 @@ const { origin, pathname } = app;
 const mount = pathname.slice(0, -1);
 const extraClientRoutes = [
   'holdem', 'solitaire', 'sudoku', 'word-tiles', 'farkle', 'backgammon', 'lantern-run', 'seal-dash', 'mahjong-solitaire', 'big-two',
-  'daily-court', 'koi-koi', 'nonograms', 'jade-harbors', 'minesweeper', 'conquest',
+  'daily-court', 'koi-koi', 'nonograms', 'jade-harbors', 'minesweeper', 'conquest', 'pool', 'craps',
   'watch', 'stats', 'leaderboards', 'rules',
 ];
 const newBoards = { xiangqi: 'standard', gomoku: 'freestyle' };
@@ -123,7 +123,7 @@ async function checkApplication() {
   assert(isDeepStrictEqual(leaderboard, { game: 'chess', metric: 'elo', players: [] }),
     'Public Chess Elo leaderboard must not contain players in the smoke data');
   const allGames = [...games.map(game => game.id), 'mahjong', 'holdem', 'word-tiles', 'farkle', 'backgammon', 'big-two',
-    'koi-koi', 'jade-harbors', 'conquest', 'solitaire', 'sudoku'];
+    'koi-koi', 'jade-harbors', 'conquest', 'solitaire', 'sudoku', 'pool', 'craps'];
   const { boards } = await jsonWithoutSetCookie('api/leaderboards/all');
   const standingsKey = ({ game, metric }) => `${game}:${metric}`;
   assert.deepEqual(boards.map(standingsKey).sort(),

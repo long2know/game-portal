@@ -12,7 +12,7 @@ internal static class StatsApi
     private static readonly HashSet<string> OtherGames = new(StringComparer.Ordinal)
     {
         "mahjong", "holdem", "word-tiles", "farkle", "backgammon", "big-two", "koi-koi",
-        "jade-harbors", "conquest", "solitaire", "sudoku"
+        "jade-harbors", "conquest", "pool", "craps", "solitaire", "sudoku"
     };
 
     private sealed record Visibility(bool Published);

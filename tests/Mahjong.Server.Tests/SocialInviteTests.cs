@@ -234,6 +234,7 @@ public sealed class SocialInviteTests
     [InlineData("word-tiles", null, 2, "words")]
     [InlineData("farkle", null, 2, "farkle")]
     [InlineData("backgammon", null, 2, "backgammon")]
+    [InlineData("craps", null, 2, "craps")]
     public async Task AcceptReallySeatsForEveryBoardAndSeatedRoute(string game, string? variant, int players, string endpoint)
     {
         await using var server = PortalServer();

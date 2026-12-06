@@ -1,5 +1,5 @@
 export const boardIds = ["chess", "go", "reversi", "checkers", "chinese-checkers", "xiangqi", "gomoku"] as const;
-const expansionIds = ["holdem", "solitaire", "sudoku", "word-tiles", "farkle", "backgammon", "big-two", "koi-koi", "jade-harbors", "conquest"] as const;
+const expansionIds = ["holdem", "solitaire", "sudoku", "word-tiles", "farkle", "backgammon", "big-two", "koi-koi", "jade-harbors", "conquest", "pool", "craps"] as const;
 const localIds = ["mahjong-solitaire", "nonograms", "minesweeper", "seal-dash"] as const;
 export type BoardId = typeof boardIds[number];
 export type ExpansionId = typeof expansionIds[number];
@@ -105,6 +105,14 @@ export const catalog: Record<GameId, { name: string; seats: string; description:
   conquest: {
     name: "Conquest", seats: "2–6 players · Territory strategy",
     description: "Deploy troops, roll for contested borders, and capture the chart.",
+  },
+  pool: {
+    name: "Pool", seats: "1–4 players · 8-ball or 9-ball",
+    description: "Break the rack, aim your cue, and run the table.",
+  },
+  craps: {
+    name: "Craps", seats: "1–12 players · Play chips",
+    description: "Call Pass or Don’t Pass, then roll for the point.",
   },
 };
 

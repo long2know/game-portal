@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using JadeCourt.Games.Pool;
 using Mahjong.Rules;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -186,12 +187,74 @@ public sealed class PlayerStatsTests
             var result = grouped.GetProperty("boards").EnumerateArray()
                 .ToDictionary(board => (Game: board.Text("game"), Metric: board.Text("metric")));
             Assert.Equal(("chess", "elo"), Assert.Single(result.Keys, key => key.Metric != "wins"));
-            Assert.Equal(new[] { "backgammon", "big-two", "checkers", "chess", "chinese-checkers", "conquest", "farkle", "go",
-                "gomoku", "holdem", "jade-harbors", "koi-koi", "mahjong", "reversi", "solitaire", "sudoku", "word-tiles", "xiangqi" },
+            Assert.Equal(new[] { "backgammon", "big-two", "checkers", "chess", "chinese-checkers", "conquest", "craps", "farkle", "go",
+                "gomoku", "holdem", "jade-harbors", "koi-koi", "mahjong", "pool", "reversi", "solitaire", "sudoku", "word-tiles", "xiangqi" },
                 result.Keys.Where(key => key.Metric == "wins").Select(key => key.Game).Order(StringComparer.Ordinal));
             Assert.All(result.Values, board => Fields(board, "game", "metric", "players"));
             return result;
         }
+    }
+
+    [AccountTestMail.LinuxFact]
+    public async Task PoolPracticeLossRecordsACompletionAndAnUnfinishedCrapsRoundDoesNot()
+    {
+        await using var server = AccountTestMail.Configure(new Kestrel()
+            .WithSetting("BASE_URL", Mount).WithSetting("GamePortal__Enabled", "true"));
+        server.WithSetting("GamePortal__DataDirectory", server.DataDirectory);
+        await server.StartAsync();
+        var player = await Account(server, "Practice player", "felt-stats@example.test", publishStats: true);
+        var pool = await Post(player, "/api/pool/tables", new { players = 1, bots = false });
+        var poolId = pool.Text("id");
+        var actions = "/api/pool/tables/" + poolId + "/actions";
+        Score(await Read(player, Stats), "pool", 1, 0, 0, 0, 0);
+
+        // Stage a real saved rack before a losing stroke without relying on the host's randomized rack.
+        var checkpoint = PoolGame.Start("eight-ball", 1, 15);
+        PoolShot losingShot = default;
+        var finished = false;
+        for (var turn = 0; turn < 120; turn++)
+        {
+            var shot = PoolGame.Bot(checkpoint);
+            if (shot.Pocket is int pocket) shot = shot with { Pocket = (pocket + 1) % 6 };
+            var next = PoolGame.Shoot(checkpoint, 0, shot);
+            var view = PoolGame.View(next);
+            if (view.Finished)
+            {
+                Assert.Empty(view.Winners);
+                losingShot = shot;
+                finished = true;
+                break;
+            }
+            checkpoint = next;
+        }
+        Assert.True(finished, "The seeded practice setup must reach a losing stroke.");
+        await server.StopAsync();
+        await Sql(server, "UPDATE SeatedTables SET Checkpoint=$checkpoint WHERE Id=$id", ("$checkpoint", checkpoint), ("$id", poolId));
+        await server.StartAsync();
+        var action = new Dictionary<string, object>
+        {
+            ["kind"] = "shoot", ["angle"] = losingShot.Angle, ["power"] = losingShot.Power
+        };
+        if (losingShot.CueX is double x) action["cueX"] = x;
+        if (losingShot.CueY is double y) action["cueY"] = y;
+        if (losingShot.Pocket is int call) action["pocket"] = call;
+        var lost = await Post(player, actions, new { revision = Revision(pool), action });
+        Assert.Equal("finished", lost.Text("status"));
+        Assert.Empty(lost.At("position", "winners").EnumerateArray());
+        await Fault(player.Request(HttpMethod.Post, actions, new { revision = Revision(pool), action }), HttpStatusCode.Conflict, "stale_room");
+        Score(await Read(player, Stats), "pool", 1, 1, 0, 1, 0);
+        var viewer = new User(server, Mount);
+        var row = Assert.Single((await Read(viewer, "/api/leaderboards?game=pool")).GetProperty("players").EnumerateArray());
+        Assert.Equal(("Practice player", 1, 1), (row.Text("displayName"),
+            row.GetProperty("completed").GetInt32(), row.GetProperty("losses").GetInt32()));
+
+        var craps = await Post(player, "/api/craps/tables", new { players = 1, bots = false });
+        var crapsPath = "/api/craps/tables/" + craps.Text("id");
+        var bettingClosed = await Post(player, crapsPath + "/actions", new { revision = Revision(craps), action = new { kind = "skip" } });
+        var rolled = await Post(player, crapsPath + "/actions", new { revision = Revision(bettingClosed), action = new { kind = "roll" } });
+        Assert.Equal(1, rolled.At("position", "rollNumber").GetInt32());
+        Score(await Read(player, Stats), "craps", 1, 0, 0, 0, 0);
+        Assert.Empty((await Read(viewer, "/api/leaderboards?game=craps")).GetProperty("players").EnumerateArray());
     }
 
     [AccountTestMail.LinuxFact]

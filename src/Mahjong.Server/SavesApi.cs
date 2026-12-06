@@ -19,7 +19,9 @@ internal static class SavesApi
         [BigTwoRules.Game.Game] = "big-two",
         [KoiKoiRules.Game.Game] = "koi-koi",
         [HarborsRules.Game.Game] = "jade-harbors",
-        [ConquestRules.Game.Game] = "conquest"
+        [ConquestRules.Game.Game] = "conquest",
+        [PoolRules.Game.Game] = "pool",
+        [CrapsRules.Game.Game] = "craps"
     };
     private static readonly string[] SeatedGames = [.. SeatedSlugs.Keys];
 
@@ -46,7 +48,11 @@ internal static class SavesApi
             }).ToArrayAsync(stop);
         var seated = await SeatedPersistence.ResumableMemberships(db, guest, now)
             .Where(m => SeatedGames.Contains(m.Table.Game))
-            .Select(m => new { m.Table.Game, m.TableId, m.Table.Players, CanStartFresh = m.Seat == 0 && m.Table.Bots })
+            .Select(m => new
+            {
+                m.Table.Game, m.TableId, m.Table.Variant, m.Table.Players,
+                CanStartFresh = m.Seat == 0 && (m.Table.Bots || m.Table.Players == 1)
+            })
             .ToArrayAsync(stop);
         var solo = await db.SoloSaves.AsNoTracking()
             .Where(s => s.GuestId == guest && (s.Game == "solitaire" || s.Game == "sudoku"))
@@ -56,7 +62,7 @@ internal static class SavesApi
             .Select(table => new SaveTarget(table.Game, table.TableId, table.Variant, table.Players,
                 BoardTables.Difficulty(table.Game, table.CanStartFresh, table.BotDifficulty), table.CanStartFresh)).ToList();
         saves.AddRange(seated.DistinctBy(table => table.Game)
-            .Select(table => new SaveTarget(SeatedSlugs[table.Game], table.TableId, null, table.Players, null, table.CanStartFresh)));
+            .Select(table => new SaveTarget(SeatedSlugs[table.Game], table.TableId, table.Variant, table.Players, null, table.CanStartFresh)));
         saves.AddRange(solo.Select(save => new SaveTarget(save.Game, null, save.Variant, null, null, true)));
         if (await Rooms.ResumeTargetAsync(db, guest, now, stop) is { } room)
             saves.Add(new("mahjong", room.RoomId, null, null, null, room.CanStartFresh));

@@ -31,7 +31,8 @@ public sealed partial class WatchTests
         foreach (var (game, adapter, players) in new (string, string, int)[]
         {
             ("holdem", "poker", 2), ("word-tiles", "words", 2), ("farkle", "farkle", 2), ("backgammon", "backgammon", 2),
-            ("big-two", "big-two", 4), ("koi-koi", "koi-koi", 2), ("jade-harbors", "jade-harbors", 3), ("conquest", "conquest", 2)
+            ("big-two", "big-two", 4), ("koi-koi", "koi-koi", 2), ("jade-harbors", "jade-harbors", 3), ("conquest", "conquest", 2),
+            ("pool", "pool", 4), ("craps", "craps", 12)
         })
         {
             var table = await Post(host, $"/api/{adapter}/tables", new { players, bots = false, visibility = "public" });
@@ -95,6 +96,8 @@ public sealed partial class WatchTests
     [Theory]
     [InlineData("chinese-checkers", "/api/board", true)]
     [InlineData("conquest", "/api/conquest", false)]
+    [InlineData("pool", "/api/pool", false)]
+    [InlineData("craps", "/api/craps", false)]
     public async Task PublicJoinChecksExactWaitingTableAndHostAcrossHandoffsAndOneRemainingSeat(
         string game, string api, bool board)
     {
@@ -232,6 +235,10 @@ public sealed partial class WatchTests
             (chess.Text("id"), chess.Text("status"), chess.GetProperty("seats")[0].Text("name")));
         Assert.Equal((seatedId, "playing", "Pre-upgrade host"),
             (words.Text("id"), words.Text("status"), words.GetProperty("seats")[0].Text("name")));
+        Assert.False(words.TryGetProperty("variant", out _));
+        var wordSave = Assert.Single((await Json(entrant.Request(HttpMethod.Get, "/api/saves"))).GetProperty("saves")
+            .EnumerateArray(), save => save.Text("game") == "word-tiles");
+        Assert.Equal(JsonValueKind.Null, wordSave.GetProperty("variant").ValueKind);
         Assert.Empty(await GroupedTables(viewer));
     }
 

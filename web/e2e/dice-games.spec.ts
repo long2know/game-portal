@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Response } from "@playwright/test";
+import type { CrapsView } from "../src/portal/games/craps-table";
 import type { MultiplayerTable } from "../src/portal/games/multiplayer";
+import type { PoolAction, PoolActionMotion, PoolVariant, PoolView } from "../src/portal/games/pool-types";
 import { fitsPhone, receive } from "./portal-support";
 
 type DiceGame = "farkle" | "backgammon";
@@ -20,8 +22,8 @@ type Backgammon = {
 const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: true });
 const point = (page: Page, index: number) => button(page, new RegExp(`^Point ${index}\\b`, "i"));
 const die = (page: Page, index: number, face: number) => button(page, `Die ${index + 1}: ${face}`);
-const api = (base: string, game: DiceGame) => new URL(`api/${game}`, base).href;
-const tableUrl = (base: string, game: DiceGame, table: { id: string }) => `${api(base, game)}/tables/${table.id}`;
+const api = (base: string, game: DiceGame | "pool" | "craps") => new URL(`api/${game}`, base).href;
+const tableUrl = (base: string, game: Parameters<typeof api>[1], table: { id: string }) => `${api(base, game)}/tables/${table.id}`;
 const status = (page: Page, text: string | RegExp) => page.getByRole("status").filter({ hasText: text });
 
 async function payload<T>(response: Response): Promise<T> {
@@ -94,6 +96,66 @@ function validDice(dice: number[], count: number) {
   for (const face of dice) expect([1, 2, 3, 4, 5, 6]).toContain(face);
 }
 
+type PoolReply = Table<PoolView> & { variant: PoolVariant; actionMotion?: PoolActionMotion };
+
+async function setupFelt(page: Page, base: string, game: "pool" | "craps") {
+  const bare = new URL(game, base);
+  bare.search = "?from=catalog";
+  await page.goto(bare.href);
+  await expect(page).toHaveURL(new URL(`${game}/?from=catalog`, base).href);
+  await expect(button(page, "Play solo")).toBeEnabled();
+}
+
+async function startFelt<P>(page: Page, base: string, game: "pool" | "craps", label: string, body: object) {
+  const pending = receive(page, `${api(base, game)}/tables`, "POST");
+  await button(page, label).tap();
+  const response = await pending;
+  expect(response.request().postDataJSON()).toEqual(body);
+  return payload<P>(response);
+}
+
+function assertShot(trace: PoolActionMotion | undefined, before: PoolView) {
+  expect(trace).toBeDefined();
+  expect(trace?.fromShotNumber).toBe(before.shotNumber);
+  expect(trace!.frameMs).toBeGreaterThan(0);
+  expect(trace!.frames.length).toBeGreaterThanOrEqual(2);
+  expect(trace!.frames.length).toBeLessThanOrEqual(40);
+  expect(trace!.frames.every(frame => frame.map(ball => ball.id).join() === before.balls.map(ball => ball.id).join())).toBe(true);
+}
+
+type ReplayProbe = Window & { poolReplayed?: boolean };
+async function observePoolReplay(page: Page) {
+  await page.addInitScript(() => {
+    new MutationObserver(records => {
+      if (records.some(({ target }) => (target as HTMLElement).hasAttribute("data-replaying")))
+        (window as ReplayProbe).poolReplayed = true;
+    }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-replaying"] });
+  });
+  return () => page.evaluate(() => (window as ReplayProbe).poolReplayed === true);
+}
+
+async function assertCrapsDice(page: Page, { dice, rollNumber }: CrapsView) {
+  const [a, b] = dice;
+  const tray = page.getByRole("img", { name: `Dice: ${a} and ${b}` });
+  validDice(dice, 2);
+  await expect(tray).toBeVisible();
+  await expect(tray.locator(".craps-die").first()).toHaveAttribute("data-face", String(a));
+  await expect(tray.locator(".craps-die").last()).toHaveAttribute("data-face", String(b));
+  for (const [i, face] of dice.entries()) {
+    const die = tray.locator(".craps-die").nth(i);
+    await expect(die.locator(`[data-up][data-value="${face}"] .craps-pip`)).toHaveCount(face);
+    const planes = await die.locator(".craps-face").evaluateAll(nodes => nodes.map(node => {
+      const plane = node as SVGGElement;
+      const { a, b, c, d } = plane.getCTM()!;
+      return { size: Math.abs(a * d - b * c), value: Number(plane.dataset.value) };
+    }).sort((a, b) => b.size - a.size));
+    expect(planes).toHaveLength(3);
+    expect(planes[0].value).toBe(face);
+    expect(planes[2].size).toBeGreaterThan(0);
+  }
+  await expect(page.locator(".craps-roll-value")).toHaveText(`Roll ${rollNumber} · ${a} + ${b} = ${a + b}`);
+}
+
 async function keep(page: Page, url: string, table: Table<Farkle>) {
   const { choices, dice, turnPoints } = table.position;
   const choice = [...choices].sort((a, b) => b.points - a.points)[0];
@@ -116,6 +178,258 @@ async function moveChecker(page: Page, url: string, table: Table<Backgammon>) {
   await expect(status(page, /Choose a highlighted destination/)).toBeVisible();
   return act(table, url, page, point(page, move!.to), { kind: "move", ...move });
 }
+
+test.describe("mounted felt tables", () => {
+  test.beforeEach(({ baseURL }) => {
+    test.skip(!baseURL || !/^\/(?:game-)?portal\/$/.test(new URL(baseURL).pathname), "Requires the published portal.");
+  });
+
+  for (const variant of ["eight-ball", "nine-ball"] as const) {
+    test(`Pool plays and resumes a ${variant} solo rack with an authoritative shot trace`, async ({ page, baseURL }, info) => {
+      const base = baseURL!;
+      await page.setViewportSize({ width: 320, height: 760 });
+      const flat = variant === "nine-ball";
+      await page.emulateMedia({ reducedMotion: flat ? "reduce" : "no-preference" });
+      if (flat) await page.addInitScript(() => {
+        const getContext = HTMLCanvasElement.prototype.getContext;
+        Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+          value: function (this: HTMLCanvasElement, ...args: unknown[]) {
+            return args[0] === "webgl2" ? null : Reflect.apply(getContext, this, args);
+          },
+        });
+      });
+      const staged = await observePoolReplay(page);
+      await setupFelt(page, base, "pool");
+      const game = page.getByRole("combobox", { name: "Game variant", exact: true });
+      await expect(game.locator("option")).toHaveText(["8-ball", "9-ball"]);
+      await expect(page.getByRole("combobox", { name: "Players", exact: true }).locator("option"))
+        .toHaveText(["1 player (solo)", "2 players", "3 players", "4 players"]);
+      await expect(page.getByRole("combobox", { name: "Table visibility", exact: true })).toBeHidden();
+      await expect(button(page, "Invite a friend")).toBeHidden();
+      await game.selectOption(variant);
+      const table = await startFelt<PoolReply>(page, base, "pool", "Play solo", { players: 1, bots: false, variant });
+      expect(table).toMatchObject({ variant, position: { variant, shotNumber: 0, motion: null, turnSeat: 0 }, invite: null, status: "playing" });
+      expect(table.position.balls.map(ball => ball.id)).toEqual(Array.from({ length: flat ? 10 : 16 }, (_, id) => id));
+      const stage = page.locator(".pool-stage");
+      await expect(stage).toHaveAttribute("data-shot", "0");
+      if (flat) {
+        await expect(stage).toHaveAttribute("data-renderer", "2d");
+        await expect(page.getByText("WebGL2 unavailable.", { exact: false })).toBeVisible();
+      } else {
+        await expect(stage).toHaveAttribute("data-renderer", "webgl2");
+        await expect(stage.locator("canvas")).toBeVisible();
+      }
+      expect(await staged()).toBe(false);
+      const target = stage.locator('[data-ball-id="1"]');
+      const aim = page.getByRole("slider", { name: /^Aim angle/ });
+      if (flat) {
+        await aim.press("ArrowRight");
+        await expect(page.getByRole("combobox", { name: "Aim at ball", exact: true })).toHaveValue("");
+      } else {
+        const board = (await stage.boundingBox())!, ball = (await target.boundingBox())!;
+        await stage.tap({ position: { x: ball.x + ball.width / 2 - board.x, y: ball.y + ball.height / 2 - board.y } });
+        await expect(page.getByRole("combobox", { name: "Aim at ball", exact: true })).toHaveValue("");
+      }
+      await page.getByRole("slider", { name: /^Power/ }).press(flat ? "Home" : "End");
+      await fitsPhone(page);
+      await page.screenshot({ path: info.outputPath(`pool-${variant}-320.png`), fullPage: true });
+      if (!flat) {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await expect(stage).toHaveAttribute("data-renderer", "webgl2");
+        await page.screenshot({ path: info.outputPath("pool-eight-ball-1440.png"), fullPage: true });
+      }
+      const url = tableUrl(base, "pool", table);
+      const pending = receive(page, `${url}/actions`, "POST");
+      if (flat) await button(page, "Shoot").press("Enter");
+      else await button(page, "Shoot").tap();
+      const response = await pending;
+      const { action, revision } = response.request().postDataJSON() as { action: PoolAction; revision: number };
+      expect(revision).toBe(table.revision);
+      expect(action).toEqual({ kind: "shoot", power: flat ? .01 : 1, angle: expect.any(Number) });
+      expect(action.angle).toBeGreaterThanOrEqual(0);
+      expect(action.angle).toBeLessThan(2 * Math.PI);
+      const reply = await payload<PoolReply>(response);
+      assertShot(reply.actionMotion, table.position);
+      expect(reply.actionMotion!.frames.at(-1)).toEqual(reply.position.balls);
+      await expect(stage).toHaveAttribute("data-shot", "1");
+      if (!flat) await expect.poll(staged).toBe(true);
+      else expect(await staged()).toBe(false);
+      await expect(stage).not.toHaveAttribute("data-replaying");
+      await expect(stage.locator(".pool-ball-mark:not([data-off])")).toHaveCount(
+        reply.position.balls.filter(ball => !ball.pocketed).length + Number(reply.position.ballInHand && reply.position.balls[0].pocketed));
+      const { actionMotion: unused, ...saved } = reply;
+      await reload(page, url, saved);
+      await expect(stage).toHaveAttribute("data-shot", "1");
+      expect(await staged()).toBe(false);
+      if (flat) {
+        await page.goto(base);
+        const shelf = page.getByRole("region", { name: "Continue playing", exact: true });
+        const save = shelf.getByRole("button", { name: "Continue Pool", exact: true });
+        const resumed = receive(page, url, "GET");
+        await save.tap();
+        expect(await payload(await resumed)).toMatchObject({ id: table.id, variant: "nine-ball", revision: saved.revision });
+        await page.goto(base);
+        await shelf.getByRole("button", { name: "Start fresh: Pool", exact: true }).tap();
+        const confirm = page.getByRole("dialog", { name: "Start fresh?" });
+        const fresh = receive(page, `${api(base, "pool")}/tables`, "POST");
+        const reopened = page.waitForResponse(response => response.request().method() === "GET" && response.url() !== url &&
+          response.url().startsWith(`${api(base, "pool")}/tables/`));
+        await confirm.getByRole("button", { name: "Start fresh", exact: true }).tap();
+        const response = await fresh;
+        expect(response.request().postDataJSON()).toEqual({ players: 1, bots: false, variant: "nine-ball" });
+        expect(response.ok()).toBe(true);
+        const newTable = await payload<PoolReply>(await reopened);
+        expect(newTable.id).not.toBe(table.id);
+        expect(newTable.position).toMatchObject({ variant: "nine-ball", shotNumber: 0 });
+        expect(await (await page.request.get(url)).json()).toMatchObject({ revision: saved.revision });
+      }
+    });
+  }
+
+  for (const players of [3, 4]) {
+    test(`Pool fills ${players} seats with alternating bot sides without replaying a bot batch`, async ({ page, baseURL }) => {
+      const base = baseURL!;
+      await setupFelt(page, base, "pool");
+      await page.getByRole("combobox", { name: "Players", exact: true }).selectOption(String(players));
+      const table = await startFelt<PoolReply>(page, base, "pool", "Play with bots", { players, bots: true, variant: "eight-ball" });
+      expect(table.seats.map(seat => seat.bot)).toEqual([false, ...Array(players - 1).fill(true)]);
+      expect(table.position.seats.map(seat => seat.side)).toEqual(Array.from({ length: players }, (_, seat) => seat % 2));
+      const roster = page.getByRole("list", { name: "Pool seats", exact: true });
+      await expect(roster.getByRole("listitem")).toHaveCount(players);
+      // Intentionally shoot away from the rack so the bots receive the next innings.
+      const aim = page.getByRole("slider", { name: /^Aim angle/ });
+      await aim.evaluate((input: HTMLInputElement) => {
+        input.value = "180";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await page.getByRole("slider", { name: /^Power/ }).press("Home");
+      const pending = receive(page, `${tableUrl(base, "pool", table)}/actions`, "POST");
+      await button(page, "Shoot").tap();
+      const reply = await payload<PoolReply>(await pending);
+      assertShot(reply.actionMotion, table.position);
+      expect(reply.position.shotNumber).toBeGreaterThan(1);
+      expect(reply.position.motion?.frames.at(-1)).toEqual(reply.position.balls);
+      await expect(page.locator(".pool-stage")).toHaveAttribute("data-shot", String(reply.position.shotNumber));
+      await expect(page.locator(".pool-stage")).not.toHaveAttribute("data-replaying");
+      await expect(roster.getByRole("listitem")).toHaveCount(players);
+    });
+  }
+
+  test("Pool controlled position uses keyboard ball-in-hand placement and requires the called 8-ball pocket", async ({ page, baseURL }) => {
+    const base = baseURL!;
+    const id = "1".repeat(32);
+    const url = `${api(base, "pool")}/tables/${id}`;
+    const balls = Array.from({ length: 16 }, (_, id) => id === 8 ? { id, x: 1.47, y: .5, pocketed: false } :
+      { id, x: 0, y: 0, pocketed: true });
+    const placed = { id, revision: 23, status: "playing", seat: 0, hostSeat: 0, invite: null, variant: "eight-ball",
+      seats: [{ seat: 0, name: "Guest", occupied: true, bot: false }],
+      position: { variant: "eight-ball", turnSeat: 0, seats: [{ seat: 0, side: 0, group: "solids" }],
+        ballInHand: true, balls, targetBall: 8, winners: [], finished: false, shotNumber: 23, foul: "scratch", motion: null } };
+    await page.route(`${api(base, "pool")}/resume`, route => route.fulfill({ json: { tableId: id } }));
+    await page.route(url, route => route.fulfill({ json: placed }));
+    await page.route(`${url}/actions`, route => route.fulfill({ json: {
+      ...placed, revision: 24, status: "finished", position: { ...placed.position, turnSeat: null, ballInHand: false,
+        targetBall: null, winners: [0], finished: true, foul: null, shotNumber: 24,
+        balls: balls.map(ball => ball.id === 8 ? { ...ball, x: 1, y: 1, pocketed: true } : ball) },
+    } }));
+    await page.goto(new URL("pool/", base).href);
+    await expect(page.getByText("Last shot foul: Scratch", { exact: true })).toBeVisible();
+    const x = page.getByRole("slider", { name: "Cue along table", exact: true });
+    const y = page.getByRole("slider", { name: "Cue across table", exact: true });
+    await x.press("ArrowRight");
+    const cueX = Number(await x.inputValue()), cueY = Number(await y.inputValue());
+    expect(cueX).toBeCloseTo(.421, 3);
+    await button(page, "Confirm cue position").press("Enter");
+    await expect(page.getByRole("combobox", { name: "Aim at ball", exact: true })).toBeFocused();
+    await expect(button(page, "Shoot")).toBeDisabled();
+    await page.getByRole("combobox", { name: "Call pocket", exact: true }).selectOption({ label: "Near middle" });
+    const pending = receive(page, `${url}/actions`, "POST");
+    await button(page, "Shoot").press("Enter");
+    expect((await pending).request().postDataJSON()).toEqual({
+      revision: 23, action: { kind: "shoot", angle: 0, power: .6, cueX, cueY, pocket: 4 },
+    });
+    await expect(page.getByRole("heading", { name: "You win the rack" })).toBeVisible();
+    await expect(button(page, "Shoot")).toBeHidden();
+  });
+
+  test("Craps fills 12 seats, commits a line, and shows only the authoritative dice and point", async ({ page, baseURL }, info) => {
+    const base = baseURL!;
+    await page.setViewportSize({ width: 320, height: 780 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await setupFelt(page, base, "craps");
+    const count = page.getByRole("combobox", { name: "Players", exact: true });
+    await expect(count.locator("option")).toHaveCount(12);
+    await expect(page.getByRole("combobox", { name: "Game variant", exact: true })).toHaveCount(0);
+    await count.selectOption("12");
+    let table = await startFelt<Table<CrapsView>>(page, base, "craps", "Play with bots", { players: 12, bots: true });
+    expect(table.position).toMatchObject({ phase: "betting", round: 1, totalRounds: 12, shooter: 0, turnSeat: 0, dice: [], rollNumber: 0 });
+    expect(table.position.seats.map(seat => seat.stack)).toEqual(Array(12).fill(100));
+    const stacks = page.getByRole("list", { name: "Play-chip stacks", exact: true });
+    await expect(stacks.getByRole("listitem")).toHaveCount(12);
+    await expect(button(page, "Roll dice")).toBeHidden();
+    const amount = page.getByRole("spinbutton", { name: "Play chips to commit" });
+    await amount.fill("101");
+    await expect(button(page, "Pass")).toBeDisabled();
+    await amount.fill("9");
+    const url = tableUrl(base, "craps", table);
+    table = await act(table, url, page, button(page, "Pass"), { kind: "pass", amount: 9 });
+    expect(table.position.seats[0]).toMatchObject({ stack: 91, bet: "pass", stake: 9, decided: true });
+    expect(table.position.seats.every(seat => seat.decided)).toBe(true);
+    await expect(stacks.getByText("Pass · 9 chips in play · Shooter", { exact: true })).toBeVisible();
+    for (let i = 0; i < 7; i++) {
+      const before = table.position;
+      table = await act(table, url, page, button(page, "Roll dice"), { kind: "roll" });
+      expect(table.position.rollNumber).toBe(before.rollNumber + 1);
+      await assertCrapsDice(page, table.position);
+      const total = table.position.dice.reduce((a, b) => a + b);
+      if ([4, 5, 6, 8, 9, 10].includes(total)) {
+        expect(table.position).toMatchObject({ phase: "rolling", point: total, round: before.round });
+        await expect(page.getByText(`Point ${total}`, { exact: true })).toBeVisible();
+        await expect(page.locator(".craps-points [data-point]")).toHaveText(String(total));
+        break;
+      }
+      expect(table.position.lastResult).toMatchObject({ total, dice: table.position.dice, round: before.round });
+      await expect(page.locator(".craps-result")).toContainText(`${table.position.dice.join(" + ")} = ${total}`);
+      if (i < 6) table = await act(table, url, page, button(page, "Sit out"), { kind: "skip" });
+    }
+    expect(await page.locator(".craps-die").first().evaluate(node => node.getAnimations().length)).toBe(0);
+    await fitsPhone(page);
+    await page.screenshot({ path: info.outputPath("craps-12-320.png"), fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.screenshot({ path: info.outputPath("craps-12-1440.png"), fullPage: true });
+    await reload(page, url, table);
+    await assertCrapsDice(page, table.position);
+  });
+
+  test("Craps controlled dice render all six face orientations and retain the prior payout separately", async ({ page, baseURL }, info) => {
+    const base = baseURL!;
+    const id = "2".repeat(32);
+    const roster = [{ seat: 0, name: "Guest", occupied: true, bot: false }];
+    const position: CrapsView = {
+      phase: "rolling", round: 3, totalRounds: 12, shooter: 0, turnSeat: null, point: 8, dice: [1, 5], rollNumber: 5,
+      seats: [{ seat: 0, stack: 90, bet: "pass", stake: 5, decided: true }], winners: [],
+      lastResult: { round: 2, shooter: 0, rollNumber: 3, dice: [6, 1], total: 7, point: 10, outcome: "dont-pass",
+        reason: "seven-out", seats: [{ seat: 0, bet: "pass", stake: 5, outcome: "loss", returned: 0, net: -5, stack: 95 }] },
+    };
+    await page.setViewportSize({ width: 320, height: 760 });
+    await page.route(`${api(base, "craps")}/resume`, route => route.fulfill({ json: { tableId: id } }));
+    await page.route(`${api(base, "craps")}/tables/${id}`, route => route.fulfill({ json: {
+      id, revision: position.rollNumber, status: "playing", seat: 0, hostSeat: 0, invite: null, seats: roster, position,
+    } }));
+    await page.goto(new URL("craps/", base).href);
+    for (const [i, dice] of [[1, 5], [6, 4], [2, 3]].entries()) {
+      if (i) {
+        position.dice = dice;
+        position.rollNumber++;
+        await page.reload();
+      }
+      await assertCrapsDice(page, position);
+      await expect(page.locator(".craps-result")).toContainText("6 + 1 = 7. Don’t Pass wins. You: Pass · Lost · −5 net · 0 chips returned.");
+      expect(await page.locator(".craps-die").first().evaluate(node => node.getAnimations().length)).toBe(0);
+      if (i === 0) await page.screenshot({ path: info.outputPath("craps-projected-1-and-5-320.png"), fullPage: true });
+    }
+  });
+});
 
 test.describe("mounted dice tables", () => {
   test.beforeEach(({ baseURL }) => {

@@ -160,6 +160,8 @@ if (portalEnabled)
     KoiKoiRules.Map(app);
     HarborsRules.Map(app);
     ConquestRules.Map(app);
+    PoolRules.Map(app);
+    CrapsRules.Map(app);
     SoloApi.Map(app);
     SavesApi.Map(app);
     SocialApi.Map(app);

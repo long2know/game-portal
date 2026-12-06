@@ -8,6 +8,27 @@ Jade Court tracks original rook rights and calculates full position repetitions 
 
 `Mahjong.Rules` remains a separate turn/claim engine behind its existing transport, not an implementation of the two-player board contract.
 
+## Pool and Craps
+
+The seated host stores versioned private checkpoints for [Pool](pool-rules.md)
+and [Craps](craps-rules.md). It persists Pool's `eight-ball` or `nine-ball`
+setup separately on the table row so waiting lobbies need no engine checkpoint.
+Joining the final open seat uses this saved mode; resuming never starts a new rack.
+
+Every Pool shot uses the guarded seated compute lane, including human-only
+tables. An action can simulate the player's shot and up to 17 eight-ball or
+11 nine-ball bot shots before committing a single table revision. These bounds
+follow from the finite number of balls that retain the turn by being potted
+and at most three inning endings to reach a human. No shots run on reads or
+in the background. The player action response can animate the actual first
+shot; only the final committed checkpoint is authoritative.
+
+In Craps the host supplies two independent server dice only for a legal
+human-requested roll. Bots can make a bounded batch of bets up to the number
+of bot seats, but never roll dice. Each accepted roll is represented in the
+committed view even if the next round starts with bot bets. Reopening or
+watching the game does not generate dice or advance betting.
+
 ## Stockfish as an optional process
 
 The server passes its operator-only `Portal:StockfishPath` to the chess constructor (Compose environment form: `Portal__StockfishPath=/usr/games/stockfish`). The adapter executes the absolute path directly, with no shell or user-supplied commands. It sends the replay-validated UCI history, caps the engine at one thread and 16 MiB of hash memory, bounds the request to two seconds before process cleanup, and caps stdout and stderr. Only one engine request per host process runs at a time. The returned move must be in the current authoritative managed legal list.

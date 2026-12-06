@@ -1,0 +1,17 @@
+Pooltool — frictionless elastic ball collision model
+Upstream: https://github.com/ekiefl/pooltool
+Revision: fbcd0c9a7ad04a86cc4eb73751525d0c160bc085
+Source: pooltool/physics/resolve/ball_ball/frictionless_elastic/__init__.py
+Model description: https://ekiefl.github.io/2020/04/24/pooltool-theory/#1-elastic-instantaneous-frictionless
+
+The pinned upstream LICENSE.txt is Apache License, Version 2.0:
+https://github.com/ekiefl/pooltool/blob/fbcd0c9a7ad04a86cc4eb73751525d0c160bc085/LICENSE.txt
+A copy is distributed with this notice as Apache-2.0.txt.
+
+Modified by Jade Court contributors: the equal-mass, frictionless elastic
+velocity exchange was adapted into ExchangeNormal in
+src/JadeCourt.Games/Pool/PoolPhysics.cs. It uses a signed planar dot product
+in place of the relative-angle calculation and transfers only approaching
+normal motion, preserving each ball's tangential velocity. The collision
+schedule, cloth, cushions, pockets, rules and bot are Jade Court's work.
+No Pooltool runtime, Python dependencies, or assets are redistributed.

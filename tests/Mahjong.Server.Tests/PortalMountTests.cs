@@ -44,7 +44,7 @@ public sealed class PortalMountTests
         Assert.Equal(mahjong, await ReadShell(mount + "/mahjong/play/reconnect"));
         foreach (var game in new[] { "", "mahjong", "chess", "go", "reversi", "checkers", "chinese-checkers",
             "holdem", "solitaire", "sudoku", "word-tiles", "farkle", "backgammon", "lantern-run", "seal-dash", "xiangqi", "gomoku",
-            "mahjong-solitaire", "big-two", "daily-court", "koi-koi", "nonograms", "jade-harbors", "minesweeper", "conquest" })
+            "mahjong-solitaire", "big-two", "daily-court", "koi-koi", "nonograms", "jade-harbors", "minesweeper", "conquest", "pool", "craps" })
         {
             var bare = game.Length == 0 ? mount : mount + "/" + game;
             const string query = "?next=invite%2Ftoken&keep=1";
@@ -68,7 +68,7 @@ public sealed class PortalMountTests
             }
         }
         foreach (var path in new[] { "/big-two/", "/daily-court/", "/koi-koi/", "/nonograms/", "/jade-harbors/", "/minesweeper/", "/seal-dash/",
-            "/conquest/", "/watch/", "/stats/", "/leaderboards/", "/rules/" })
+            "/conquest/", "/pool/", "/craps/", "/watch/", "/stats/", "/leaderboards/", "/rules/" })
         {
             using var head = await http.SendAsync(new HttpRequestMessage(HttpMethod.Head, mount + path));
             Assert.Equal(HttpStatusCode.OK, head.StatusCode);
@@ -88,6 +88,7 @@ public sealed class PortalMountTests
             mount + "/minesweeper/private-table/", mount + "/minesweeper-extra/", mount + "/api/minesweeper", "/minesweeper/",
             mount + "/seal-dash/private-table/", mount + "/seal-dash-extra/", mount + "/api/seal-dash", "/seal-dash/",
             mount + "/conquest/private-table/", mount + "/conquest-extra/", "/conquest/", "/api/conquest/resume",
+            mount + "/pool/private-table/", mount + "/craps-extra/", "/pool/", "/craps/", "/api/pool/resume", "/api/craps/resume",
             mount + "/watch/private-table/", mount + "/watch-extra/", "/watch/", mount + "/stats/unknown",
             mount + "/leaderboards/unknown", mount + "/rules/unknown", mount + "/rules-extra/", mount + "/api/rules", "/rules/" })
         {
@@ -163,6 +164,11 @@ public sealed class PortalMountTests
         Assert.Equal(standalone, await http.GetStringAsync("/mahjong/conquest/"));
         await BoardTableTests.Error(await http.GetAsync("/mahjong/api/conquest/resume"),
             HttpStatusCode.NotFound, "invalid_request");
+        foreach (var game in new[] { "pool", "craps" })
+        {
+            Assert.Equal(standalone, await http.GetStringAsync($"/mahjong/{game}/"));
+            await BoardTableTests.Error(await http.GetAsync($"/mahjong/api/{game}/resume"), HttpStatusCode.NotFound, "invalid_request");
+        }
         foreach (var feature in new[] { "watch", "stats", "leaderboards", "rules" })
             Assert.Equal(standalone, await http.GetStringAsync($"/mahjong/{feature}/"));
         await BoardTableTests.Error(await http.GetAsync("/mahjong/api/leaderboards/all"),

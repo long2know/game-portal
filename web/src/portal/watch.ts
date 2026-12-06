@@ -3,7 +3,10 @@ import { apiCode, mountedJson } from "./api";
 import type { Seat } from "./api";
 import type { GameId } from "./catalog";
 import { button, el, link, text } from "./dom";
+import type { CrapsTable, CrapsView } from "./games/craps-table";
 import type { HoldemPublicPosition } from "./games/holdem-table";
+import type { PoolTable } from "./games/pool-table";
+import type { PoolView } from "./games/pool-types";
 import { gameName, insights, statusLine as liveStatus } from "./insights";
 import { isInviteGame, isInviteTable } from "./invite-handoff";
 import type { InviteGame, InviteTable } from "./invite-handoff";
@@ -13,7 +16,9 @@ import type { MahjongWatch, MahjongWatchBoard } from "./watch-mahjong";
 type PublicTableView = { status: MahjongWatch["status"]; turnSeat: number | null; seats: Seat[] };
 type View = (MahjongWatch | (PublicTableView & (
   { game: "holdem"; position: HoldemPublicPosition | null } |
-  { game: Exclude<GameId, "mahjong" | "holdem">; position: object | null }
+  { game: "pool"; position: PoolView | null } |
+  { game: "craps"; position: CrapsView | null } |
+  { game: Exclude<GameId, "mahjong" | "holdem" | "pool" | "craps">; position: object | null }
 ))) & { revision: number; takeBotRoomId?: string | null };
 const tableStatuses = { waiting: "Waiting", playing: "In progress", betweenHands: "Between hands" };
 type PublicTable = {
@@ -100,6 +105,10 @@ export function watch(main: HTMLElement, mount: string): void {
   let directoryLoaded = false;
   let paused = false;
   let mahjong: MahjongWatchBoard | undefined;
+  let pool: PoolTable | undefined;
+  let craps: CrapsTable | undefined;
+  let feltRevision = -1;
+  let feltTurn = -1;
 
   function hideTakeover(): void {
     if (document.activeElement === takeSeat) heading.focus({ preventScroll: true });
@@ -122,6 +131,10 @@ export function watch(main: HTMLElement, mount: string): void {
     seats.replaceChildren();
     board.replaceChildren();
     mahjong = undefined;
+    pool?.destroy();
+    craps?.destroy();
+    pool = craps = undefined;
+    feltRevision = feltTurn = -1;
     content.hidden = true;
     hideTakeover();
     rendered = "";
@@ -161,8 +174,10 @@ export function watch(main: HTMLElement, mount: string): void {
     text(notice, sections.length ? "" : "No public tables right now. Refresh to check again.");
   }
 
-  function paint(view: View, { renderPosition, createBoard, createHoldem }:
-    { renderPosition?: RenderPosition; createBoard?: BoardConstructor; createHoldem?: HoldemConstructor } = {}): void {
+  function paint(view: View, { renderPosition, createBoard, createHoldem, createPool, createCraps }: {
+    renderPosition?: RenderPosition; createBoard?: BoardConstructor; createHoldem?: HoldemConstructor;
+    createPool?: typeof PoolTable; createCraps?: typeof CrapsTable;
+  } = {}): void {
     const name = (seat: number) => view.seats.find(item => item.seat === seat)?.name || `Seat ${seat + 1}`;
     const title = gameName(view.game);
     text(heading, `Watch ${title}`);
@@ -181,6 +196,22 @@ export function watch(main: HTMLElement, mount: string): void {
           board.replaceChildren(mahjong.root);
         }
         mahjong.update({ ...view, position: view.position });
+      } else if (view.position && (view.game === "pool" && createPool || view.game === "craps" && createCraps)) {
+        result.hidden = seats.hidden = true;
+        seats.replaceChildren();
+        board.classList.remove("insights-panel");
+        const contiguous = feltRevision + 1 === view.revision;
+        if (view.game === "pool" && createPool) {
+          if (!pool) { pool = new createPool(); board.replaceChildren(pool.root); }
+          const { shotNumber, motion } = view.position;
+          pool.show(view.position, view.seats, null, undefined, contiguous && feltTurn + 1 === shotNumber ? motion ?? undefined : undefined);
+          feltTurn = shotNumber;
+        } else if (view.game === "craps" && createCraps) {
+          if (!craps) { craps = new createCraps(); board.replaceChildren(craps.root); }
+          craps.show(view.position, view.seats, null, contiguous && feltTurn + 1 === view.position.rollNumber);
+          feltTurn = view.position.rollNumber;
+        }
+        feltRevision = view.revision;
       } else {
         if (mahjong && board.contains(document.activeElement)) heading.focus({ preventScroll: true });
         mahjong = undefined;
@@ -257,6 +288,14 @@ export function watch(main: HTMLElement, mount: string): void {
         const { HoldemTable } = await import("./games/holdem-table");
         if (current.signal.aborted) return;
         paint(view, { createHoldem: HoldemTable });
+      } else if (view.game === "pool" && view.position) {
+        const { PoolTable } = await import("./games/pool-table");
+        if (current.signal.aborted) return;
+        paint(view, { createPool: PoolTable });
+      } else if (view.game === "craps" && view.position) {
+        const { CrapsTable } = await import("./games/craps-table");
+        if (current.signal.aborted) return;
+        paint(view, { createCraps: CrapsTable });
       } else {
         const renderPosition = view.position ? (await import("./watch-position")).watchPosition : undefined;
         if (current.signal.aborted) return;

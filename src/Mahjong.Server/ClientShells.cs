@@ -33,12 +33,14 @@ internal sealed class ClientShells(ServerOptions options, BuildIdentity build)
                 or "/holdem/" or "/solitaire/" or "/sudoku/" or "/word-tiles/" or "/farkle/" or "/backgammon/" or "/lantern-run/" or "/seal-dash/"
                 or "/xiangqi/" or "/gomoku/" or "/mahjong-solitaire/" or "/big-two/" or "/daily-court/"
                 or "/koi-koi/" or "/nonograms/" or "/jade-harbors/" or "/minesweeper/" or "/conquest/"
+                or "/pool/" or "/craps/"
                 or "/watch/" or "/stats/" or "/leaderboards/" or "/rules/" =>
                 PortalShell(context),
             "/mahjong" or "/chess" or "/go" or "/reversi" or "/checkers" or "/chinese-checkers"
                 or "/holdem" or "/solitaire" or "/sudoku" or "/word-tiles" or "/farkle" or "/backgammon" or "/lantern-run" or "/seal-dash"
                 or "/xiangqi" or "/gomoku" or "/mahjong-solitaire" or "/big-two" or "/daily-court"
                 or "/koi-koi" or "/nonograms" or "/jade-harbors" or "/minesweeper" or "/conquest"
+                or "/pool" or "/craps"
                 or "/watch" or "/stats" or "/leaderboards" or "/rules" =>
                 // A Location with no fragment lets the browser retain the current fragment.
                 Results.Redirect(options.BaseHref + path[1..] + "/" + context.Request.QueryString.ToUriComponent(),
