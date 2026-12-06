@@ -53,14 +53,42 @@
 .felt-details summary { display: list-item; padding: .65rem .5rem; min-block-size: 44px; cursor: pointer; color: var(--felt-metal); }
 .felt-details summary:focus-visible { outline: 3px solid #ffdb9d; outline-offset: -2px; }
 
+.feature:has(> .feature-stack:not([hidden]) > .pool-table:not([hidden])) > .feature-head {
+  margin-block-end: .65rem;
+}
+.feature:has(> .feature-stack:not([hidden]) > .pool-table:not([hidden])) > .feature-head h1 {
+  font-size: clamp(1.75rem, 3.8vw, 2.85rem); margin-block: 0;
+}
+.feature:has(> .feature-stack:not([hidden]) > .pool-table:not([hidden])) > .feature-head :is(.intro, .eyebrow) {
+  display: none;
+}
+.pool-feature .felt-header, .pool-feature .felt-caption { padding-block: .56rem; }
 .pool-stage {
   position: relative; aspect-ratio: 2.45 / 1.15; overflow: hidden; touch-action: manipulation;
+  user-select: none;
   background: radial-gradient(ellipse at 42% 28%, #324a3b, #14261d 76%);
 }
+.pool-stage[data-renderer="webgl2"] { aspect-ratio: 1.92; background: #121c18; }
 .pool-stage[data-aimable] { cursor: crosshair; }
+.pool-stage[data-orbiting] { cursor: grab; touch-action: none; }
+.pool-stage[data-orbiting]:active { cursor: grabbing; }
+.pool-stage:focus-visible { outline: 2px solid #ffdb9d; outline-offset: -3px; z-index: 1; }
 .pool-stage canvas, .pool-stage svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .pool-stage svg { pointer-events: none; }
 .pool-stage [data-off], .pool-stage[data-renderer="webgl2"] :is(.pool-flat-table, .pool-flat-ball) { display: none; }
+.pool-camera {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .38rem .8rem;
+  padding: .5rem clamp(.52rem, 2vw, 1.4rem); background: #192e25; border-top: 1px solid #82704e;
+}
+.pool-presets, .pool-camera-tools { display: flex; flex-wrap: wrap; gap: .32rem; }
+.pool-camera .button { padding: .36rem .62rem; font-size: .83rem; }
+.pool-camera .button[aria-pressed="true"] { color: #242519; border-color: #efcd92; background: #e9c58b; }
+.pool-camera .button[aria-disabled="true"] { opacity: .53; cursor: default; }
+.pool-camera-tools .button[aria-label^="Zoom"] { padding-inline: 0; font-size: 1.18rem; }
+.pool-camera .felt-note { flex-basis: 100%; font-size: .79rem; }
+@media (min-width: 860px) {
+  .pool-camera .felt-note { flex-basis: auto; margin-inline-start: auto; }
+}
 .pool-ball-mark text { fill: #202c24; font-family: system-ui, sans-serif; font-weight: 820; }
 .pool-number { fill: #fff3d4; opacity: .95; }
 .pool-stick { stroke: #f2c787; stroke-width: 2; stroke-linecap: round; }
@@ -76,6 +104,17 @@
 }
 .pool-ball-list li { display: grid; gap: .2rem; padding: .45rem .65rem; border-radius: 7px; background: #21382b; font-size: .86rem; }
 .pool-ball-list strong { color: var(--felt-light); }
+@media (max-width: 525px) {
+  .pool-stage[data-renderer="webgl2"] { aspect-ratio: 1.2; }
+  .pool-feature .felt-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+  .pool-feature .felt-meta { flex-direction: column; align-items: flex-end; text-align: end; }
+  .pool-presets, .pool-camera-tools { width: 100%; }
+  .pool-presets .button, .pool-camera-tools .button:not([aria-label]) { flex: 1; }
+  .pool-presets .button:last-child { flex-grow: 1.22; }
+  .pool-camera .button { padding-inline: .33rem; }
+  .pool-play .felt-controls-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pool-aim-fields > :first-child { grid-column: 1 / -1; }
+}
 
 .craps-stage {
   margin-inline: clamp(.55rem, 2.4vw, 1.35rem);

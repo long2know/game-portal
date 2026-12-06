@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { Locator, Page, Response } from "@playwright/test";
+import type { Locator, Page, Response, TestInfo } from "@playwright/test";
 import type { CrapsView } from "../src/portal/games/craps-table";
 import type { MultiplayerTable } from "../src/portal/games/multiplayer";
 import type { PoolAction, PoolActionMotion, PoolVariant, PoolView } from "../src/portal/games/pool-types";
@@ -123,15 +123,137 @@ function assertShot(trace: PoolActionMotion | undefined, before: PoolView) {
   expect(trace!.frames.every(frame => frame.map(ball => ball.id).join() === before.balls.map(ball => ball.id).join())).toBe(true);
 }
 
-type ReplayProbe = Window & { poolReplayed?: boolean };
-async function observePoolReplay(page: Page) {
-  await page.addInitScript(() => {
+type ReplayProbe = Window & { poolReplayStarts?: number; poolSwitchedDuringReplay?: boolean };
+async function observePoolReplay(page: Page, switchCamera: boolean) {
+  await page.addInitScript(changeView => {
     new MutationObserver(records => {
-      if (records.some(({ target }) => (target as HTMLElement).hasAttribute("data-replaying")))
-        (window as ReplayProbe).poolReplayed = true;
-    }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-replaying"] });
+      for (const { target, oldValue } of records) {
+        const scene = target as HTMLElement;
+        if (oldValue !== null || !scene.hasAttribute("data-replaying")) continue;
+        const report = window as ReplayProbe;
+        report.poolReplayStarts = (report.poolReplayStarts ?? 0) + 1;
+        if (!changeView || report.poolReplayStarts !== 1) continue;
+        const cue = scene.querySelector('[data-ball-id="0"]')!;
+        const before = cue.getAttribute("transform");
+        const presets = scene.parentElement!.querySelectorAll<HTMLButtonElement>(".pool-presets button");
+        [...presets].find(button => button.textContent === "Cue view")!.click();
+        report.poolSwitchedDuringReplay = scene.hasAttribute("data-replaying") && cue.getAttribute("transform") !== before;
+      }
+    }).observe(document, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["data-replaying"] });
+  }, switchCamera);
+  return () => page.evaluate(() => (window as ReplayProbe).poolReplayStarts ?? 0);
+}
+
+function poolMark(stage: Locator, id: number) {
+  return stage.locator(`[data-ball-id="${id}"]`).evaluate((mark: SVGGElement) => {
+    const matrix = mark.getScreenCTM()!;
+    const origin = mark.closest(".pool-stage")!.getBoundingClientRect();
+    return { x: matrix.e - origin.x, y: matrix.f - origin.y, scale: Math.hypot(matrix.a, matrix.b) };
   });
-  return () => page.evaluate(() => (window as ReplayProbe).poolReplayed === true);
+}
+
+async function dragPool(page: Page, stage: Locator, touch: boolean, dx: number, dy: number) {
+  await stage.scrollIntoViewIfNeeded();
+  const box = (await stage.boundingBox())!;
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  if (!touch) {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 4 });
+    await page.mouse.up();
+    return;
+  }
+  const session = await page.context().newCDPSession(page);
+  try {
+    await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    for (let i = 1; i <= 4; i++)
+      await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + dx * i / 4, y: y + dy * i / 4 }] });
+    await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  } finally { await session.detach(); }
+}
+
+const poolFrame = (stage: Locator) => stage.screenshot({ scale: "css",
+  style: ".pool-stage { outline: none !important } .pool-stage svg { visibility: hidden }" });
+
+async function poolPixels(page: Page, image: Buffer, ball?: { x: number; y: number }) {
+  return page.evaluate(async ({ png, ball }) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${png}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width; canvas.height = image.height;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+    let felt = 0;
+    for (let p = 0; p < data.length; p += 4) {
+      const [r, g, b] = [data[p], data[p + 1], data[p + 2]];
+      if (g > 65 && g > r * 1.25 && g > b * 1.12) felt++;
+    }
+    const center = ball && Array.from(context.getImageData(Math.round(ball.x), Math.round(ball.y), 1, 1).data).slice(0, 3);
+    return { felt: felt / (canvas.width * canvas.height), center };
+  }, { png: image.toString("base64"), ball });
+}
+
+async function capturePoolViews(page: Page, stage: Locator, size: number, info: TestInfo, browserName: string) {
+  const orbit = button(page, "Orbit");
+  const save = (view: string) => stage.screenshot({ path: info.outputPath(`pool-${size}-${view}.png`) });
+  await expect(button(page, "Table view")).toHaveAttribute("aria-pressed", "true");
+  await save("table");
+  const table = await poolFrame(stage);
+  expect((await poolPixels(page, table)).felt, "The original baize needs to occupy the stage, not just an avatar-sized canvas")
+    .toBeGreaterThan(.12);
+  await button(page, "Cue view").click();
+  await expect(button(page, "Cue view")).toHaveAttribute("aria-pressed", "true");
+  await save("cue");
+  const cue = await poolFrame(stage);
+  expect(cue.equals(table)).toBe(false);
+  expect((await poolMark(stage, 0)).scale / (await poolMark(stage, 1)).scale).toBeGreaterThan(1.25);
+  await button(page, "Overhead view").click();
+  await save("overhead");
+  const overhead = await poolFrame(stage);
+  expect(overhead.equals(cue) || overhead.equals(table)).toBe(false);
+  expect((await poolMark(stage, 0)).scale / (await poolMark(stage, 1)).scale).toBeCloseTo(1, 2);
+  await orbit.press("Enter");
+  await expect(stage).toBeFocused();
+  await expect(orbit).toHaveAttribute("aria-pressed", "true");
+  await dragPool(page, stage, size === 320 && browserName === "chromium", 38, 21);
+  await save("orbit");
+  const orbited = await poolFrame(stage);
+  expect(orbited.equals(table)).toBe(false);
+  await stage.press("ArrowRight");
+  const turned = await poolFrame(stage);
+  expect(turned.equals(orbited)).toBe(false);
+  const scale = (await poolMark(stage, 1)).scale;
+  await button(page, "Zoom in").press("Enter");
+  expect((await poolFrame(stage)).equals(turned)).toBe(false);
+  expect((await poolMark(stage, 1)).scale).toBeGreaterThan(scale);
+  await button(page, "Zoom out").press("Enter");
+  expect((await poolMark(stage, 1)).scale).toBeCloseTo(scale, 3);
+  if (size !== 320 || browserName !== "webkit") {
+    const box = (await stage.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, -40);
+    await expect.poll(async () => (await poolMark(stage, 1)).scale).toBeGreaterThan(scale);
+    await button(page, "Zoom out").press("Enter");
+  }
+  await stage.press("Escape");
+  await expect(orbit).toBeFocused();
+  await expect(orbit).toHaveAttribute("aria-pressed", "false");
+  return table;
+}
+
+async function losePoolContext(page: Page, stage: Locator) {
+  await stage.locator("canvas").evaluate(canvas => {
+    const extension = (canvas as HTMLCanvasElement).getContext("webgl2")!.getExtension("WEBGL_lose_context");
+    if (!extension) throw new Error("Cannot exercise real WebGL context loss");
+    canvas.addEventListener("test-restore-pool", () => extension.restoreContext(), { once: true });
+    extension.loseContext();
+  });
+  await expect(stage).toHaveAttribute("data-renderer", "2d");
+  await expect(button(page, "Table view")).toBeHidden();
+  await expect(stage.locator(".pool-flat-table")).toBeVisible();
+  await expect(page.getByText("Showing the 2D overhead table.", { exact: false })).toBeVisible();
 }
 
 async function assertCrapsDice(page: Page, { dice, rollNumber }: CrapsView) {
@@ -185,7 +307,7 @@ test.describe("mounted felt tables", () => {
   });
 
   for (const variant of ["eight-ball", "nine-ball"] as const) {
-    test(`Pool plays and resumes a ${variant} solo rack with an authoritative shot trace`, async ({ page, baseURL }, info) => {
+    test(`Pool plays and resumes a ${variant} solo rack with an authoritative shot trace`, async ({ page, browser, browserName, baseURL }, info) => {
       const base = baseURL!;
       await page.setViewportSize({ width: 320, height: 760 });
       const flat = variant === "nine-ball";
@@ -198,7 +320,7 @@ test.describe("mounted felt tables", () => {
           },
         });
       });
-      const staged = await observePoolReplay(page);
+      const staged = await observePoolReplay(page, !flat);
       await setupFelt(page, base, "pool");
       const game = page.getByRole("combobox", { name: "Game variant", exact: true });
       await expect(game.locator("option")).toHaveText(["8-ball", "9-ball"]);
@@ -211,34 +333,74 @@ test.describe("mounted felt tables", () => {
       expect(table).toMatchObject({ variant, position: { variant, shotNumber: 0, motion: null, turnSeat: 0 }, invite: null, status: "playing" });
       expect(table.position.balls.map(ball => ball.id)).toEqual(Array.from({ length: flat ? 10 : 16 }, (_, id) => id));
       const stage = page.locator(".pool-stage");
+      const url = tableUrl(base, "pool", table);
+      const camera = page.getByRole("group", { name: "Camera controls" });
       await expect(stage).toHaveAttribute("data-shot", "0");
       if (flat) {
         await expect(stage).toHaveAttribute("data-renderer", "2d");
         await expect(page.getByText("WebGL2 unavailable.", { exact: false })).toBeVisible();
+        await expect(camera).toBeHidden();
       } else {
         await expect(stage).toHaveAttribute("data-renderer", "webgl2");
         await expect(stage.locator("canvas")).toBeVisible();
       }
-      expect(await staged()).toBe(false);
-      const target = stage.locator('[data-ball-id="1"]');
+      expect(await staged()).toBe(0);
       const aim = page.getByRole("slider", { name: /^Aim angle/ });
+      const aimAt = page.getByRole("combobox", { name: "Aim at ball", exact: true });
       if (flat) {
+        await expect(stage.locator('[data-ball-id="1"]')).toBeVisible();
+        const { x, y } = await poolMark(stage, 1);
+        await stage.tap({ position: { x, y } });
+        await expect(aimAt).toHaveValue("");
         await aim.press("ArrowRight");
-        await expect(page.getByRole("combobox", { name: "Aim at ball", exact: true })).toHaveValue("");
+        await expect(aimAt).toHaveValue("");
       } else {
-        const board = (await stage.boundingBox())!, ball = (await target.boundingBox())!;
-        await stage.tap({ position: { x: ball.x + ball.width / 2 - board.x, y: ball.y + ball.height / 2 - board.y } });
-        await expect(page.getByRole("combobox", { name: "Aim at ball", exact: true })).toHaveValue("");
+        const openingAngle = await aim.inputValue(), openingTarget = await aimAt.inputValue();
+        const commands: unknown[] = [];
+        page.on("request", request => { if (request.url() === `${url}/actions`) commands.push(request.postDataJSON()); });
+        const board = (await stage.boundingBox())!;
+        expect(board.height).toBeGreaterThan(215);
+        for (const control of await camera.getByRole("button").all()) {
+          expect((await control.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+          expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+        }
+        await capturePoolViews(page, stage, 320, info, browserName);
+        if (browserName === "chromium") {
+          await page.setViewportSize({ width: 320, height: 610 });
+          await page.evaluate(() => window.scrollTo(0, 0));
+          await dragPool(page, stage, true, 0, -90);
+          await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(10);
+          await page.setViewportSize({ width: 320, height: 760 });
+        }
+        await stage.tap({ position: { x: 3, y: 3 } }); // Room, not felt.
+        await expect(aim).toHaveValue(openingAngle);
+        await expect(aimAt).toHaveValue(openingTarget);
+        expect(commands).toEqual([]);
+        const ball = await poolMark(stage, 1);
+        const rendered = await poolPixels(page, await poolFrame(stage), ball);
+        const [r, g, b] = rendered.center!;
+        expect(r).toBeGreaterThan(g);
+        expect(g).toBeGreaterThan(b);
+        await stage.tap({ position: { x: ball.x, y: ball.y } });
+        await expect(aimAt).toHaveValue("");
+        const desktop = await browser.newContext({ viewport: { width: 1440, height: 900 }, isMobile: false, hasTouch: false,
+          deviceScaleFactor: 1, storageState: await page.context().storageState() });
+        try {
+          const wide = await desktop.newPage();
+          await wide.goto(new URL("pool/", base).href);
+          const wideStage = wide.locator(".pool-stage");
+          await expect(wideStage).toHaveAttribute("data-renderer", "webgl2");
+          await fitsPhone(wide);
+          await wide.screenshot({ path: info.outputPath("pool-eight-ball-1440.png"), fullPage: true });
+          const initial = await capturePoolViews(wide, wideStage, 1440, info, browserName);
+          await button(wide, "Reset view").press("Enter");
+          expect((await poolFrame(wideStage)).equals(initial)).toBe(true);
+        } finally { await desktop.close(); }
+        expect(commands).toEqual([]);
       }
       await page.getByRole("slider", { name: /^Power/ }).press(flat ? "Home" : "End");
       await fitsPhone(page);
       await page.screenshot({ path: info.outputPath(`pool-${variant}-320.png`), fullPage: true });
-      if (!flat) {
-        await page.setViewportSize({ width: 1440, height: 900 });
-        await expect(stage).toHaveAttribute("data-renderer", "webgl2");
-        await page.screenshot({ path: info.outputPath("pool-eight-ball-1440.png"), fullPage: true });
-      }
-      const url = tableUrl(base, "pool", table);
       const pending = receive(page, `${url}/actions`, "POST");
       if (flat) await button(page, "Shoot").press("Enter");
       else await button(page, "Shoot").tap();
@@ -248,19 +410,36 @@ test.describe("mounted felt tables", () => {
       expect(action).toEqual({ kind: "shoot", power: flat ? .01 : 1, angle: expect.any(Number) });
       expect(action.angle).toBeGreaterThanOrEqual(0);
       expect(action.angle).toBeLessThan(2 * Math.PI);
+      if (!flat) {
+        const [cue, ball] = table.position.balls;
+        const expected = Math.atan2(ball.y - cue.y, ball.x - cue.x);
+        expect(Math.abs(Math.atan2(Math.sin(action.angle - expected), Math.cos(action.angle - expected)))).toBeLessThan(.02);
+      }
       const reply = await payload<PoolReply>(response);
       assertShot(reply.actionMotion, table.position);
       expect(reply.actionMotion!.frames.at(-1)).toEqual(reply.position.balls);
       await expect(stage).toHaveAttribute("data-shot", "1");
-      if (!flat) await expect.poll(staged).toBe(true);
-      else expect(await staged()).toBe(false);
+      if (!flat) {
+        await expect.poll(staged).toBe(1);
+        expect(await page.evaluate(() => (window as ReplayProbe).poolSwitchedDuringReplay)).toBe(true);
+      } else expect(await staged()).toBe(0);
       await expect(stage).not.toHaveAttribute("data-replaying");
+      if (!flat) await button(page, "Reset view").press("Enter");
+      expect(await staged()).toBe(flat ? 0 : 1);
       await expect(stage.locator(".pool-ball-mark:not([data-off])")).toHaveCount(
         reply.position.balls.filter(ball => !ball.pocketed).length + Number(reply.position.ballInHand && reply.position.balls[0].pocketed));
       const { actionMotion: unused, ...saved } = reply;
       await reload(page, url, saved);
       await expect(stage).toHaveAttribute("data-shot", "1");
-      expect(await staged()).toBe(false);
+      expect(await staged()).toBe(0);
+      if (!flat) {
+        await button(page, "Orbit").press("Enter");
+        await losePoolContext(page, stage);
+        await expect(stage).not.toHaveAttribute("data-orbiting");
+        await stage.locator("canvas").dispatchEvent("test-restore-pool");
+        await expect(camera).toBeVisible();
+        expect(await staged()).toBe(0);
+      }
       if (flat) {
         await page.goto(base);
         const shelf = page.getByRole("region", { name: "Continue playing", exact: true });
@@ -339,6 +518,24 @@ test.describe("mounted felt tables", () => {
     await x.press("ArrowRight");
     const cueX = Number(await x.inputValue()), cueY = Number(await y.inputValue());
     expect(cueX).toBeCloseTo(.421, 3);
+    const stage = page.locator(".pool-stage");
+    const orbit = button(page, "Orbit");
+    await orbit.tap();
+    await stage.tap();
+    await stage.press("ArrowLeft");
+    await expect(x).toHaveValue(String(cueX));
+    await expect(y).toHaveValue(String(cueY));
+    await stage.press("Escape");
+    await button(page, "Overhead view").tap();
+    await stage.tap();
+    expect(Number(await x.inputValue())).toBeCloseTo(1, 1);
+    expect(Number(await y.inputValue())).toBeCloseTo(.5, 1);
+    for (const [slider, value] of [[x, cueX], [y, cueY]] as const) {
+      await slider.evaluate((node: HTMLInputElement, value) => {
+        node.value = String(value);
+        node.dispatchEvent(new Event("input", { bubbles: true }));
+      }, value);
+    }
     await button(page, "Confirm cue position").press("Enter");
     await expect(page.getByRole("combobox", { name: "Aim at ball", exact: true })).toBeFocused();
     await expect(button(page, "Shoot")).toBeDisabled();

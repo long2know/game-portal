@@ -61,7 +61,12 @@ test.describe("public felt tables", () => {
           const waiting = await body<{ id: string; status: string }>(await created);
           expect(waiting.status).toBe("waiting");
           const routes: string[] = [];
-          viewer.on("request", request => routes.push(new URL(request.url()).pathname));
+          const writes: string[] = [];
+          viewer.on("request", request => {
+            const path = new URL(request.url()).pathname;
+            routes.push(path);
+            if (request.method() !== "GET" && path.includes("/api/")) writes.push(path);
+          });
           await viewer.goto(url("watch/"));
           const row = viewer.getByRole("list", { name: `Public ${name} tables`, exact: true }).getByRole("listitem")
             .filter({ has: viewer.locator(`#watch-table-${game}-${waiting.id}`) });
@@ -103,14 +108,48 @@ test.describe("public felt tables", () => {
           const after = viewer.waitForResponse(async response => response.url() === read && response.ok() &&
             (await response.json()).position != null);
           if (game === "pool") {
+            await viewer.emulateMedia({ reducedMotion: "no-preference" });
             await expect(page.getByRole("button", { name: "Shoot", exact: true })).toBeEnabled();
             await expect(peer.getByRole("button", { name: "Shoot", exact: true })).toBeHidden();
             const scene = viewer.locator(".pool-stage");
             await expect(scene).toHaveAttribute("data-shot", "0");
             await expect(scene).toHaveAttribute("data-renderer", "webgl2");
-            const publicState = await body<{ position: PoolView }>(await after);
+            const publicState = await body<{ revision: number; position: PoolView }>(await after);
             expect(publicState.position.balls).toEqual((table.position as PoolView).balls);
             await expect(scene.locator(".pool-ball-mark:not([data-off])")).toHaveCount(publicState.position.balls.length);
+            const before = await scene.screenshot();
+            await tap(viewer, "Cue view");
+            expect((await scene.screenshot()).equals(before)).toBe(false);
+            await tap(viewer, "Orbit");
+            await scene.press("ArrowLeft");
+            await scene.press("ArrowUp");
+            expect((await scene.screenshot()).equals(before)).toBe(false);
+            await scene.press("Escape");
+            await tap(viewer, "Zoom in");
+            await scene.tap();
+            await expect(scene.locator(".pool-guide-line")).toBeHidden();
+            await expect(viewer.getByRole("region", { name: "Shot controls" })).toHaveCount(0);
+            await scene.evaluate(node => {
+              new MutationObserver(records => records.forEach(record => {
+                if (record.oldValue === null && node.hasAttribute("data-replaying"))
+                  node.setAttribute("data-test-replay-starts", String(Number(node.getAttribute("data-test-replay-starts")) + 1));
+              })).observe(node, { attributes: true, attributeOldValue: true, attributeFilter: ["data-replaying"] });
+            });
+            const shot = receive(page, url(`api/pool/tables/${waiting.id}/actions`), "POST");
+            await tap(page, "Shoot");
+            const { position: committed } = await body<{ position: PoolView }>(await shot);
+            await expect(scene).toHaveAttribute("data-shot", String(committed.shotNumber));
+            await expect(scene).toHaveAttribute("data-test-replay-starts", "1");
+            await expect(scene).not.toHaveAttribute("data-replaying");
+            await viewer.route(read, route => route.fulfill({ json: publicState }), { times: 1 });
+            const stale = receive(viewer, read, "GET");
+            await viewer.evaluate(() => window.dispatchEvent(new Event("online")));
+            expect(await body(await stale)).toMatchObject({ revision: publicState.revision, position: { shotNumber: 0 } });
+            const current = receive(viewer, read, "GET");
+            expect(await body(await current)).toMatchObject({ position: { shotNumber: committed.shotNumber } });
+            await expect(scene).toHaveAttribute("data-shot", String(committed.shotNumber));
+            await expect(scene).toHaveAttribute("data-test-replay-starts", "1");
+            expect(writes).toEqual([]);
           } else {
             await expect(peer.getByRole("button", { name: "Roll dice", exact: true })).toBeHidden();
             await expect(peer.getByRole("button", { name: "Pass", exact: true })).toBeHidden();
