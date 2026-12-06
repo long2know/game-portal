@@ -1829,6 +1829,20 @@ test.describe("mounted Jade Court expansion", () => {
       expect(await body<Table<Poker>>(await resumed)).toMatchObject({ seat: opening.seat, revision: saved.revision });
       await expect.poll(async () => (await ink()).map(item => item.href)).toEqual(portraitsBySeat);
       await assertPokerLayout(page, saved);
+      if (players === 8) {
+        await page.goto(url(""));
+        await button(page, "Start fresh: Texas Hold’em").tap();
+        const fresh = watch(page, game);
+        await page.getByRole("dialog", { name: "Start fresh?", exact: true })
+          .getByRole("button", { name: "Start fresh", exact: true }).tap();
+        const response = await fresh;
+        expect(response.request().postDataJSON()).toEqual({ players: 8, bots: true });
+        const next = await body<Table<Poker>>(response);
+        expect(next.id).not.toBe(saved.id);
+        await expect(page).toHaveURL(url("holdem/"));
+        await expect(pokerTable(page).getByRole("listitem")).toHaveCount(8);
+        expect(await (await page.request.get(`${game}/${saved.id}`)).json()).toMatchObject({ revision: saved.revision });
+      }
     });
   }
 

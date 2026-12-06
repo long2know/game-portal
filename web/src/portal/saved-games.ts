@@ -28,7 +28,9 @@ function readSave(value: unknown): Save | undefined {
   }
   else return;
   const variant = typeof raw.variant === "string" && raw.variant.length <= 64 ? raw.variant : null;
-  const players = typeof raw.players === "number" && Number.isInteger(raw.players) && raw.players >= 2 && raw.players <= 6 ? raw.players : null;
+  const maxPlayers = target.game === "holdem" ? 8 : 6;
+  const players = typeof raw.players === "number" && Number.isInteger(raw.players) &&
+    raw.players >= 2 && raw.players <= maxPlayers ? raw.players : null;
   const difficulty = raw.botDifficulty;
   const botDifficulty = difficulty === "easy" || difficulty === "standard" || difficulty === "hard" ? difficulty : undefined;
   return {
