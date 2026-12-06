@@ -1,13 +1,14 @@
 # Play-Chip No-Limit Texas Hold’em
 
-`src/JadeCourt.Poker` is a standalone .NET 10 rules library. It is not connected to the portal,
-lobby, or browser. Chips are integers used only within one match; they have no monetary value.
+`src/JadeCourt.Poker` is the standalone .NET 10 rules library behind the portal's
+[Hold’em tables](portal-api.md#play-chip-holdem). Chips are integers used only within one match and
+have no monetary value.
 There are no deposits, rebuys, payouts outside a hand, or transfers between tables.
 
 ## Host interface
 
 - `HoldemTable.Create(startingStacks, smallBlind, bigBlind, firstButtonSeat: 0)` deals hand 1.
-  Stack indexes are fixed, zero-based seat IDs in clockwise order. There are 2–6 seats, at least
+  Stack indexes are fixed, zero-based seat IDs in clockwise order. There are 2–8 seats, at least
   two funded, with a funded initial button. Zero-stack seats sit out. The table total fits in
   `Int32`; blinds are fixed and satisfy `0 < smallBlind <= bigBlind`.
 - `table.View(seat)` is a detached, immutable projection. Use the seat authorized by the host;
@@ -73,7 +74,8 @@ stacks, positions, revisions, and accepted actions. Restore validates the versio
 checksum, deck, and command sequence before returning a table. Invalid data raises
 `InvalidDataException`. The checksum neither authenticates nor encrypts the data; hosts are
 responsible for private, atomic storage and access control. Replay reproduces the saved hand and
-its projections, not future random deals. Advancing a hand replaces its replay log.
+its projections, not future random deals. Advancing a hand replaces its replay log. The version 1
+format is unchanged; existing 2–6-seat tables retain their original seats and draw order.
 
 Run the independently locked tests from the repository root:
 

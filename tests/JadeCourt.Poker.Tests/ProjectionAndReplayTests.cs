@@ -57,6 +57,9 @@ public sealed class ProjectionAndReplayTests
         Play(table, 1, Call);
         Play(table, 2, Raise, 24);
         var snapshot = Checkpoint(table);
+        // Fingerprint of this hand's checkpoint before the seat-limit change.
+        Assert.Equal("3D2719F29A33099A96C5C9001AF3515AA2095F5B17F87C1B2560F65A400F8ED1",
+            Convert.ToHexString(SHA256.HashData(snapshot)));
         var revision = table.View().Revision;
         Reject(HoldemRejection.IllegalAction, () => table.Act(3, revision, new(Raise, 34)));
         Assert.Equal(snapshot, Checkpoint(table));
@@ -92,6 +95,68 @@ public sealed class ProjectionAndReplayTests
         Assert.Empty(restored.View(2).OwnCards);
         MatchViews(table, restored);
         MatchViews(restored, Restore(Checkpoint(restored)));
+    }
+
+    [Theory]
+    [InlineData(7)]
+    [InlineData(8)]
+    public void HighSeatsKeepTheirCardsAndSidePotsAcrossReplayAndButtonRotation(int players)
+    {
+        const string board = "2c 4d 7h 9s Jc";
+        string[] middleHands = ["3c 8c", "5d 6d", "Th Td", "9c Qh", "2s 6s"];
+        string[] hands = ["Ks Qd", .. middleHands.Take(players - 3), "Kh Kd", "As Ad"];
+        int[] stacks = [.. Enumerable.Repeat(100, players - 1), 25];
+        var shortSeat = players - 1;
+        var button = shortSeat - 1;
+        var deck = Rig(button, board, hands);
+        var table = HoldemTable.CreateWithDeck(stacks, 5, 10, button, deck);
+        var opening = table.View();
+        Assert.Equal((button, shortSeat, 0), (opening.ButtonSeat, opening.SmallBlindSeat, opening.BigBlindSeat));
+        Assert.Equal(2 * players, opening.Seats.SelectMany(s => table.View(s.Seat).OwnCards).Distinct().Count());
+        foreach (var seat in opening.Seats)
+            Assert.Equal(Cards(hands[seat.Seat]), table.View(seat.Seat).OwnCards.AsEnumerable());
+
+        for (var seat = 1; seat < button; seat++)
+            Play(table, seat, Fold);
+        Play(table, button, Raise, 20);
+        Play(table, shortSeat, Raise, 25);
+        var saved = Checkpoint(table);
+        var restored = Restore(saved);
+        Assert.Equal(saved, Checkpoint(restored));
+        MatchViews(table, restored);
+
+        foreach (var current in new[] { table, restored })
+        {
+            Play(current, 0, Call);
+            Assert.Null(current.View(button).LegalActions!.Raise);
+            Play(current, button, Call);
+            Play(current, 0, Bet, 10);
+            Play(current, button, Call);
+            CheckDown(current);
+        }
+
+        var final = restored.View();
+        var result = Assert.IsType<HoldemHandResult>(final.Result);
+        Assert.Equal(HoldemEndReason.Showdown, result.Reason);
+        Assert.Equal(Cards(board), final.Board.AsEnumerable());
+        Assert.Equal([shortSeat, 0, button], result.ShowdownHands.Select(h => h.Seat));
+        Assert.Equal([75, 20], result.Pots.Select(p => p.Chips));
+        Assert.Equal(new HoldemAward(shortSeat, 75), Assert.Single(result.Pots[0].Awards));
+        Assert.Equal(new HoldemAward(button, 20), Assert.Single(result.Pots[1].Awards));
+        Conserves(final, stacks.Sum());
+        MatchViews(table, restored);
+
+        var settledCheckpoint = Checkpoint(restored);
+        var settled = Restore(settledCheckpoint);
+        Assert.Equal(settledCheckpoint, Checkpoint(settled));
+        MatchViews(restored, settled);
+        settled.StartNextHandWithDeck(final.Revision, deck);
+        var next = settled.View();
+        Assert.Equal((shortSeat, 0, 1), (next.ButtonSeat, next.SmallBlindSeat, next.BigBlindSeat));
+        Assert.Equal(2, next.HandNumber);
+        Assert.Equal(final.Revision + 1, next.Revision);
+        Assert.Null(next.Result);
+        Conserves(next, stacks.Sum());
     }
 
     [Fact]

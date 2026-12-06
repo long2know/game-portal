@@ -7,6 +7,9 @@ namespace JadeCourt.Poker;
 /// <summary>Authoritative table. Serialize all access to a table instance on the host.</summary>
 public sealed class HoldemTable
 {
+    public const int MinPlayers = 2;
+    public const int MaxPlayers = 8;
+
     private sealed class Seat(int stack)
     {
         internal int Stack = stack;
@@ -46,8 +49,8 @@ public sealed class HoldemTable
         long handNumber, long startRevision, HoldemCard[] deck)
     {
         ArgumentNullException.ThrowIfNull(stacks);
-        if (stacks.Count is < 2 or > 6)
-            throw new ArgumentException("A table needs two to six fixed seats.", nameof(stacks));
+        if (stacks.Count is < MinPlayers or > MaxPlayers)
+            throw new ArgumentException($"A table needs {MinPlayers} to {MaxPlayers} fixed seats.", nameof(stacks));
         if (smallBlind <= 0 || bigBlind < smallBlind)
             throw new ArgumentException("Blinds must satisfy 0 < small blind <= big blind.");
         _seats = stacks.Select(stack => new Seat(stack)).ToArray();

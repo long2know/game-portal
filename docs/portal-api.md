@@ -429,7 +429,7 @@ chips and play at fixed 5/10 blinds; there are no payments, rebuys, or ratings.
 
 | Method and path | Body and result |
 | --- | --- |
-| `POST /api/poker/tables` | `{players, bots, visibility?}`, with 2–6 seats. `bots: true` populates other seats and starts immediately; otherwise the final guest to join starts play. |
+| `POST /api/poker/tables` | `{players, bots, visibility?}`. `players` must be an integer from 2 through 8, or the request returns `invalid_request`. `bots: true` fills every seat except the creator's and starts immediately (up to seven bots); otherwise the final guest to join starts play. |
 | `POST /api/poker/join` | `{invite}` or public `{tableId}` seats the caller. A member retry returns the same seat. |
 | `GET /api/poker/tables/{id}` | A member's own view of the committed table. |
 | `GET /api/poker/resume` | `{tableId}` for the caller's most recently joined or created, unexpired waiting or playing table; otherwise `null`. |

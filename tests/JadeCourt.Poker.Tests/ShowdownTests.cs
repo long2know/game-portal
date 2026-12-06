@@ -131,4 +131,13 @@ public sealed class ShowdownTests
         Assert.Equal(6, Assert.Single(done.Result.Pots).Chips);
         Conserves(done, 6);
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(9)]
+    public void TableCreationRejectsUnsupportedSeatCounts(int players)
+    {
+        Assert.Throws<ArgumentException>("stacks",
+            () => HoldemTable.Create(Enumerable.Repeat(100, players).ToArray(), 5, 10));
+    }
 }

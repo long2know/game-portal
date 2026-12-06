@@ -5,8 +5,11 @@ namespace JadeCourt.Poker.Tests;
 
 public sealed class BotTests
 {
-    [Fact]
-    public void BotsChooseLegalActionsAndFinishHandsWithinTheDecisionBudget()
+    [Theory]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(8)]
+    public void BotsChooseLegalActionsAndFinishHandsWithinTheDecisionBudget(int players)
     {
         var random = new Random(351);
         HoldemCard[] NextDeck()
@@ -16,7 +19,9 @@ public sealed class BotTests
             return deck;
         }
 
-        var table = HoldemTable.CreateWithDeck([120, 105, 90, 75, 60, 45], 2, 4, 0, NextDeck());
+        var stacks = Enumerable.Range(0, players).Select(seat => 120 - seat * 15).ToArray();
+        var table = HoldemTable.CreateWithDeck(stacks, 2, 4, 0, NextDeck());
+        var total = stacks.Sum();
         var played = new HashSet<HoldemActionKind>();
         const int hands = 8;
         for (var hand = 1; hand <= hands; hand++)
@@ -27,7 +32,7 @@ public sealed class BotTests
                 var action = HoldemBot.Decide(view);
                 played.Add(action.Kind);
                 table.Act(seat, view.Revision, action);
-                Conserves(table.View(), 495);
+                Conserves(table.View(), total);
             }
 
             var terminal = table.View();

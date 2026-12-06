@@ -6,7 +6,8 @@ namespace Mahjong.Server.Tests;
 
 public sealed class PokerTableTests
 {
-    private const string Api = "/portal/api/poker";
+    private const string PokerApi = "/api/poker";
+    private const string Api = "/portal" + PokerApi;
 
     [Fact]
     public async Task PrivateSeatsReconnectAndEitherMayDealTheNextHandOnce()
@@ -110,42 +111,155 @@ public sealed class PokerTableTests
     }
 
     [Fact]
-    public async Task SeatsFillWithBoundedBotActionsAndCreateCannotSpecifySecretsOrStakes()
+    public async Task CreateRejectsUnsupportedSeatCountsAndCannotSpecifySecretsOrStakes()
     {
         await using var server = PortalServer();
         await server.StartAsync();
         var host = await Guest(server, "Human");
-        foreach (var count in new[] { 1, 7 })
+        foreach (var count in new[] { 1, 9, int.MaxValue })
             await Error(await host.Request(HttpMethod.Post, Api + "/tables", new { players = count, bots = true }),
                 HttpStatusCode.BadRequest, "invalid_request");
+        await Error(await host.Request(HttpMethod.Post, Api + "/tables", new { players = 7.5, bots = true }),
+            HttpStatusCode.BadRequest, "invalid_request");
         await Error(await host.Request(HttpMethod.Post, Api + "/tables", new { players = 2, bots = true, seed = 25, chips = 100 }),
             HttpStatusCode.BadRequest, "invalid_request");
         Assert.Null((await Read(host, Api + "/resume")).Text("tableId"));
+    }
 
-        var table = await Post(host, Api + "/tables", new { players = 6, bots = true });
+    [Theory]
+    [InlineData(6, "/portal")]
+    [InlineData(7, "/portal")]
+    [InlineData(8, "/game-portal")]
+    public async Task BotSeatsPlayToSettlementAndResumeTheNextHand(int players, string mount)
+    {
+        await using var server = PortalServer().WithSetting("BASE_URL", mount);
+        await server.StartAsync();
+        var host = new User(server, mount);
+        await host.Guest("Human");
+        var viewer = new User(server, mount);
+
+        var table = await Post(host, PokerApi + "/tables", new { players, bots = true, visibility = "public" });
+        var id = table.Text("id");
+        var path = PokerApi + "/tables/" + id;
         Assert.Equal("playing", table.Text("status"));
         Assert.Equal(0, Revision(table));
         Assert.Null(table.Text("invite"));
         var seats = table.GetProperty("seats").EnumerateArray().ToArray();
-        Assert.Equal(6, seats.Length);
+        Assert.Equal(Enumerable.Range(0, players), seats.Select(seat => seat.GetProperty("seat").GetInt32()));
         Assert.False(seats[0].GetProperty("bot").GetBoolean());
-        Assert.All(seats[1..], seat =>
-        {
-            Assert.True(seat.GetProperty("bot").GetBoolean());
-            Assert.True(seat.GetProperty("occupied").GetBoolean());
-        });
+        Assert.All(seats[1..], seat => Assert.True(seat.GetProperty("bot").GetBoolean()));
+        Assert.All(seats, seat => Assert.True(seat.GetProperty("occupied").GetBoolean()));
         AssertView(table, 0, true);
         Assert.Equal(0, Position(table).GetProperty("actingSeat").GetInt32());
+        Assert.Empty(Position(table).GetProperty("board").EnumerateArray());
+        Assert.All(Position(table).GetProperty("seats").EnumerateArray(),
+            seat => Assert.True(seat.GetProperty("dealtIn").GetBoolean()));
         var engineRevision = Position(table).GetProperty("revision").GetInt64();
         Assert.True(engineRevision > 1);
-        Assert.Equal(6000, Position(table).GetProperty("seats").EnumerateArray().Sum(s =>
-            s.GetProperty("stack").GetInt32() + s.GetProperty("handCommitted").GetInt32()));
-        var path = Api + "/tables/" + table.Text("id") + "/actions";
-        await Error(await host.Request(HttpMethod.Post, path, Action(engineRevision, "fold")), HttpStatusCode.Conflict, "stale_room");
-        var folded = await Post(host, path, Action(Revision(table), "fold"));
+        AssertChips(table, players * 1000);
+        AssertWatch(table, await ReadWatch(viewer, id));
+
+        await Error(await host.Request(HttpMethod.Post, path + "/actions", Action(engineRevision, "fold")),
+            HttpStatusCode.Conflict, "stale_room");
+        var folded = await Post(host, path + "/actions", Action(Revision(table), "fold"));
         Assert.Equal(1, Revision(folded));
+        Assert.True(Position(folded).GetProperty("revision").GetInt64() > engineRevision + 1);
         Assert.Equal(JsonValueKind.Object, Position(folded).GetProperty("result").ValueKind);
         Assert.True(Position(folded).GetProperty("seats")[0].GetProperty("folded").GetBoolean());
+        AssertView(folded, 0, false);
+        AssertSameCards(table, folded);
+        AssertChips(folded, players * 1000);
+        AssertWatch(folded, await ReadWatch(viewer, id));
+
+        var next = await Post(host, path + "/next", new { revision = Revision(folded) });
+        Assert.Equal(2, Revision(next));
+        Assert.Equal(2, Position(next).GetProperty("handNumber").GetInt32());
+        Assert.Equal("playing", next.Text("status"));
+        var nextActor = Position(next).GetProperty("actingSeat");
+        var inProgress = Position(next).GetProperty("result").ValueKind == JsonValueKind.Null;
+        if (inProgress) Assert.Equal(0, nextActor.GetInt32());
+        else Assert.Equal(JsonValueKind.Null, nextActor.ValueKind);
+        AssertView(next, 0, inProgress);
+        AssertChips(next, players * 1000);
+        var watch = await ReadWatch(viewer, id);
+        AssertWatch(next, watch);
+
+        await server.StopAsync();
+        await server.StartAsync();
+        Assert.Equal(id, (await Read(host, PokerApi + "/resume")).Text("tableId"));
+        Assert.True(JsonElement.DeepEquals(next, await Read(host, path)));
+        Assert.True(JsonElement.DeepEquals(watch, await ReadWatch(viewer, id)));
+        Assert.Empty(viewer.Cookies.GetAllCookies());
+    }
+
+    [Fact]
+    public async Task EightHumanSeatsJoinPlayAndTransferTheHostToSeatSeven()
+    {
+        await using var server = PortalServer();
+        await server.StartAsync();
+        var host = await Guest(server, "Button");
+        var viewer = new User(server, "/portal");
+        var waiting = await Post(host, Api + "/tables", new { players = 8, bots = false, visibility = "public" });
+        var tableId = waiting.Text("id");
+        var path = Api + "/tables/" + tableId;
+        var invite = waiting.Text("invite");
+        var members = new List<User> { host };
+        var joined = waiting;
+        for (var seat = 1; seat < 8; seat++)
+        {
+            var guest = await Guest(server, $"Seat {seat}");
+            members.Add(guest);
+            joined = await Post(guest, Api + "/join", seat == 7 ? new { invite } : new { tableId });
+            Assert.Equal(seat, joined.GetProperty("seat").GetInt32());
+            Assert.Equal(seat, Revision(joined));
+            Assert.Equal(seat == 7 ? "playing" : "waiting", joined.Text("status"));
+        }
+        Assert.Null(joined.Text("invite"));
+        AssertView(joined, 7, false);
+        Assert.True(JsonElement.DeepEquals(joined, await Post(members[7], Api + "/join", new { tableId })));
+
+        var openings = await Task.WhenAll(members.Select(member => Read(member, path)));
+        for (var seat = 0; seat < 8; seat++)
+            AssertView(openings[seat], seat, seat == 3);
+        Assert.Equal(16, openings.SelectMany(Cards).Distinct().Count());
+        Assert.All(joined.GetProperty("seats").EnumerateArray(), seat =>
+        {
+            Assert.True(seat.GetProperty("occupied").GetBoolean());
+            Assert.False(seat.GetProperty("bot").GetBoolean());
+        });
+        await Error(await (await Guest(server, "Outside")).Request(HttpMethod.Post, Api + "/join", new { tableId }),
+            HttpStatusCode.NotFound, "room_not_found");
+
+        for (var seat = 3; seat < 7; seat++)
+            joined = await Post(members[seat], path + "/actions", Action(Revision(joined), "fold"));
+        Assert.Equal(7, Position(joined).GetProperty("actingSeat").GetInt32());
+        joined = await Post(members[7], path + "/actions", Action(Revision(joined), "raise", 1000));
+        AssertSameCards(openings[7], joined);
+        for (var seat = 0; seat < 2; seat++)
+            joined = await Post(members[seat], path + "/actions", Action(Revision(joined), "fold"));
+        var settled = await Post(members[2], path + "/actions", Action(Revision(joined), "call"));
+        AssertView(settled, 2, false);
+        AssertSameCards(openings[2], settled);
+        var result = Position(settled).GetProperty("result");
+        Assert.Equal(new[] { "pots", "reason", "showdownHands" },
+            result.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+        var shown = result.GetProperty("showdownHands").EnumerateArray().ToArray();
+        Assert.Equal(new[] { 2, 7 }, shown.Select(hand => hand.GetProperty("seat").GetInt32()));
+        foreach (var hand in shown)
+            Assert.Equal(Cards(openings[hand.GetProperty("seat").GetInt32()]), CardValues(hand.GetProperty("cards")));
+        Assert.Equal(5, Position(settled).GetProperty("board").GetArrayLength());
+        AssertChips(settled, 8000);
+        AssertWatch(settled, await ReadWatch(viewer, tableId));
+
+        var handoff = await Post(host, path + "/exit", new { revision = Revision(settled), nextHostSeat = 7 });
+        var promoted = await Read(members[7], path);
+        Assert.Equal(Revision(settled) + 1, Revision(handoff));
+        Assert.Equal(Revision(handoff), Revision(promoted));
+        Assert.Equal(7, promoted.GetProperty("hostSeat").GetInt32());
+        Assert.True(promoted.GetProperty("seats")[0].GetProperty("bot").GetBoolean());
+        Assert.True(JsonElement.DeepEquals(result, Position(promoted).GetProperty("result")));
+        AssertSameCards(openings[7], promoted);
+        await Error(await host.Request(HttpMethod.Get, path), HttpStatusCode.NotFound, "room_not_found");
     }
 
     private static object Action(long revision, string kind, int? to = null) =>
@@ -157,13 +271,38 @@ public sealed class PokerTableTests
     private static async Task<JsonElement> Read(User guest, string path) =>
         await Ok(await guest.Request(HttpMethod.Get, path));
 
+    private static async Task<JsonElement> ReadWatch(User viewer, string id) =>
+        await Ok(await viewer.Request(HttpMethod.Get, "/api/watch/public/holdem/" + id, includeOrigin: false));
+
     private static JsonElement Position(JsonElement table) => table.GetProperty("position");
     private static long Revision(JsonElement table) => table.GetProperty("revision").GetInt64();
     private static IEnumerable<(int Rank, int Suit)> Cards(JsonElement table) =>
-        Position(table).GetProperty("ownCards").EnumerateArray()
-            .Select(card => (card.GetProperty("rank").GetInt32(), card.GetProperty("suit").GetInt32()));
+        CardValues(Position(table).GetProperty("ownCards"));
+    private static IEnumerable<(int Rank, int Suit)> CardValues(JsonElement cards) =>
+        cards.EnumerateArray().Select(card => (card.GetProperty("rank").GetInt32(), card.GetProperty("suit").GetInt32()));
 
     private static void AssertSameCards(JsonElement before, JsonElement after) => Assert.Equal(Cards(before), Cards(after));
+
+    private static void AssertChips(JsonElement table, int total) =>
+        Assert.Equal(total, Position(table).GetProperty("seats").EnumerateArray().Sum(s =>
+            s.GetProperty("stack").GetInt32() + s.GetProperty("handCommitted").GetInt32()));
+
+    private static void AssertWatch(JsonElement table, JsonElement watch)
+    {
+        Assert.Equal("holdem", watch.Text("game"));
+        Assert.Equal(table.Text("status"), watch.Text("status"));
+        Assert.Equal(Revision(table), Revision(watch));
+        Assert.Equal(new[] { "game", "position", "revision", "seats", "status", "turnSeat" },
+            watch.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+        Assert.True(JsonElement.DeepEquals(table.GetProperty("seats"), watch.GetProperty("seats")));
+        Assert.True(JsonElement.DeepEquals(Position(table).GetProperty("actingSeat"), watch.GetProperty("turnSeat")));
+        var position = Position(watch);
+        Assert.Equal(new[] { "board", "buttonSeat", "handNumber", "matchWinnerSeat", "potChips", "seats", "street" },
+            position.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+        foreach (var field in position.EnumerateObject())
+            Assert.True(JsonElement.DeepEquals(field.Value, Position(table).GetProperty(field.Name)),
+                $"Watch field {field.Name} differs from the committed table.");
+    }
 
     private static void AssertView(JsonElement table, int seat, bool canAct)
     {

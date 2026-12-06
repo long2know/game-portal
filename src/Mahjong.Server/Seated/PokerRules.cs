@@ -12,7 +12,7 @@ internal static class PokerRules
     private const int BigBlind = 10;
     private const int MaxBotActions = 256;
 
-    public static readonly SeatedRules Game = new("poker", 2, 6, Start, View, Advance);
+    public static readonly SeatedRules Game = new("poker", HoldemTable.MinPlayers, HoldemTable.MaxPlayers, Start, View, Advance);
 
     public static void Map(WebApplication app) => SeatedApi.Map<HoldemAction>(app, Game, ReadAction, Act, Next);
 
