@@ -1,8 +1,9 @@
-Pooltool — frictionless elastic ball collision model
+Pooltool — frictionless elastic ball collision and camera behavior
 Upstream: https://github.com/ekiefl/pooltool
 Revision: fbcd0c9a7ad04a86cc4eb73751525d0c160bc085
-Source: pooltool/physics/resolve/ball_ball/frictionless_elastic/__init__.py
+Collision source: pooltool/physics/resolve/ball_ball/frictionless_elastic/__init__.py
 Model description: https://ekiefl.github.io/2020/04/24/pooltool-theory/#1-elastic-instantaneous-frictionless
+Camera source: pooltool/ani/camera/_camera.py
 
 The pinned upstream LICENSE.txt is Apache License, Version 2.0:
 https://github.com/ekiefl/pooltool/blob/fbcd0c9a7ad04a86cc4eb73751525d0c160bc085/LICENSE.txt
@@ -14,4 +15,11 @@ src/JadeCourt.Games/Pool/PoolPhysics.cs. It uses a signed planar dot product
 in place of the relative-angle calculation and transfers only approaching
 normal motion, preserving each ball's tangential velocity. The collision
 schedule, cloth, cushions, pockets, rules and bot are Jade Court's work.
-No Pooltool runtime, Python dependencies, or assets are redistributed.
+
+The fixation-point yaw and elevation clamp, distance-based dolly, and raised
+cue head position were adapted from the pinned camera source in
+web/src/portal/games/pool-camera.ts. The TypeScript camera basis, perspective
+projection and picking math, and the WebGL renderer and scene are original
+Jade Court implementations, not a port of Panda3D or its scene graph.
+No Pooltool runtime, Python dependencies, models, artwork, or other assets
+are redistributed.
