@@ -1,7 +1,7 @@
 import type { PoolPoint } from "./pool-types";
 
 type TouchDrag = { move: (event: PointerEvent) => void; tap?: (event: PointerEvent) => void };
-type Single = { id: number; x: number; y: number; drag: TouchDrag; moved: boolean };
+type Single = { id: number; x: number; y: number; drag: TouchDrag; last?: PoolPoint };
 
 export class PoolTouch {
   private readonly contacts = new Map<number, PoolPoint>();
@@ -19,7 +19,7 @@ export class PoolTouch {
       stage.setPointerCapture(id);
       if (this.contacts.size === 1 && event.isPrimary) {
         const drag = start(event);
-        if (drag) this.single = { id, x, y, drag, moved: false };
+        if (drag) this.single = { id, x, y, drag };
       } else {
         this.cancelSingle();
         this.spread = this.contacts.size === 2 ? this.distance() : undefined;
@@ -74,8 +74,11 @@ export class PoolTouch {
     } else if (this.single && this.latest) {
       const { single, latest } = this;
       this.latest = undefined;
-      single.moved ||= Math.hypot(latest.clientX - single.x, latest.clientY - single.y) > 4;
-      if (single.moved) single.drag.move(latest);
+      const { clientX: x, clientY: y } = latest;
+      if (single.last ? single.last.x !== x || single.last.y !== y : Math.hypot(x - single.x, y - single.y) > 4) {
+        single.last = { x, y };
+        single.drag.move(latest);
+      }
     }
   }
 
@@ -84,7 +87,7 @@ export class PoolTouch {
     if (up) {
       if (this.single?.id === event.pointerId) this.latest = event;
       this.apply();
-      if (this.single?.id === event.pointerId && !this.single.moved) this.single.drag.tap?.(event);
+      if (this.single?.id === event.pointerId && !this.single.last) this.single.drag.tap?.(event);
     }
     this.contacts.delete(event.pointerId);
     // Never hand the remainder of a pinch or a cancelled contact back to one-finger input.

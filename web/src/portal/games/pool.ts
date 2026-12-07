@@ -2,7 +2,7 @@ import { button, el, text } from "../dom";
 import type { PortalHost } from "../host";
 import { Multiplayer, type MatchView, type MultiplayerTable } from "./multiplayer";
 import { ballRadius } from "./pool-gl";
-import { ballName, feltLocation, PoolTable, type PoolAim } from "./pool-table";
+import { ballName, feltLocation, PoolTable, type PoolAim, type PoolPick } from "./pool-table";
 import { poolPockets, type PoolAction, type PoolActionMotion, type PoolBall, type PoolPoint, type PoolView } from "./pool-types";
 import { field } from "./shared";
 
@@ -134,10 +134,10 @@ function match(play: (action: PoolAction) => void): MatchView<PoolView, PoolActi
     if (target) angle = angleTo(cue, target);
   }
 
-  function aimOnTable(event: PointerEvent): void {
+  function aimOnTable(event: PointerEvent, pick: PoolPick): void {
     if (!active) return;
     if (scene.stage.hasAttribute("data-replaying")) { scene.stop(); return; }
-    const point = scene.pointAt(event, placing);
+    const point = pick(event, placing);
     const margin = placing ? inset : 0;
     if (!point || point.x < margin || point.x > 2 - margin || point.y < margin || point.y > 1 - margin) return;
     if (placing) setCue(point, event.pointerType === "touch");

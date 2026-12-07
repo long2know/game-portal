@@ -13,9 +13,10 @@ const minZoom = .80, maxZoom = 1.60, zoomStep = 1.15;
 const minPitch = .30, maxPitch = 1.45;
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 export type PoolAim = { cue: PoolPoint; angle: number; ballInHand: boolean; placing: boolean; pocket: number | null };
+export type PoolPick = (event: PointerEvent, placing: boolean) => PoolPoint | null;
 type Sightline = Pick<PoolAim, "cue" | "angle">;
 type Gesture = { id: number; x: number; y: number; orbit: boolean; moved: boolean };
-type ShotInput = { aim: (event: PointerEvent) => void; power: () => number; setPower: (value: number) => void };
+type ShotInput = { aim: (event: PointerEvent, pick: PoolPick) => void; power: () => number; setPower: (value: number) => void };
 type Grip = { at: PoolPoint; backwards: PoolPoint };
 export const ballName = (id: number) => id ? `Ball ${id}` : "Cue ball";
 
@@ -217,7 +218,8 @@ export class PoolTable {
       const gesture = this.gesture;
       if (!gesture || gesture.id !== event.pointerId) return;
       this.releaseMouse();
-      if (!gesture.orbit && !gesture.moved && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) <= 8) shotInput?.aim(event);
+      if (!gesture.orbit && !gesture.moved && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) <= 8)
+        shotInput?.aim(event, this.picker());
     }, { signal });
     for (const type of ["pointercancel", "lostpointercapture", "pointerleave"] as const) {
       this.stage.addEventListener(type, event => {
@@ -320,7 +322,10 @@ export class PoolTable {
         } };
       }
     }
-    return { move: input.aim, tap: input.aim };
+    // Cue view follows the guide; a drag must keep picking against the view it started in.
+    const pick = this.picker();
+    const aim = (next: PointerEvent) => input.aim(next, pick);
+    return { move: aim, tap: aim };
   }
 
   private paintGrip(aim?: PoolAim): void {
@@ -415,15 +420,18 @@ export class PoolTable {
     this.updateCamera();
   }
 
-  pointAt(event: MouseEvent, placing: boolean): PoolPoint | null {
+  private picker(): PoolPick {
     const box = this.stage.getBoundingClientRect();
-    if (!box.width || !box.height || this.orbitActive) return null;
-    const x = (event.clientX - box.left) / box.width, y = (event.clientY - box.top) / box.height;
-    if (x < 0 || x > 1 || y < 0 || y > 1) return null;
-    const z = placing ? 0 : ballRadius;
-    if (this.renderer) return this.renderer.unproject(viewWidth * (x - .5), viewHeight * (y - .5), z);
+    const perspective = this.renderer?.pick();
+    if (!box.width || !box.height || this.orbitActive || (this.renderer && !perspective)) return () => null;
     const scale = Math.min(box.width / viewWidth, box.height / viewHeight);
-    return unproject(box.width * (x - .5) / scale, box.height * (y - .5) / scale, z, true);
+    return (event, placing) => {
+      const x = (event.clientX - box.left) / box.width, y = (event.clientY - box.top) / box.height;
+      if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+      const z = placing ? 0 : ballRadius;
+      return perspective ? perspective(viewWidth * (x - .5), viewHeight * (y - .5), z) :
+        unproject(box.width * (x - .5) / scale, box.height * (y - .5) / scale, z, true);
+    };
   }
 
   show(position: PoolView, roster: Seat[], viewer: number | null, aim?: PoolAim, trace?: PoolMotion, newTable = false): void {

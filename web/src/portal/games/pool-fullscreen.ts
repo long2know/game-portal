@@ -94,7 +94,8 @@ export class PoolFullscreen {
       this.root.prepend(this.panel);
       this.restore(refocus);
     } else if (document.fullscreenElement === this.panel) {
-      await document.exitFullscreen().catch(() => {});
+      try { await document.exitFullscreen(); }
+      catch (error) { console.warn("Could not exit Pool fullscreen.", error); }
       if (this.active && document.fullscreenElement !== this.panel) this.restore(refocus);
     }
   }

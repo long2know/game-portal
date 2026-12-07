@@ -400,7 +400,7 @@ export function poolRenderer(canvas: HTMLCanvasElement) {
         drawScene(colorPass, true);
       },
       project(x: number, y: number, z: number) { return view?.project(x, y, z) ?? null; },
-      unproject(x: number, y: number, z: number) { return view?.unproject(x, y, z) ?? null; },
+      pick() { return view?.unproject; },
       cuePoints() {
         if (!cueVisible || !view) return [];
         return [.776, .62, .46, .30, .14, .02].map(back => view!.project(

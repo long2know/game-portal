@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page, Response, TestInfo } from "@playwright/test";
 import type { CrapsView } from "../src/portal/games/craps-table";
 import type { MultiplayerTable } from "../src/portal/games/multiplayer";
+import { ballRadius, defaultPoolCamera, makePoolView, viewHeight, viewWidth } from "../src/portal/games/pool-camera";
 import type { PoolAction, PoolActionMotion, PoolVariant, PoolView } from "../src/portal/games/pool-types";
 import { fitsPhone, poolMark, poolPixels, receive, withPoolTouches } from "./portal-support";
 
@@ -516,8 +517,22 @@ test.describe("mounted felt tables", () => {
     await expect(stage).toHaveAttribute("data-camera", "cue");
     await expect(orbit).toHaveAttribute("aria-pressed", "false");
     await page.screenshot({ path: info.outputPath("pool-fullscreen-landscape.png") });
-    if (supportsNative) await page.evaluate(() => document.exitFullscreen());
-    else await button(page, "Exit fullscreen").tap();
+    if (supportsNative) {
+      await page.evaluate(() => {
+        const exit = document.exitFullscreen.bind(document);
+        document.exitFullscreen = () => {
+          document.exitFullscreen = exit;
+          return Promise.reject(new Error("Native exit rejected for test"));
+        };
+      });
+      const warned = page.waitForEvent("console", { predicate: msg =>
+        msg.type() === "warning" && msg.text().includes("Could not exit Pool fullscreen.") });
+      await button(page, "Exit fullscreen").tap();
+      expect((await warned).text()).toContain("Native exit rejected for test");
+      await expect(button(page, "Exit fullscreen")).toBeVisible();
+      expect(await page.evaluate(() => document.fullscreenElement?.className)).toBe("pool-presentation");
+      await page.evaluate(() => document.exitFullscreen());
+    } else await button(page, "Exit fullscreen").tap();
     await expect(button(page, "Fullscreen")).toBeFocused();
     await expect(page.locator(".site-nav")).toBeVisible();
     await expect(button(page, "Leave table")).toBeVisible();
@@ -710,6 +725,58 @@ test.describe("mounted felt tables", () => {
       await payload<PoolReply>(response);
       expect(writes).toHaveLength(1);
     });
+  });
+
+  test("Pool Cue-view touch drag keeps the initial picking basis through a stationary lift", async ({ page, baseURL }) => {
+    const base = baseURL!;
+    await page.setViewportSize({ width: 320, height: 760 });
+    await setupFelt(page, base, "pool");
+    const table = await startFelt<PoolReply>(page, base, "pool", "Play solo", { players: 1, bots: false, variant: "eight-ball" });
+    const url = tableUrl(base, "pool", table);
+    const shots: unknown[] = [];
+    page.on("request", request => { if (request.url() === `${url}/actions`) shots.push(request.postDataJSON()); });
+    const stage = page.locator(".pool-stage");
+    const aim = page.getByRole("slider", { name: /^Aim angle/ });
+    await button(page, "Cue view").tap();
+    await stage.scrollIntoViewIfNeeded();
+    await expect(stage).toHaveAttribute("data-camera", "cue");
+    const openingTarget = await page.getByRole("combobox", { name: "Aim at ball", exact: true }).inputValue();
+    const { x, y, width, height, aspect } = await stage.evaluate((node: HTMLElement) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      const canvas = node.querySelector("canvas")!;
+      node.addEventListener("pointermove", event => node.setAttribute("data-test-finger", JSON.stringify([event.clientX, event.clientY])));
+      return { x, y, width, height, aspect: canvas.width / canvas.height };
+    });
+    const [cue, ...rack] = table.position.balls;
+    const target = rack.find(ball => String(ball.id) === openingTarget)!;
+    const pick = makePoolView({ ...defaultPoolCamera, mode: "cue" }, aspect,
+      { cue, angle: Math.atan2(target.y - cue.y, target.x - cue.x) }).unproject;
+    const edges = [...rack].sort((a, b) => a.y - b.y);
+    const contacts = await Promise.all([edges[0], edges.at(-1)!].map(async ball => {
+      const mark = await poolMark(stage, ball.id);
+      return { id: 1, x: x + mark.x, y: y + mark.y };
+    }));
+    await withPoolTouches(page, stage, async send => {
+      await send("touchStart", { ...contacts[0], x: contacts[0].x - 12 });
+      for (const contact of contacts) {
+        await send("touchMove", contact);
+        const [px, py] = JSON.parse((await stage.getAttribute("data-test-finger"))!) as [number, number];
+        const point = pick(viewWidth * ((px - x) / width - .5), viewHeight * ((py - y) / height - .5), ballRadius)!;
+        const degrees = Math.atan2(point.y - cue.y, point.x - cue.x) * 180 / Math.PI;
+        const expected = String(Math.round((degrees + 360) * 10) / 10 % 360);
+        await expect(aim).toHaveValue(expected);
+      }
+      const lastAngle = await aim.inputValue();
+      const guide = stage.locator(".pool-guide-line");
+      await guide.evaluate(line => new MutationObserver(() => line.setAttribute("data-test-redrawn", ""))
+        .observe(line, { attributeFilter: ["x2", "y2"] }));
+      await send("touchEnd");
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await expect(aim).toHaveValue(lastAngle);
+      await expect(guide).not.toHaveAttribute("data-test-redrawn");
+    });
+    expect(shots).toEqual([]);
+    expect(await read<PoolView>(page, url)).toMatchObject({ revision: table.revision, position: { shotNumber: 0 } });
   });
 
   test("Pool uses sample time for linear replay, discrete drops and the final committed layout", async ({ page, baseURL }) => {
