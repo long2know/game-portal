@@ -30,7 +30,7 @@ function clearCue(cue: PoolPoint, balls: PoolBall[]): PoolPoint {
 }
 
 function match(play: (action: PoolAction) => void): MatchView<PoolView, PoolActionMotion> {
-  const scene = new PoolTable(aimOnTable);
+  const scene = new PoolTable({ aim: aimOnTable, power: () => power.valueAsNumber, setPower: adjustPower });
   const angleControl = range(0, 359.9, .1, 0);
   const power = range(1, 100, 1, 60);
   const aimAt = el("select");
@@ -41,7 +41,7 @@ function match(play: (action: PoolAction) => void): MatchView<PoolView, PoolActi
   const cueNote = el("p", "felt-note");
   cueNote.setAttribute("role", "status");
   const cuePlacement = el("div", "felt-controls-row", field("Cue along table", cueX), field("Cue across table", cueY));
-  const feedback = el("p", "felt-note");
+  const feedback = el("p", "felt-note pool-aim-help");
   const angleRead = el("span");
   const powerRead = el("span", "", " · 60%");
   angleRead.setAttribute("aria-hidden", "true");
@@ -59,7 +59,7 @@ function match(play: (action: PoolAction) => void): MatchView<PoolView, PoolActi
     if (!placing) aimAt.focus({ preventScroll: true });
   });
   const shoot = button("Shoot", "button primary", () => {
-    if (!active || !position || placing || callsPocket() && pocket.value === "") return;
+    if (!active || !position || scene.touching || placing || callsPocket() && pocket.value === "") return;
     scene.stop();
     play({ kind: "shoot", angle, power: power.valueAsNumber / 100,
       ...(position.ballInHand ? { cueX: cue.x, cueY: cue.y } : {}),
@@ -68,7 +68,7 @@ function match(play: (action: PoolAction) => void): MatchView<PoolView, PoolActi
   const actions = el("section", "felt-controls pool-play", el("h3", "", "Your cue"), feedback,
     cuePlacement, cueNote, aimFields, requiredPocket, el("div", "felt-actions", changeCue, shoot));
   actions.setAttribute("aria-label", "Shot controls");
-  scene.root.firstElementChild!.after(actions);
+  scene.addShotControls(actions);
   let table: MultiplayerTable<PoolView> | undefined;
   let position: PoolView | undefined;
   let cue = cueDefault;
@@ -78,7 +78,8 @@ function match(play: (action: PoolAction) => void): MatchView<PoolView, PoolActi
   let localTurn = false;
   const callsPocket = () => position?.variant === "eight-ball" && position.targetBall === 8;
   const currentAim = (): PoolAim | undefined => localTurn && position ?
-    { angle, cue, ballInHand: position.ballInHand, pocket: callsPocket() && pocket.value !== "" ? Number(pocket.value) : null } : undefined;
+    { angle, cue, ballInHand: position.ballInHand, placing,
+      pocket: callsPocket() && pocket.value !== "" ? Number(pocket.value) : null } : undefined;
 
   function defaultAim(): void {
     if (!position) return;
@@ -100,8 +101,10 @@ function match(play: (action: PoolAction) => void): MatchView<PoolView, PoolActi
 
   function refresh(draw = true): void {
     if (!position) return;
+    const focus = document.activeElement;
     const clear = isClear(cue, position.balls);
     actions.hidden = !localTurn;
+    actions.toggleAttribute("data-quick-shot", !position.ballInHand && !callsPocket());
     cuePlacement.hidden = cueNote.hidden = !placing;
     aimFields.hidden = placing;
     requiredPocket.hidden = !callsPocket() || placing;
@@ -111,6 +114,8 @@ function match(play: (action: PoolAction) => void): MatchView<PoolView, PoolActi
     shoot.setAttribute("aria-disabled", String(!active || callsPocket() && pocket.value === ""));
     text(changeCue, placing ? "Confirm cue position" : "Move cue ball");
     for (const control of [cueX, cueY, aimAt, angleControl, pocket, power]) control.disabled = !active;
+    if (scene.isFullscreen && focus instanceof HTMLElement && actions.contains(focus) && focus.closest("[hidden]"))
+      scene.heading.focus({ preventScroll: true });
     scene.stage.toggleAttribute("data-aimable", active);
     text(feedback, placing ? "Tap clear felt or use the sliders to place the cue ball." :
       "Tap the felt to aim. The line shows direction, not the outcome.");
@@ -119,9 +124,11 @@ function match(play: (action: PoolAction) => void): MatchView<PoolView, PoolActi
     if (draw) scene.setAim(currentAim());
   }
 
-  function setCue(point: PoolPoint): void {
-    cue = { x: clamp(Math.round(point.x * 1000) / 1000, inset, 2 - inset),
+  function setCue(point: PoolPoint, requireClear = false): void {
+    const candidate = { x: clamp(Math.round(point.x * 1000) / 1000, inset, 2 - inset),
       y: clamp(Math.round(point.y * 1000) / 1000, inset, 1 - inset) };
+    if (requireClear && position && !isClear(candidate, position.balls)) return;
+    cue = candidate;
     cueX.value = String(cue.x); cueY.value = String(cue.y);
     const target = position?.balls.find(ball => String(ball.id) === aimAt.value);
     if (target) angle = angleTo(cue, target);
@@ -133,7 +140,7 @@ function match(play: (action: PoolAction) => void): MatchView<PoolView, PoolActi
     const point = scene.pointAt(event, placing);
     const margin = placing ? inset : 0;
     if (!point || point.x < margin || point.x > 2 - margin || point.y < margin || point.y > 1 - margin) return;
-    if (placing) setCue(point);
+    if (placing) setCue(point, event.pointerType === "touch");
     else if (dist(cue, point) > .01) { angle = angleTo(cue, point); aimAt.value = ""; }
     refresh();
   }
@@ -150,9 +157,19 @@ function match(play: (action: PoolAction) => void): MatchView<PoolView, PoolActi
     aimAt.value = "";
     refresh();
   });
-  power.addEventListener("input", () => {
+  function reflectPower(): void {
     text(powerRead, ` · ${power.value}%`);
     power.setAttribute("aria-valuetext", `${power.value} percent`);
+  }
+
+  function adjustPower(value: number): void {
+    if (!active || placing || value === power.valueAsNumber) return;
+    power.value = String(value);
+    reflectPower();
+  }
+
+  power.addEventListener("input", () => {
+    reflectPower();
     scene.stop();
   });
   pocket.addEventListener("change", () => refresh());

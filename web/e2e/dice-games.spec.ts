@@ -3,7 +3,7 @@ import type { Locator, Page, Response, TestInfo } from "@playwright/test";
 import type { CrapsView } from "../src/portal/games/craps-table";
 import type { MultiplayerTable } from "../src/portal/games/multiplayer";
 import type { PoolAction, PoolActionMotion, PoolVariant, PoolView } from "../src/portal/games/pool-types";
-import { fitsPhone, receive } from "./portal-support";
+import { fitsPhone, poolMark, poolPixels, receive, withPoolTouches } from "./portal-support";
 
 type DiceGame = "farkle" | "backgammon";
 type Table<P> = MultiplayerTable<P> & { position: P };
@@ -118,24 +118,33 @@ function assertShot(trace: PoolActionMotion | undefined, before: PoolView) {
   expect(trace).toBeDefined();
   expect(trace?.fromShotNumber).toBe(before.shotNumber);
   expect(trace!.frameMs).toBeGreaterThan(0);
+  expect(trace!.frameMs).toBeLessThanOrEqual(130);
   expect(trace!.frames.length).toBeGreaterThanOrEqual(2);
   expect(trace!.frames.length).toBeLessThanOrEqual(40);
   expect(trace!.frames.every(frame => frame.map(ball => ball.id).join() === before.balls.map(ball => ball.id).join())).toBe(true);
 }
 
-type ReplayProbe = Window & { poolReplayStarts?: number; poolSwitchedDuringReplay?: boolean };
+type ReplayProbe = Window & {
+  poolReplayStarts?: number; poolReplayStart?: number; poolReplayElapsed?: number; poolSwitchedDuringReplay?: boolean;
+};
 async function observePoolReplay(page: Page, switchCamera: boolean) {
   await page.addInitScript(changeView => {
     new MutationObserver(records => {
       for (const { target, oldValue } of records) {
         const scene = target as HTMLElement;
-        if (oldValue !== null || !scene.hasAttribute("data-replaying")) continue;
         const report = window as ReplayProbe;
+        if (oldValue !== null) {
+          if (!scene.hasAttribute("data-replaying") && report.poolReplayStart !== undefined)
+            report.poolReplayElapsed = performance.now() - report.poolReplayStart;
+          continue;
+        }
+        if (!scene.hasAttribute("data-replaying")) continue;
+        report.poolReplayStart = performance.now();
         report.poolReplayStarts = (report.poolReplayStarts ?? 0) + 1;
         if (!changeView || report.poolReplayStarts !== 1) continue;
         const cue = scene.querySelector('[data-ball-id="0"]')!;
         const before = cue.getAttribute("transform");
-        const presets = scene.parentElement!.querySelectorAll<HTMLButtonElement>(".pool-presets button");
+        const presets = scene.closest(".pool-presentation")!.querySelectorAll<HTMLButtonElement>(".pool-presets button");
         [...presets].find(button => button.textContent === "Cue view")!.click();
         report.poolSwitchedDuringReplay = scene.hasAttribute("data-replaying") && cue.getAttribute("transform") !== before;
       }
@@ -144,12 +153,33 @@ async function observePoolReplay(page: Page, switchCamera: boolean) {
   return () => page.evaluate(() => (window as ReplayProbe).poolReplayStarts ?? 0);
 }
 
-function poolMark(stage: Locator, id: number) {
-  return stage.locator(`[data-ball-id="${id}"]`).evaluate((mark: SVGGElement) => {
-    const matrix = mark.getScreenCTM()!;
-    const origin = mark.closest(".pool-stage")!.getBoundingClientRect();
-    return { x: matrix.e - origin.x, y: matrix.f - origin.y, scale: Math.hypot(matrix.a, matrix.b) };
+async function useFlatPool(page: Page) {
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+      value: function (this: HTMLCanvasElement, ...args: unknown[]) {
+        return args[0] === "webgl2" ? null : Reflect.apply(getContext, this, args);
+      },
+    });
   });
+}
+
+async function assertPoolFullscreen(page: Page, stage: Locator, mode: "native" | "in-app") {
+  const panel = page.locator(".pool-presentation");
+  await expect(panel).toHaveAttribute("data-fullscreen", mode);
+  expect(await panel.evaluate(panel => document.fullscreenElement === panel)).toBe(mode === "native");
+  const exit = button(page, "Exit fullscreen");
+  await expect(exit).toBeFocused();
+  await expect(page.locator(".site-nav")).toBeHidden();
+  await expect(page.getByRole("list", { name: "Pool seats", exact: true })).toBeHidden();
+  await expect(button(page, "Leave table")).toBeHidden();
+  await expect(page.getByRole("combobox", { name: "Players", exact: true })).toBeHidden();
+  await expect(stage.locator("canvas")).toHaveCount(1);
+  const { width, height } = page.viewportSize()!;
+  expect(await panel.boundingBox()).toEqual({ x: 0, y: 0, width, height });
+  expect(await panel.evaluate(panel => panel.scrollHeight)).toBeLessThanOrEqual(height);
+  expect((await stage.boundingBox())!.height).toBeGreaterThan(150);
+  await fitsPhone(page);
 }
 
 async function dragPool(page: Page, stage: Locator, touch: boolean, dx: number, dy: number) {
@@ -174,26 +204,6 @@ async function dragPool(page: Page, stage: Locator, touch: boolean, dx: number, 
 
 const poolFrame = (stage: Locator) => stage.screenshot({ scale: "css",
   style: ".pool-stage { outline: none !important } .pool-stage svg { visibility: hidden }" });
-
-async function poolPixels(page: Page, image: Buffer, ball?: { x: number; y: number }) {
-  return page.evaluate(async ({ png, ball }) => {
-    const image = new Image();
-    image.src = `data:image/png;base64,${png}`;
-    await image.decode();
-    const canvas = document.createElement("canvas");
-    canvas.width = image.width; canvas.height = image.height;
-    const context = canvas.getContext("2d")!;
-    context.drawImage(image, 0, 0);
-    const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
-    let felt = 0;
-    for (let p = 0; p < data.length; p += 4) {
-      const [r, g, b] = [data[p], data[p + 1], data[p + 2]];
-      if (g > 65 && g > r * 1.25 && g > b * 1.12) felt++;
-    }
-    const center = ball && Array.from(context.getImageData(Math.round(ball.x), Math.round(ball.y), 1, 1).data).slice(0, 3);
-    return { felt: felt / (canvas.width * canvas.height), center };
-  }, { png: image.toString("base64"), ball });
-}
 
 async function capturePoolViews(page: Page, stage: Locator, size: number, info: TestInfo, browserName: string) {
   const orbit = button(page, "Orbit");
@@ -312,14 +322,7 @@ test.describe("mounted felt tables", () => {
       await page.setViewportSize({ width: 320, height: 760 });
       const flat = variant === "nine-ball";
       await page.emulateMedia({ reducedMotion: flat ? "reduce" : "no-preference" });
-      if (flat) await page.addInitScript(() => {
-        const getContext = HTMLCanvasElement.prototype.getContext;
-        Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
-          value: function (this: HTMLCanvasElement, ...args: unknown[]) {
-            return args[0] === "webgl2" ? null : Reflect.apply(getContext, this, args);
-          },
-        });
-      });
+      if (flat) await useFlatPool(page);
       const staged = await observePoolReplay(page, !flat);
       await setupFelt(page, base, "pool");
       const game = page.getByRole("combobox", { name: "Game variant", exact: true });
@@ -343,15 +346,29 @@ test.describe("mounted felt tables", () => {
       } else {
         await expect(stage).toHaveAttribute("data-renderer", "webgl2");
         await expect(stage.locator("canvas")).toBeVisible();
+        await expect(button(page, "Orbit")).toHaveAttribute("aria-pressed", "true");
+        await expect(camera.getByText("Turn off Orbit to aim.", { exact: false })).toBeVisible();
+        await expect(stage).not.toBeFocused();
+        await button(page, "Orbit").tap();
+        await expect(stage).not.toHaveAttribute("data-orbiting");
       }
       expect(await staged()).toBe(0);
       const aim = page.getByRole("slider", { name: /^Aim angle/ });
       const aimAt = page.getByRole("combobox", { name: "Aim at ball", exact: true });
       if (flat) {
-        await expect(stage.locator('[data-ball-id="1"]')).toBeVisible();
-        const { x, y } = await poolMark(stage, 1);
+        await button(page, "Fullscreen").tap();
+        await expect(button(page, "Exit fullscreen")).toBeFocused();
+        await expect(camera).toBeHidden();
+        const [cue, ...rack] = table.position.balls;
+        const target = rack.reduce((outer, ball) => Math.abs(ball.y - cue.y) > Math.abs(outer.y - cue.y) ? ball : outer);
+        const { x, y } = await poolMark(stage, target.id);
         await stage.tap({ position: { x, y } });
         await expect(aimAt).toHaveValue("");
+        const entered = Number(await aim.inputValue()) * Math.PI / 180;
+        const expected = Math.atan2(target.y - cue.y, target.x - cue.x);
+        expect(Math.abs(Math.atan2(Math.sin(entered - expected), Math.cos(entered - expected)))).toBeLessThan(.02);
+        await button(page, "Exit fullscreen").tap();
+        await expect(button(page, "Fullscreen")).toBeFocused();
         await aim.press("ArrowRight");
         await expect(aimAt).toHaveValue("");
       } else {
@@ -368,7 +385,7 @@ test.describe("mounted felt tables", () => {
         if (browserName === "chromium") {
           await page.setViewportSize({ width: 320, height: 610 });
           await page.evaluate(() => window.scrollTo(0, 0));
-          await dragPool(page, stage, true, 0, -90);
+          await dragPool(page, page.locator(".pool-feature .felt-header"), true, 0, -90);
           await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(10);
           await page.setViewportSize({ width: 320, height: 760 });
         }
@@ -390,6 +407,7 @@ test.describe("mounted felt tables", () => {
           await wide.goto(new URL("pool/", base).href);
           const wideStage = wide.locator(".pool-stage");
           await expect(wideStage).toHaveAttribute("data-renderer", "webgl2");
+          await expect(button(wide, "Orbit")).toHaveAttribute("aria-pressed", "false");
           await fitsPhone(wide);
           await wide.screenshot({ path: info.outputPath("pool-eight-ball-1440.png"), fullPage: true });
           const initial = await capturePoolViews(wide, wideStage, 1440, info, browserName);
@@ -424,7 +442,15 @@ test.describe("mounted felt tables", () => {
         expect(await page.evaluate(() => (window as ReplayProbe).poolSwitchedDuringReplay)).toBe(true);
       } else expect(await staged()).toBe(0);
       await expect(stage).not.toHaveAttribute("data-replaying");
-      if (!flat) await button(page, "Reset view").press("Enter");
+      if (!flat) {
+        const expected = reply.actionMotion!.frameMs * (reply.actionMotion!.frames.length - 1);
+        const elapsed = await page.evaluate(() => (window as ReplayProbe).poolReplayElapsed!);
+        expect(expected).toBeGreaterThan(850);
+        expect(elapsed, `Playback of the real ${expected} ms break`).toBeGreaterThanOrEqual(expected - 70);
+        expect(elapsed).toBeLessThan(expected + 700);
+        await info.attach("Pool break cadence", { body: JSON.stringify({ expected, elapsed }), contentType: "application/json" });
+        await button(page, "Reset view").press("Enter");
+      }
       expect(await staged()).toBe(flat ? 0 : 1);
       await expect(stage.locator(".pool-ball-mark:not([data-off])")).toHaveCount(
         reply.position.balls.filter(ball => !ball.pocketed).length + Number(reply.position.ballInHand && reply.position.balls[0].pocketed));
@@ -433,11 +459,13 @@ test.describe("mounted felt tables", () => {
       await expect(stage).toHaveAttribute("data-shot", "1");
       expect(await staged()).toBe(0);
       if (!flat) {
+        await expect(button(page, "Orbit")).toHaveAttribute("aria-pressed", "true");
         await button(page, "Orbit").press("Enter");
         await losePoolContext(page, stage);
         await expect(stage).not.toHaveAttribute("data-orbiting");
         await stage.locator("canvas").dispatchEvent("test-restore-pool");
         await expect(camera).toBeVisible();
+        await expect(button(page, "Orbit")).toHaveAttribute("aria-pressed", "false");
         expect(await staged()).toBe(0);
       }
       if (flat) {
@@ -464,6 +492,279 @@ test.describe("mounted felt tables", () => {
       }
     });
   }
+
+  test("Pool fullscreen targets the running table and restores it on browser exit", async ({ page, baseURL }, info) => {
+    const base = baseURL!;
+    await page.setViewportSize({ width: 704, height: 320 });
+    await setupFelt(page, base, "pool");
+    await startFelt<PoolReply>(page, base, "pool", "Play solo", { players: 1, bots: false, variant: "eight-ball" });
+    const stage = page.locator(".pool-stage");
+    const canvas = await stage.locator("canvas").elementHandle();
+    const orbit = button(page, "Orbit");
+    await expect(orbit).toHaveAttribute("aria-pressed", "true");
+    const supportsNative = await page.locator(".pool-presentation").evaluate(panel => document.fullscreenEnabled &&
+      typeof panel.requestFullscreen === "function" && typeof document.exitFullscreen === "function");
+    await button(page, "Fullscreen").tap();
+    await assertPoolFullscreen(page, stage, supportsNative ? "native" : "in-app");
+    await expect(orbit).toHaveAttribute("aria-pressed", "true");
+    await expect(button(page, "Shoot")).toBeInViewport();
+    await expect(page.getByRole("slider", { name: /^Power/ })).toBeInViewport();
+    const mark = await poolMark(stage, 1);
+    await stage.press("ArrowRight");
+    expect(await poolMark(stage, 1)).not.toEqual(mark);
+    await button(page, "Cue view").tap();
+    await expect(stage).toHaveAttribute("data-camera", "cue");
+    await expect(orbit).toHaveAttribute("aria-pressed", "false");
+    await page.screenshot({ path: info.outputPath("pool-fullscreen-landscape.png") });
+    if (supportsNative) await page.evaluate(() => document.exitFullscreen());
+    else await button(page, "Exit fullscreen").tap();
+    await expect(button(page, "Fullscreen")).toBeFocused();
+    await expect(page.locator(".site-nav")).toBeVisible();
+    await expect(button(page, "Leave table")).toBeVisible();
+    await expect(stage).toHaveAttribute("data-camera", "cue");
+    expect(await canvas.evaluate(node => node === document.querySelector(".pool-stage canvas"))).toBe(true);
+    expect(await page.evaluate(() => document.fullscreenElement)).toBeNull();
+  });
+
+  test("Pool viewport fallback keeps mobile aim and Skip replay on the real table", async ({ page, baseURL }, info) => {
+    const base = baseURL!;
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.addInitScript(() => Object.defineProperty(Element.prototype, "requestFullscreen", { value: undefined }));
+    const replayStarts = await observePoolReplay(page, false);
+    await setupFelt(page, base, "pool");
+    const table = await startFelt<PoolReply>(page, base, "pool", "Play solo", { players: 1, bots: false, variant: "eight-ball" });
+    const stage = page.locator(".pool-stage");
+    const orbit = button(page, "Orbit");
+    const entry = button(page, "Fullscreen"), exit = button(page, "Exit fullscreen");
+    const url = tableUrl(base, "pool", table);
+    const writes: unknown[] = [];
+    page.on("request", request => { if (request.url() === `${url}/actions`) writes.push(request.postDataJSON()); });
+    await expect(orbit).toHaveAttribute("aria-pressed", "true");
+    await page.evaluate(() => window.scrollTo(0, 130));
+    await entry.scrollIntoViewIfNeeded();
+    const scroll = await page.evaluate(() => scrollY);
+    expect(scroll).toBeGreaterThan(0);
+    await entry.tap();
+    await assertPoolFullscreen(page, stage, "in-app");
+    await expect(page.getByRole("dialog", { name: "Pool fullscreen" })).toBeVisible();
+    await page.keyboard.press("Tab");
+    await expect(stage).toBeFocused();
+    const ball = await poolMark(stage, 1);
+    await stage.press("ArrowLeft");
+    expect(await poolMark(stage, 1)).not.toEqual(ball);
+    await page.keyboard.press("Escape");
+    await expect(entry).toBeFocused();
+    expect(await page.evaluate(() => scrollY)).toBe(scroll);
+    await expect(orbit).toHaveAttribute("aria-pressed", "true");
+
+    await entry.press("Enter");
+    await expect(exit).toBeFocused();
+    await page.screenshot({ path: info.outputPath("pool-viewport-320.png") });
+    await orbit.tap();
+    await expect(orbit).toHaveAttribute("aria-pressed", "false");
+    await expect(button(page, "Shoot")).toBeInViewport();
+    const cue = table.position.balls[0], target = table.position.balls[1];
+    const targetAngle = Math.atan2(target.y - cue.y, target.x - cue.x);
+    const { x, y } = await poolMark(stage, target.id);
+    await stage.tap({ position: { x, y } });
+    await expect(page.getByRole("combobox", { name: "Aim at ball" })).toHaveValue("");
+    await page.setViewportSize({ width: 704, height: 320 });
+    const poll = await receive(page, url, "GET");
+    expect(await payload(poll)).toMatchObject({ revision: table.revision });
+    await expect(orbit).toHaveAttribute("aria-pressed", "false");
+    await expect(button(page, "Shoot")).toBeInViewport();
+    await fitsPhone(page);
+
+    await page.getByRole("slider", { name: /^Power/ }).press("End");
+    const action = receive(page, `${url}/actions`, "POST");
+    await button(page, "Shoot").tap();
+    const response = await action;
+    const shot = response.request().postDataJSON().action as PoolAction;
+    expect(shot).toEqual({ kind: "shoot", power: 1, angle: expect.any(Number) });
+    expect(Math.abs(Math.atan2(Math.sin(shot.angle - targetAngle), Math.cos(shot.angle - targetAngle)))).toBeLessThan(.04);
+    const { actionMotion, ...committed } = await payload<PoolReply>(response);
+    assertShot(actionMotion, table.position);
+    const skip = button(page, "Skip replay");
+    await expect(skip).toBeInViewport();
+    await skip.press("Enter");
+    await expect(page.locator(".pool-presentation h2")).toBeFocused();
+    await expect(stage).not.toHaveAttribute("data-replaying");
+    await expect(stage).toHaveAttribute("data-shot", String(committed.position.shotNumber));
+    expect(await read(page, url)).toEqual(committed);
+    expect(await replayStarts()).toBe(1);
+    expect(writes).toEqual([{ revision: table.revision, action: shot }]);
+    await exit.tap();
+    await expect(entry).toBeFocused();
+    await expect(orbit).toHaveAttribute("aria-pressed", "false");
+  });
+
+  test("Pool touch drag, cue pull and pinch change only their intended controls", async ({ page, baseURL }, info) => {
+    const base = baseURL!;
+    await page.setViewportSize({ width: 320, height: 670 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await setupFelt(page, base, "pool");
+    const table = await startFelt<PoolReply>(page, base, "pool", "Play solo", { players: 1, bots: false, variant: "eight-ball" });
+    const stage = page.locator(".pool-stage");
+    const actionUrl = `${tableUrl(base, "pool", table)}/actions`;
+    const writes: unknown[] = [];
+    page.on("request", request => { if (request.url() === actionUrl) writes.push(request.postDataJSON()); });
+    const orbit = button(page, "Orbit");
+    const aim = page.getByRole("slider", { name: /^Aim angle/ });
+    const power = page.getByRole("slider", { name: /^Power/ });
+    const guide = stage.locator(".pool-guide-line");
+    const guideEnd = () => guide.evaluate(line => [line.getAttribute("x2"), line.getAttribute("y2")]);
+    const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(orbit).toHaveAttribute("aria-pressed", "true");
+    await button(page, "Fullscreen").tap();
+    await expect(button(page, "Exit fullscreen")).toBeFocused();
+    const rack = table.position.balls.slice(1).sort((a, b) => a.y - b.y);
+    const target = rack.at(-1)!;
+    const cue = table.position.balls[0];
+    const expectedAngle = Math.atan2(target.y - cue.y, target.x - cue.x);
+    await withPoolTouches(page, stage, async send => {
+      const box = (await stage.boundingBox())!;
+      const mid = box.x + box.width / 2, y = box.y + box.height * .45;
+      const left = { id: 1, x: mid - 32, y }, right = { id: 2, x: mid + 32, y };
+      const wideLeft = { ...left, x: mid - 66 }, wideRight = { ...right, x: mid + 66 };
+      const before = await poolMark(stage, 1);
+      await send("touchStart", left);
+      await send("touchStart", left, right);
+      await send("touchMove", wideLeft, wideRight);
+      await expect.poll(async () => (await poolMark(stage, 1)).scale).toBeGreaterThan(before.scale * 1.15);
+      await send("touchEnd", wideRight);
+      const zoomed = await poolMark(stage, 1);
+      await send("touchMove", { ...wideLeft, x: mid - 15, y: y + 22 });
+      await frames();
+      expect(await poolMark(stage, 1)).toEqual(zoomed);
+      await send("touchEnd");
+      await expect(orbit).toHaveAttribute("aria-pressed", "true");
+      await orbit.tap();
+      await button(page, "Reset view").tap();
+
+      const dragBox = (await stage.boundingBox())!;
+      const ballContact = async (id: number) => {
+        const { x, y } = await poolMark(stage, id);
+        return { id: 1, x: dragBox.x + x, y: dragBox.y + y };
+      };
+      const previousGuide = await guideEnd();
+      await send("touchStart", await ballContact(rack[0].id));
+      await send("touchMove", await ballContact(target.id));
+      await expect.poll(guideEnd).not.toEqual(previousGuide);
+      const aimed = Number(await aim.inputValue()) * Math.PI / 180;
+      expect(Math.abs(Math.atan2(Math.sin(aimed - expectedAngle), Math.cos(aimed - expectedAngle)))).toBeLessThan(.04);
+      await send("touchEnd");
+      const heldAim = await aim.inputValue();
+      const grip = stage.locator(".pool-power-grip");
+      await expect(grip).toBeVisible();
+      const handle = (await grip.boundingBox())!;
+      const cueMark = await poolMark(stage, 0);
+      const origin = { id: 1, x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 };
+      const dx = origin.x - dragBox.x - cueMark.x, dy = origin.y - dragBox.y - cueMark.y;
+      const span = Math.hypot(dx, dy);
+      const pull = (pixels: number) => ({ id: 1, x: origin.x + pixels * dx / span, y: origin.y + pixels * dy / span });
+      await send("touchStart", origin);
+      await send("touchMove", pull(19));
+      await expect.poll(async () => Number(await power.inputValue())).toBeGreaterThan(60);
+      await send("touchMove", pull(-15));
+      await expect.poll(async () => Number(await power.inputValue())).toBeLessThan(60);
+      await send("touchMove", pull(20));
+      await expect.poll(async () => Number(await power.inputValue())).toBeGreaterThan(60);
+      await send("touchEnd");
+      const heldPower = await power.inputValue();
+      await expect(power).toHaveAttribute("aria-valuetext", `${heldPower} percent`);
+      await expect(aim).toHaveValue(heldAim);
+      await page.screenshot({ path: info.outputPath("pool-touch-aim-fullscreen-320.png") });
+
+      const ready = await poolMark(stage, 1);
+      await send("touchStart", left);
+      await send("touchStart", left, right);
+      await send("touchMove", wideLeft, wideRight);
+      await expect.poll(async () => (await poolMark(stage, 1)).scale).toBeGreaterThan(ready.scale * 1.15);
+      const closeLeft = { ...left, x: mid - 13 }, closeRight = { ...right, x: mid + 13 };
+      await send("touchMove", closeLeft, closeRight);
+      await expect.poll(async () => (await poolMark(stage, 1)).scale).toBeLessThan(ready.scale);
+      await expect(button(page, "Zoom out")).toHaveAttribute("aria-disabled", "true");
+      await send("touchEnd", closeRight);
+      await send("touchMove", { ...closeLeft, x: mid + 50, y: y + 22 });
+      await frames();
+      await expect(aim).toHaveValue(heldAim);
+      await expect(power).toHaveValue(heldPower);
+      await button(page, "Shoot").press("Enter");
+      expect(writes).toEqual([]);
+      await send("touchCancel");
+      await button(page, "Exit fullscreen").tap();
+      await expect(button(page, "Fullscreen")).toBeFocused();
+      await expect(orbit).toHaveAttribute("aria-pressed", "false");
+      await expect(aim).toHaveValue(heldAim);
+      await expect(power).toHaveValue(heldPower);
+      expect(writes).toEqual([]);
+
+      const pending = receive(page, actionUrl, "POST");
+      await button(page, "Shoot").tap();
+      const response = await pending;
+      expect(response.request().postDataJSON()).toEqual({ revision: table.revision,
+        action: { kind: "shoot", power: Number(heldPower) / 100, angle: expect.any(Number) } });
+      const shot = response.request().postDataJSON().action as PoolAction;
+      expect(Math.abs(Math.atan2(Math.sin(shot.angle - expectedAngle), Math.cos(shot.angle - expectedAngle)))).toBeLessThan(.04);
+      await payload<PoolReply>(response);
+      expect(writes).toHaveLength(1);
+    });
+  });
+
+  test("Pool uses sample time for linear replay, discrete drops and the final committed layout", async ({ page, baseURL }) => {
+    const base = baseURL!;
+    await useFlatPool(page);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.clock.install();
+    await setupFelt(page, base, "pool");
+    const table = await startFelt<PoolReply>(page, base, "pool", "Play solo", { players: 1, bots: false, variant: "eight-ball" });
+    const url = tableUrl(base, "pool", table);
+    const [opening, drop] = [table.position.balls[1], table.position.balls[8]];
+    let committed: PoolReply | undefined;
+    await page.route(`${url}/actions`, async route => {
+      const response = await route.fetch();
+      committed = await response.json() as PoolReply;
+      const frames = Array.from({ length: 11 }, (_, i) => table.position.balls.map(ball => ball.id === opening.id ?
+        { ...ball, x: ball.x - .2 * Math.min(i, 2) } : ball.id === drop.id && i >= 2 ?
+          { ...ball, x: 0, y: 0, pocketed: true } : ball));
+      frames.push(committed.position.balls);
+      await route.fulfill({ response, json: { ...committed,
+        actionMotion: { fromShotNumber: table.position.shotNumber, frameMs: 130, frames } } });
+    });
+    await page.getByRole("slider", { name: /^Power/ }).press("Home");
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
+    const stage = page.locator(".pool-stage");
+    const ball = (id: number) => stage.locator(`[data-ball-id="${id}"]`);
+    const location = (id: number) => ball(id).evaluate((mark: SVGGElement) => {
+      const { e, f } = mark.transform.baseVal.getItem(0).matrix;
+      return { x: 1 + e, y: .5 + f / .86 };
+    });
+    await button(page, "Shoot").press("Enter");
+    await expect(stage).toHaveAttribute("data-replaying");
+    expect((await location(opening.id)).x).toBeCloseTo(opening.x, 5);
+    await page.clock.runFor(64);
+    const travel = opening.x - (await location(opening.id)).x;
+    expect(travel).toBeGreaterThan(.07);
+    expect(travel).toBeLessThan(.105);
+    await page.clock.runFor(125);
+    expect((await location(opening.id)).x).toBeCloseTo(opening.x - .28, 1);
+    expect((await location(drop.id)).x).toBeCloseTo(drop.x, 5);
+    await expect(ball(drop.id)).toBeVisible();
+    await page.clock.runFor(761);
+    await expect(stage).toHaveAttribute("data-replaying");
+    await expect(ball(drop.id)).toBeHidden();
+    await page.clock.runFor(525);
+    await expect(stage).not.toHaveAttribute("data-replaying");
+    await expect(ball(drop.id)).toBeVisible();
+    const saved = await read<PoolView>(page, url);
+    expect(saved.position.balls).toEqual(committed!.position.balls);
+    for (const point of saved.position.balls.filter(ball => ball.id !== 0 && !ball.pocketed)) {
+      const rendered = await location(point.id);
+      expect(rendered.x).toBeCloseTo(point.x, 5);
+      expect(rendered.y).toBeCloseTo(point.y, 5);
+    }
+  });
 
   for (const players of [3, 4]) {
     test(`Pool fills ${players} seats with alternating bot sides without replaying a bot batch`, async ({ page, baseURL }) => {
@@ -496,6 +797,7 @@ test.describe("mounted felt tables", () => {
 
   test("Pool controlled position uses keyboard ball-in-hand placement and requires the called 8-ball pocket", async ({ page, baseURL }) => {
     const base = baseURL!;
+    await page.setViewportSize({ width: 704, height: 320 });
     const id = "1".repeat(32);
     const url = `${api(base, "pool")}/tables/${id}`;
     const balls = Array.from({ length: 16 }, (_, id) => id === 8 ? { id, x: 1.47, y: .5, pocketed: false } :
@@ -513,6 +815,18 @@ test.describe("mounted felt tables", () => {
     } }));
     await page.goto(new URL("pool/", base).href);
     await expect(page.getByText("Last shot foul: Scratch", { exact: true })).toBeVisible();
+    const panel = page.locator(".pool-presentation");
+    await panel.evaluate(panel => {
+      Object.defineProperty(document, "fullscreenEnabled", { value: true });
+      Object.defineProperty(document, "exitFullscreen", { value: () => { throw new Error("Native fullscreen was denied"); } });
+      Object.defineProperty(panel, "requestFullscreen", { value() {
+        panel.setAttribute("data-test-native-denied", "");
+        return Promise.reject(new DOMException("Fullscreen denied", "NotAllowedError"));
+      } });
+    });
+    await button(page, "Fullscreen").press("Enter");
+    await expect(panel).toHaveAttribute("data-test-native-denied");
+    await expect(panel).toHaveAttribute("data-fullscreen", "in-app");
     const x = page.getByRole("slider", { name: "Cue along table", exact: true });
     const y = page.getByRole("slider", { name: "Cue across table", exact: true });
     await x.press("ArrowRight");
@@ -520,16 +834,30 @@ test.describe("mounted felt tables", () => {
     expect(cueX).toBeCloseTo(.421, 3);
     const stage = page.locator(".pool-stage");
     const orbit = button(page, "Orbit");
-    await orbit.tap();
+    await expect(orbit).toHaveAttribute("aria-pressed", "true");
     await stage.tap();
     await stage.press("ArrowLeft");
     await expect(x).toHaveValue(String(cueX));
     await expect(y).toHaveValue(String(cueY));
-    await stage.press("Escape");
+    await orbit.tap();
     await button(page, "Overhead view").tap();
     await stage.tap();
     expect(Number(await x.inputValue())).toBeCloseTo(1, 1);
     expect(Number(await y.inputValue())).toBeCloseTo(.5, 1);
+    await withPoolTouches(page, stage, async send => {
+      const rect = (await stage.boundingBox())!;
+      const start = { id: 1, x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      await send("touchStart", start);
+      await send("touchMove", { id: 1, x: start.x + 25, y: start.y - 14 });
+      await expect.poll(async () => Number(await x.inputValue())).toBeGreaterThan(1.05);
+      expect(Number(await y.inputValue())).toBeLessThan(.46);
+      const moved = await x.inputValue();
+      const ball = await poolMark(stage, 8);
+      await send("touchMove", { id: 1, x: rect.x + ball.x, y: rect.y + ball.y });
+      await send("touchEnd");
+      await expect(x).toHaveValue(moved);
+      await expect(button(page, "Confirm cue position")).toBeEnabled();
+    });
     for (const [slider, value] of [[x, cueX], [y, cueY]] as const) {
       await slider.evaluate((node: HTMLInputElement, value) => {
         node.value = String(value);
@@ -547,6 +875,7 @@ test.describe("mounted felt tables", () => {
     });
     await expect(page.getByRole("heading", { name: "You win the rack" })).toBeVisible();
     await expect(button(page, "Shoot")).toBeHidden();
+    await expect(button(page, "Exit fullscreen")).toBeInViewport();
   });
 
   test("Craps fills 12 seats, commits a line, and shows only the authoritative dice and point", async ({ page, baseURL }, info) => {

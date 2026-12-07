@@ -76,7 +76,8 @@ export function makePoolView(camera: PoolCamera, aspectRatio: number, sight: Poo
     tangent = .286;
   }
   const { right, up, forward } = basis(yaw, pitch);
-  const sx = 1 / (tangent * aspect), sy = 1 / tangent;
+  // A tall viewport should widen vertically, not back the camera through a room wall.
+  const sx = 1 / (tangent * Math.max(1, aspect)), sy = sx * aspect;
   let fit = 0;
   if (!cueDistance) {
     const marginY = camera.mode === "overhead" ? .90 : .87;

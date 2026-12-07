@@ -6,7 +6,7 @@ import type { HoldemPublicPosition } from "../src/portal/games/holdem-table";
 import type { PoolView } from "../src/portal/games/pool-types";
 import type { MahjongWatch } from "../src/portal/watch-mahjong";
 import { accountButton, accountDialog, recovered } from "./account-support";
-import { fitsPhone, receive, tap, urls } from "./portal-support";
+import { fitsPhone, poolMark, poolPixels, receive, tap, urls, withPoolTouches } from "./portal-support";
 
 type Url = ReturnType<typeof urls>;
 type Card = { rank: number; suit: number };
@@ -117,22 +117,56 @@ test.describe("public felt tables", () => {
             const publicState = await body<{ revision: number; position: PoolView }>(await after);
             expect(publicState.position.balls).toEqual((table.position as PoolView).balls);
             await expect(scene.locator(".pool-ball-mark:not([data-off])")).toHaveCount(publicState.position.balls.length);
+            const panel = viewer.locator(".pool-presentation");
+            const canvas = await scene.locator("canvas").elementHandle();
+            const orbit = viewer.getByRole("button", { name: "Orbit", exact: true });
+            await expect(orbit).toHaveAttribute("aria-pressed", "true");
+            await expect(scene).not.toBeFocused();
+            await tap(viewer, "Fullscreen");
+            await expect(panel).toHaveAttribute("data-fullscreen", /^(native|in-app)$/);
+            await expect(viewer.getByRole("button", { name: "Exit fullscreen" })).toBeFocused();
+            await expect(viewer.getByRole("heading", { name: "Watch Pool", exact: true })).toBeHidden();
+            await expect(viewer.locator(".site-nav")).toBeHidden();
+            await expect(viewer.getByRole("link", { name: "Back to public tables" })).toBeHidden();
+            await fitsPhone(viewer);
+            expect((await poolPixels(viewer, await scene.screenshot({ scale: "css" }))).felt,
+              "The portrait watcher must see the actual felt, not just projected ball labels").toBeGreaterThan(.045);
+            await viewer.screenshot({ path: info.outputPath("pool-watch-fullscreen-320.png") });
+            await tap(viewer, "Exit fullscreen");
+            await expect(viewer.getByRole("button", { name: "Fullscreen", exact: true })).toBeFocused();
+            await viewer.setViewportSize({ width: 704, height: 320 });
+            await tap(viewer, "Fullscreen");
+            await expect.poll(() => panel.boundingBox()).toEqual({ x: 0, y: 0, width: 704, height: 320 });
+            expect((await scene.boundingBox())!.height).toBeGreaterThan(150);
+            await fitsPhone(viewer);
             const before = await scene.screenshot();
             await tap(viewer, "Cue view");
             expect((await scene.screenshot()).equals(before)).toBe(false);
+            await viewer.screenshot({ path: info.outputPath("pool-watch-fullscreen-landscape.png") });
             await tap(viewer, "Orbit");
             await scene.press("ArrowLeft");
             await scene.press("ArrowUp");
             expect((await scene.screenshot()).equals(before)).toBe(false);
-            await scene.press("Escape");
-            await tap(viewer, "Zoom in");
+            await tap(viewer, "Orbit");
+            await withPoolTouches(viewer, scene, async send => {
+              const { x, y, width, height } = (await scene.boundingBox())!;
+              const first = { id: 1, x: x + width / 2 - 35, y: y + height / 2 };
+              const second = { id: 2, x: first.x + 70, y: first.y };
+              const scale = (await poolMark(scene, 1)).scale;
+              await send("touchStart", first, second);
+              await send("touchMove", { ...first, x: first.x - 20 }, { ...second, x: second.x + 20 });
+              await send("touchEnd");
+              await expect.poll(async () => (await poolMark(scene, 1)).scale).toBeGreaterThan(scale);
+            });
             await scene.tap();
             await expect(scene.locator(".pool-guide-line")).toBeHidden();
             await expect(viewer.getByRole("region", { name: "Shot controls" })).toHaveCount(0);
             await scene.evaluate(node => {
               new MutationObserver(records => records.forEach(record => {
-                if (record.oldValue === null && node.hasAttribute("data-replaying"))
-                  node.setAttribute("data-test-replay-starts", String(Number(node.getAttribute("data-test-replay-starts")) + 1));
+                if (record.oldValue !== null || !node.hasAttribute("data-replaying")) return;
+                const count = Number(node.getAttribute("data-test-replay-starts")) + 1;
+                node.setAttribute("data-test-replay-starts", String(count));
+                if (count === 1) node.closest(".pool-presentation")!.querySelector<HTMLButtonElement>(".pool-fullscreen-toggle")!.click();
               })).observe(node, { attributes: true, attributeOldValue: true, attributeFilter: ["data-replaying"] });
             });
             const shot = receive(page, url(`api/pool/tables/${waiting.id}/actions`), "POST");
@@ -140,6 +174,9 @@ test.describe("public felt tables", () => {
             const { position: committed } = await body<{ position: PoolView }>(await shot);
             await expect(scene).toHaveAttribute("data-shot", String(committed.shotNumber));
             await expect(scene).toHaveAttribute("data-test-replay-starts", "1");
+            await expect(viewer.getByRole("button", { name: "Fullscreen", exact: true })).toBeFocused();
+            await expect(viewer.getByRole("heading", { name: "Watch Pool", exact: true })).toBeVisible();
+            expect(await canvas.evaluate(node => node === document.querySelector(".pool-stage canvas"))).toBe(true);
             await expect(scene).not.toHaveAttribute("data-replaying");
             await viewer.route(read, route => route.fulfill({ json: publicState }), { times: 1 });
             const stale = receive(viewer, read, "GET");
@@ -150,6 +187,7 @@ test.describe("public felt tables", () => {
             await expect(scene).toHaveAttribute("data-shot", String(committed.shotNumber));
             await expect(scene).toHaveAttribute("data-test-replay-starts", "1");
             expect(writes).toEqual([]);
+            await viewer.setViewportSize({ width: 320, height: 760 });
           } else {
             await expect(peer.getByRole("button", { name: "Roll dice", exact: true })).toBeHidden();
             await expect(peer.getByRole("button", { name: "Pass", exact: true })).toBeHidden();

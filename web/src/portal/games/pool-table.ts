@@ -1,8 +1,10 @@
 import type { Seat } from "../api";
 import { button, el, svg, text } from "../dom";
 import { feltName, feltRosterName, noFeltMotion, osReducedMotion } from "./felt";
+import { PoolFullscreen } from "./pool-fullscreen";
 import { ballColor, ballRadius, defaultPoolCamera, poolRenderer, project, unproject, viewHeight, viewWidth,
   type PoolCamera, type PoolCameraMode } from "./pool-gl";
+import { PoolTouch } from "./pool-touch";
 import { poolPockets, poolVariants, type PoolBall, type PoolMotion, type PoolPoint, type PoolView } from "./pool-types";
 
 const viewBox = `${-viewWidth / 2} ${-viewHeight / 2} ${viewWidth} ${viewHeight}`;
@@ -10,9 +12,11 @@ const views = [["table", "Table view"], ["cue", "Cue view"], ["overhead", "Overh
 const minZoom = .80, maxZoom = 1.60, zoomStep = 1.15;
 const minPitch = .30, maxPitch = 1.45;
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
-export type PoolAim = { cue: PoolPoint; angle: number; ballInHand: boolean; pocket: number | null };
+export type PoolAim = { cue: PoolPoint; angle: number; ballInHand: boolean; placing: boolean; pocket: number | null };
 type Sightline = Pick<PoolAim, "cue" | "angle">;
 type Gesture = { id: number; x: number; y: number; orbit: boolean; moved: boolean };
+type ShotInput = { aim: (event: PointerEvent) => void; power: () => number; setPower: (value: number) => void };
+type Grip = { at: PoolPoint; backwards: PoolPoint };
 export const ballName = (id: number) => id ? `Ball ${id}` : "Cue ball";
 
 export function feltLocation({ x, y }: PoolPoint, compact = false): string {
@@ -95,6 +99,7 @@ export class PoolTable {
   readonly heading = el("h2");
   readonly stage = el("div", "pool-stage");
   private readonly canvas = el("canvas");
+  private readonly powerGrip = el("span", "pool-power-grip", "↔");
   private readonly overlay = svg("svg", { viewBox, "aria-hidden": "true" });
   private readonly cue = svgLine("pool-stick");
   private readonly guide = svgLine("pool-guide-line");
@@ -103,6 +108,7 @@ export class PoolTable {
   private readonly pocketRing = svg("ellipse", { class: "pool-target-ring", rx: .059, ry: .04 });
   private readonly marks = Array.from({ length: 16 }, (_, id) => ballMark(id));
   private readonly motion = el("span", "felt-tag", "Shot replay");
+  private readonly skip = button("Skip replay", "button pool-skip-replay", () => this.stop());
   private readonly flatNote = el("p", "felt-note", "WebGL2 unavailable. Showing the 2D overhead table.");
   private readonly cameraHint = el("p", "felt-note");
   private readonly presets = views.map(([mode, label]) => button(label, "button secondary", () => this.selectCamera(mode)));
@@ -121,6 +127,10 @@ export class PoolTable {
   private readonly ballList = el("ul", "pool-ball-list");
   private readonly preferences = new AbortController();
   private readonly resize: ResizeObserver;
+  private readonly presentation: HTMLElement;
+  private readonly fullscreen: PoolFullscreen;
+  private readonly touch: PoolTouch;
+  private readonly touchCapable = navigator.maxTouchPoints > 0 || matchMedia("(pointer: coarse)").matches;
   readonly root: HTMLElement;
   private renderer?: ReturnType<typeof poolRenderer>;
   private ready = false;
@@ -133,19 +143,24 @@ export class PoolTable {
   private replayAnchor?: Sightline;
   private animation = 0;
   private camera: PoolCamera = { ...defaultPoolCamera };
+  private presented3D = false;
   private orbiting = false;
   private gesture?: Gesture;
+  private grip?: Grip;
 
-  constructor(onTap?: (event: PointerEvent) => void) {
+  constructor(private readonly shotInput?: ShotInput) {
     this.heading.tabIndex = -1;
     this.heading.setAttribute("aria-live", "polite");
     this.stage.setAttribute("role", "img");
-    this.stage.setAttribute("aria-label", "Pool table. Ball positions are listed below the table.");
+    this.stage.setAttribute("aria-label", "Pool table");
     this.overlay.append(flatTable(), this.cue, this.guide, this.targetRing, this.placementRing, this.pocketRing, ...this.marks);
-    this.stage.append(this.canvas, this.overlay);
+    this.powerGrip.setAttribute("aria-hidden", "true");
+    this.powerGrip.hidden = true;
+    this.stage.append(this.canvas, this.overlay, this.powerGrip);
     this.canvas.setAttribute("aria-hidden", "true");
     this.canvas.hidden = true;
     this.motion.setAttribute("aria-hidden", "true");
+    this.skip.hidden = true;
     this.roster.setAttribute("role", "list");
     this.roster.setAttribute("aria-label", "Pool seats");
     this.flatNote.setAttribute("role", "status");
@@ -158,16 +173,18 @@ export class PoolTable {
     this.zoomOut.setAttribute("aria-label", "Zoom out");
     this.zoomIn.setAttribute("aria-label", "Zoom in");
     const details = el("details", "felt-details", el("summary", "", "Ball positions"), this.ballList);
-    this.root = el("div", "felt-table pool-table",
-      el("section", "felt-feature pool-feature",
-        el("header", "felt-header", el("div", "", el("p", "felt-kicker", this.variant), this.heading),
-          el("div", "felt-meta", this.number, this.motion)),
-        this.stage, this.cameraControls,
-        el("div", "felt-caption", this.target, this.foul, this.flatNote)),
-      this.roster, details);
+    const header = el("header", "felt-header", el("div", "", el("p", "felt-kicker", this.variant), this.heading),
+      el("div", "felt-meta", this.number, this.motion));
+    this.presentation = el("div", "pool-presentation", el("div", "felt-feature pool-feature", header,
+      el("div", "pool-scene", this.stage, this.skip), this.cameraControls,
+      el("div", "felt-caption", this.target, this.foul, this.flatNote)));
+    this.root = el("div", "felt-table pool-table", this.presentation, this.roster, details);
+    this.fullscreen = new PoolFullscreen(this.root, this.presentation, () => this.resetGestures());
+    header.append(this.fullscreen.control);
     this.resize = new ResizeObserver(() => this.paint(this.displayed));
     this.resize.observe(this.stage);
     const { signal } = this.preferences;
+    this.touch = new PoolTouch(this.stage, () => !!this.renderer, event => this.startTouch(event), factor => this.zoom(factor), signal);
     this.canvas.addEventListener("webglcontextlost", event => {
       event.preventDefault();
       this.renderer = undefined;
@@ -176,14 +193,15 @@ export class PoolTable {
     }, { signal });
     this.canvas.addEventListener("webglcontextrestored", () => this.openRenderer(), { signal });
     this.stage.addEventListener("pointerdown", event => {
+      if ((this.renderer && event.pointerType === "touch") || this.touch.active) return;
       if (!event.isPrimary) {
-        if (!this.gesture?.orbit) this.releaseGesture();
+        if (!this.gesture?.orbit) this.releaseMouse();
         return;
       }
       if (event.button !== 0 || this.gesture ||
-        !this.orbiting && (!onTap || !this.stage.hasAttribute("data-aimable"))) return;
-      this.gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, orbit: this.orbiting, moved: false };
-      if (this.orbiting) this.stage.setPointerCapture(event.pointerId);
+        !this.orbitActive && (!shotInput || !this.stage.hasAttribute("data-aimable"))) return;
+      this.gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, orbit: this.orbitActive, moved: false };
+      if (this.orbitActive) this.stage.setPointerCapture(event.pointerId);
     }, { signal });
     this.stage.addEventListener("pointermove", event => {
       const gesture = this.gesture;
@@ -198,20 +216,20 @@ export class PoolTable {
     this.stage.addEventListener("pointerup", event => {
       const gesture = this.gesture;
       if (!gesture || gesture.id !== event.pointerId) return;
-      this.releaseGesture();
-      if (!gesture.orbit && !gesture.moved && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) <= 8) onTap?.(event);
+      this.releaseMouse();
+      if (!gesture.orbit && !gesture.moved && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) <= 8) shotInput?.aim(event);
     }, { signal });
     for (const type of ["pointercancel", "lostpointercapture", "pointerleave"] as const) {
       this.stage.addEventListener(type, event => {
-        if (this.gesture?.id === event.pointerId && (type !== "pointerleave" || !this.gesture.orbit)) this.releaseGesture();
+        if (this.gesture?.id === event.pointerId && (type !== "pointerleave" || !this.gesture.orbit)) this.releaseMouse();
       }, { signal });
     }
     this.stage.addEventListener("wheel", event => {
-      if (!this.orbiting || !event.cancelable || event.ctrlKey || !event.deltaY) return;
+      if (!this.orbitActive || !event.cancelable || event.ctrlKey || !event.deltaY) return;
       if (this.zoom(event.deltaY < 0 ? zoomStep : 1 / zoomStep)) event.preventDefault();
     }, { passive: false, signal });
     this.stage.addEventListener("keydown", event => {
-      if (!this.orbiting || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (!this.orbitActive || event.altKey || event.ctrlKey || event.metaKey) return;
       switch (event.key) {
         case "ArrowLeft": this.rotate(-.16, 0); break;
         case "ArrowRight": this.rotate(.16, 0); break;
@@ -225,16 +243,24 @@ export class PoolTable {
       event.preventDefault();
     }, { signal });
     this.cameraControls.addEventListener("keydown", event => {
-      if (event.key === "Escape" && this.orbiting) {
+      if (event.key === "Escape" && this.orbitActive) {
         event.preventDefault();
         this.setOrbit(false);
       }
     }, { signal });
     const reduce = () => { if (noFeltMotion()) this.stop(); };
     document.addEventListener("visibilitychange", reduce, { signal });
+    window.addEventListener("blur", () => this.resetGestures(), { signal });
     document.addEventListener("court-motion-preference", reduce, { signal });
     osReducedMotion.addEventListener("change", reduce, { signal });
   }
+
+  get isFullscreen(): boolean { return this.fullscreen.active; }
+  get touching(): boolean { return this.touch.active; }
+
+  addShotControls(controls: HTMLElement): void { this.presentation.append(controls); }
+
+  private get orbitActive(): boolean { return !!this.renderer && this.orbiting; }
 
   private openRenderer(): void {
     this.renderer = poolRenderer(this.canvas);
@@ -245,6 +271,10 @@ export class PoolTable {
   private mode(): void {
     const perspective = !!this.renderer;
     const focus = document.activeElement;
+    if (perspective && !this.presented3D) {
+      this.presented3D = true;
+      this.orbiting = this.touchCapable;
+    }
     this.stage.dataset.renderer = perspective ? "webgl2" : "2d";
     this.overlay.setAttribute("preserveAspectRatio", perspective ? "none" : "xMidYMid meet");
     this.canvas.hidden = this.cameraControls.hidden = !perspective;
@@ -252,27 +282,79 @@ export class PoolTable {
     if (!perspective) {
       if (this.cameraControls.contains(focus) || focus === this.stage)
         this.heading.focus({ preventScroll: true });
-      this.orbiting = false;
-      this.releaseGesture();
+      this.resetGestures();
     }
     this.reflectCamera();
   }
 
-  private releaseGesture(): void {
+  private releaseMouse(): void {
     const gesture = this.gesture;
     this.gesture = undefined;
     if (gesture && this.stage.hasPointerCapture(gesture.id)) this.stage.releasePointerCapture(gesture.id);
   }
 
+  private resetGestures(): void {
+    this.releaseMouse();
+    this.touch.reset();
+  }
+
+  private startTouch(event: PointerEvent) {
+    let { clientX: x, clientY: y } = event;
+    this.releaseMouse();
+    if (this.orbitActive) return { move: (next: PointerEvent) => {
+      const dx = next.clientX - x, dy = next.clientY - y;
+      x = next.clientX; y = next.clientY;
+      if (dx || dy) this.rotate(-dx * .009, dy * .009);
+    } };
+    const input = this.shotInput;
+    if (!input || !this.stage.hasAttribute("data-aimable")) return;
+    const grip = this.grip;
+    if (grip && !this.powerGrip.hidden && !this.aim?.placing) {
+      const box = this.stage.getBoundingClientRect();
+      if (Math.hypot(x - box.left - grip.at.x, y - box.top - grip.at.y) <= 22) {
+        const initial = input.power();
+        const travel = clamp(Math.min(box.width, box.height) * .45, 70, 150);
+        return { move: (next: PointerEvent) => {
+          const pulled = (next.clientX - x) * grip.backwards.x + (next.clientY - y) * grip.backwards.y;
+          input.setPower(Math.round(clamp(initial + 100 * pulled / travel, 1, 100)));
+        } };
+      }
+    }
+    return { move: input.aim, tap: input.aim };
+  }
+
+  private paintGrip(aim?: PoolAim): void {
+    this.grip = undefined;
+    const { clientWidth: width, clientHeight: height } = this.stage;
+    if (this.touchCapable && this.shotInput && aim && !aim.placing && !this.orbitActive &&
+      this.stage.hasAttribute("data-aimable")) {
+      const points = this.renderer?.cuePoints().flatMap(point => point ?
+        [{ x: width * (.5 + point.x / viewWidth), y: height * (.5 + point.y / viewHeight) }] : []);
+      const front = points?.at(-1);
+      const at = points?.find(({ x, y }) => x >= 22 && x <= width - 22 && y >= 22 && y <= height - 22);
+      if (at && front) {
+        const dx = at.x - front.x, dy = at.y - front.y, span = Math.hypot(dx, dy);
+        if (span > 8) {
+          this.grip = { at, backwards: { x: dx / span, y: dy / span } };
+          this.powerGrip.style.left = `${at.x}px`;
+          this.powerGrip.style.top = `${at.y}px`;
+          this.powerGrip.style.rotate = `${Math.atan2(dy, dx)}rad`;
+        }
+      }
+    }
+    this.powerGrip.hidden = !this.grip;
+  }
+
   private reflectCamera(): void {
+    const orbit = this.orbitActive;
     if (this.renderer) this.stage.dataset.camera = this.camera.mode;
     else delete this.stage.dataset.camera;
     for (const [i, [mode]] of views.entries()) this.presets[i].setAttribute("aria-pressed", String(mode === this.camera.mode));
-    this.orbit.setAttribute("aria-pressed", String(this.orbiting));
+    this.orbit.setAttribute("aria-pressed", String(orbit));
     this.zoomOut.setAttribute("aria-disabled", String(this.camera.zoom <= minZoom));
     this.zoomIn.setAttribute("aria-disabled", String(this.camera.zoom >= maxZoom));
-    this.stage.toggleAttribute("data-orbiting", this.orbiting);
-    if (this.orbiting) {
+    this.stage.toggleAttribute("data-orbiting", orbit);
+    if (orbit) {
       this.stage.tabIndex = 0;
       this.stage.setAttribute("aria-describedby", this.cameraHint.id);
       this.stage.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown Escape");
@@ -281,7 +363,10 @@ export class PoolTable {
       this.stage.removeAttribute("aria-describedby");
       this.stage.removeAttribute("aria-keyshortcuts");
     }
-    text(this.cameraHint, this.orbiting ? "Drag or use arrow keys to orbit. Press Escape or the Orbit button to finish." :
+    const aimHint = this.shotInput ? "Turn off Orbit to aim." : "Turn off Orbit to finish.";
+    text(this.cameraHint, orbit ? (this.touchCapable ? `Drag to rotate. ${aimHint} Pinch to zoom.` :
+      `Drag or use arrow keys to rotate. ${aimHint}`) : this.touchCapable ?
+      `${this.shotInput ? "Drag to aim. Pull the cue grip back for power." : "Turn on Orbit to rotate."} Pinch to zoom.` :
       "Turn on Orbit to rotate the table.");
   }
 
@@ -292,7 +377,7 @@ export class PoolTable {
 
   private selectCamera(mode: PoolCameraMode): void {
     if (!this.renderer) return;
-    this.releaseGesture();
+    this.resetGestures();
     this.orbiting = false;
     this.camera = { ...this.camera, mode };
     this.updateCamera();
@@ -300,7 +385,7 @@ export class PoolTable {
 
   private setOrbit(enabled: boolean): void {
     if (!this.renderer) return;
-    this.releaseGesture();
+    this.resetGestures();
     this.orbiting = enabled;
     if (enabled) this.camera = { ...this.camera, mode: "table" };
     this.updateCamera();
@@ -324,7 +409,7 @@ export class PoolTable {
 
   private resetCamera(): void {
     if (!this.renderer) return;
-    this.releaseGesture();
+    this.resetGestures();
     this.orbiting = false;
     this.camera = { ...defaultPoolCamera };
     this.updateCamera();
@@ -332,23 +417,29 @@ export class PoolTable {
 
   pointAt(event: MouseEvent, placing: boolean): PoolPoint | null {
     const box = this.stage.getBoundingClientRect();
-    if (!box.width || !box.height || this.orbiting) return null;
+    if (!box.width || !box.height || this.orbitActive) return null;
     const x = (event.clientX - box.left) / box.width, y = (event.clientY - box.top) / box.height;
     if (x < 0 || x > 1 || y < 0 || y > 1) return null;
-    const u = viewWidth * (x - .5), v = viewHeight * (y - .5), z = placing ? 0 : ballRadius;
-    return this.renderer ? this.renderer.unproject(u, v, z) : unproject(u, v, z, true);
+    const z = placing ? 0 : ballRadius;
+    if (this.renderer) return this.renderer.unproject(viewWidth * (x - .5), viewHeight * (y - .5), z);
+    const scale = Math.min(box.width / viewWidth, box.height / viewHeight);
+    return unproject(box.width * (x - .5) / scale, box.height * (y - .5) / scale, z, true);
   }
 
   show(position: PoolView, roster: Seat[], viewer: number | null, aim?: PoolAim, trace?: PoolMotion, newTable = false): void {
     if (newTable) {
       this.shotNumber = -1;
-      this.resetCamera();
+      this.presented3D = this.orbiting = false;
+      this.camera = { ...defaultPoolCamera };
+      this.resetGestures();
     }
     if (position.shotNumber < this.shotNumber) return;
     const canReplay = this.shotNumber >= 0 && position.shotNumber > this.shotNumber;
     this.shotNumber = position.shotNumber;
     if (!this.ready) { this.ready = true; this.openRenderer(); }
-    if (!this.gesture?.orbit) this.releaseGesture();
+    else if (newTable) this.mode();
+    if (!this.gesture?.orbit) this.releaseMouse();
+    if (!this.orbitActive) this.touch.cancelSingle();
     const previousAim = this.aim;
     this.balls = position.balls;
     this.aim = aim;
@@ -398,34 +489,36 @@ export class PoolTable {
     cancelAnimationFrame(this.animation);
     this.animation = 0;
     this.replayAnchor = undefined;
-    this.motion.hidden = true;
+    if (document.activeElement === this.skip) this.heading.focus({ preventScroll: true });
+    this.motion.hidden = this.skip.hidden = true;
     this.stage.removeAttribute("data-replaying");
     this.paint(this.balls);
   }
 
   destroy(): void {
     cancelAnimationFrame(this.animation);
-    this.releaseGesture();
+    this.resetGestures();
     this.resize.disconnect();
     this.preferences.abort();
+    this.fullscreen.destroy();
     this.renderer?.destroy();
   }
 
   private replay({ frameMs, frames }: PoolMotion, previousAim?: Sightline): void {
-    if (noFeltMotion() || !this.stage.clientWidth || !Number.isFinite(frameMs) || frameMs <= 0 ||
+    if (noFeltMotion() || !this.stage.clientWidth || !Number.isFinite(frameMs) || frameMs <= 0 || frameMs > 130 ||
       frames.length < 2 || frames.length > 40 || frames.some(frame => frame.length !== this.balls.length ||
         frame.some(ball => !Number.isInteger(ball.id) || !this.marks[ball.id] || !Number.isFinite(ball.x) || !Number.isFinite(ball.y)))) return;
-    const duration = Math.min(850, frameMs * (frames.length - 1));
-    const start = performance.now();
     const cue = frames[0].find(ball => ball.id === 0 && !ball.pocketed) ?? previousAim?.cue ?? { x: .42, y: .5 };
     const target = frames[0].find(ball => ball.id !== 0 && !ball.pocketed);
     this.replayAnchor = { cue, angle: previousAim?.angle ?? (target ? Math.atan2(target.y - cue.y, target.x - cue.x) : 0) };
     this.stage.setAttribute("data-replaying", "");
-    this.motion.hidden = false;
+    this.motion.hidden = this.skip.hidden = false;
+    this.paint(frames[0]);
+    const start = performance.now();
     const tick = (now: number) => {
-      if (noFeltMotion() || !this.stage.isConnected || now - start >= duration) { this.stop(); return; }
-      const ratio = Math.max(0, now - start) / duration * (frames.length - 1);
-      const i = Math.floor(ratio), t = ratio - i;
+      const sample = Math.max(0, now - start) / frameMs;
+      if (noFeltMotion() || !this.stage.isConnected || sample >= frames.length - 1) { this.stop(); return; }
+      const i = Math.floor(sample), t = sample - i;
       this.paint(frames[i].map(ball => {
         const next = frames[i + 1].find(next => next.id === ball.id);
         // A pocket or spot is a discrete change, not a path across the cloth.
@@ -434,7 +527,6 @@ export class PoolTable {
       }));
       this.animation = requestAnimationFrame(tick);
     };
-    this.paint(frames[0]);
     this.animation = requestAnimationFrame(tick);
   }
 
@@ -456,6 +548,7 @@ export class PoolTable {
     if (aim?.ballInHand) drawn.push({ ...aim.cue, id: 0, pocketed: false });
     const anchor = this.replayAnchor;
     renderer?.draw(drawn, this.camera, aim ?? (anchor && { ...anchor, visible: false }));
+    this.paintGrip(aim);
     for (const [id, mark] of this.marks.entries()) {
       const ball = drawn.find(ball => ball.id === id);
       place(mark, ball && lift(ball));

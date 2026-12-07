@@ -401,6 +401,12 @@ export function poolRenderer(canvas: HTMLCanvasElement) {
       },
       project(x: number, y: number, z: number) { return view?.project(x, y, z) ?? null; },
       unproject(x: number, y: number, z: number) { return view?.unproject(x, y, z) ?? null; },
+      cuePoints() {
+        if (!cueVisible || !view) return [];
+        return [.776, .62, .46, .30, .14, .02].map(back => view!.project(
+          cueX - back * headingX * Math.cos(cuePitch), cueY - back * headingY * Math.cos(cuePitch),
+          ballRadius + .002 + back * Math.sin(cuePitch)));
+      },
       destroy() {
         active = false;
         view = undefined;
