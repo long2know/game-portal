@@ -81,7 +81,10 @@ export class GameRoom {
       if (document.hidden) this.suspend();
       else this.reconnect();
     });
-    window.addEventListener("pagehide", () => this.suspend());
+    window.addEventListener("pagehide", () => {
+      this.suspend();
+      this.match.board.clearPresentation();
+    });
     window.addEventListener("pageshow", event => { if (event.persisted) this.reconnect(); });
     window.addEventListener("online", () => this.reconnect());
     window.addEventListener("offline", () => {
@@ -131,7 +134,10 @@ export class GameRoom {
     if (this.current) {
       const variant = this.definition?.variants.find(item => item.id === this.current!.variant)?.label ?? "Standard";
       this.match.show(this.current, variant, this.online, this.busy, reset);
-    } else this.match.confirmation.close();
+    } else {
+      this.match.confirmation.close();
+      this.match.board.clearPresentation();
+    }
   }
 
   private async open(): Promise<void> {
@@ -243,6 +249,7 @@ export class GameRoom {
         this.game = table.game;
         const setup = this.makeSetup();
         const match = this.makeMatch();
+        this.match.board.clearPresentation();
         this.setup.root.replaceWith(setup.root);
         this.match.root.replaceWith(match.root);
         this.setup = setup;
@@ -287,7 +294,10 @@ export class GameRoom {
       ? turnSteps(prior, next, motion) : [];
     if (changed) {
       this.match.board.stopMotion();
-      if (prior?.id !== next.id) this.needsBaseline = document.hidden;
+      if (prior?.id !== next.id) {
+        this.match.board.clearPresentation();
+        this.needsBaseline = document.hidden;
+      }
     }
     this.current = next;
     if (next.rated === true && prior?.id !== next.id) rememberTable(this.host.mount, this.game, next.id);

@@ -286,6 +286,7 @@ export class TableView {
     this.art.hidden = !!position;
     this.notes.hidden = !position;
     if (position) this.board.update(position, mine, online && !busy, reset);
+    else this.board.clearPresentation();
 
     this.ratings.hidden = !ratingResult;
     if (ratingResult) {

@@ -2,7 +2,8 @@ import type { Cell } from "./api";
 import { sideName, token } from "./art";
 import { isBoardId } from "./catalog";
 import type { BoardId } from "./catalog";
-import { el, svg } from "./dom";
+import { ChessPresentation } from "./chess-presentation";
+import { el, svg, text } from "./dom";
 import { cardFace, suits } from "./games/cards";
 import { gameName, number } from "./insights";
 
@@ -62,21 +63,61 @@ function grid(label: string, columns: number, rows: number, cells: HTMLElement[]
   return board;
 }
 
-function boardGame(game: BoardId, state: Board, name: SeatName): HTMLElement[] {
-  const { columns, rows, cells, scores } = state;
-  const square = (cell: Cell): HTMLElement => {
-    const { row, column, owner, piece } = cell;
-    const coordinate = game === "chess" ? `${"abcdefgh"[column]}${rows - row}` : cell.id;
-    const label = owner !== null && piece ? `${coordinate}: ${sideName(game, owner)} ${piece}` : `${coordinate}: empty`;
-    const node = named(label, "", "watch-square");
-    node.style.gridArea = `${row + 1} / ${column + 1}`;
-    node.dataset.tone = (row + column) % 2 ? "dark" : "light";
-    if (owner !== null && piece) node.append(token(game, owner, piece));
-    return node;
-  };
-  const board = grid(`${gameName(game)} board`, columns, rows, cells.map(square));
+function boardSquare(game: BoardId, rows: number, cell: Cell, node = el("span", "watch-square")): HTMLElement {
+  const { row, column, owner, piece } = cell;
+  const coordinate = game === "chess" ? `${"abcdefgh"[column]}${rows - row}` : cell.id;
+  node.setAttribute("role", "img");
+  node.setAttribute("aria-label", owner !== null && piece ? `${coordinate}: ${sideName(game, owner)} ${piece}` : `${coordinate}: empty`);
+  node.style.gridArea = `${row + 1} / ${column + 1}`;
+  node.dataset.tone = (row + column) % 2 ? "dark" : "light";
+  node.replaceChildren(...(owner !== null && piece ? [token(game, owner, piece)] : []));
+  return node;
+}
+
+const boardScores = (scores: Board["scores"], name: SeatName) =>
+  scores?.length ? [scoreList("Scores", scores.map((n, i) => `${name(i)}: ${points(n)}`))] : [];
+
+function boardGame(game: BoardId, { columns, rows, cells, scores }: Board, name: SeatName): HTMLElement[] {
+  const board = grid(`${gameName(game)} board`, columns, rows, cells.map(cell => boardSquare(game, rows, cell)));
   board.dataset.game = game;
-  return [board, ...(scores?.length ? [scoreList("Scores", scores.map((n, i) => `${name(i)}: ${points(n)}`))] : [])];
+  return [board, ...boardScores(scores, name)];
+}
+
+export class ChessWatchBoard {
+  readonly root: HTMLElement;
+  private cells: Cell[] = [];
+  private readonly squares = new Map<string, HTMLElement>();
+  private readonly board = grid("Chess board", 8, 8, []);
+  private readonly presentation = new ChessPresentation(this.board, () => this.cells);
+  private readonly result = el("p");
+  private readonly scores = el("div");
+
+  constructor() {
+    this.board.dataset.game = "chess";
+    this.root = el("div", "chess-watch", this.result, this.presentation.root, this.scores);
+  }
+
+  update(position: object, name: SeatName, finished: boolean): void {
+    const { cells, rows, scores, winners } = position as Board;
+    const previous = new Map(this.cells.map(cell => [cell.id, cell]));
+    const rebuild = this.squares.size !== cells.length || cells.some(cell => !this.squares.has(cell.id));
+    if (rebuild) this.squares.clear();
+    for (const cell of cells) {
+      const old = previous.get(cell.id);
+      if (rebuild || old?.owner !== cell.owner || old?.piece !== cell.piece) {
+        this.squares.set(cell.id, boardSquare("chess", rows, cell, this.squares.get(cell.id)));
+      }
+    }
+    if (rebuild) this.board.replaceChildren(...this.squares.values());
+    this.cells = cells;
+    this.result.hidden = !finished;
+    if (finished) text(this.result, outcome(winners, name));
+    this.scores.hidden = !scores?.length;
+    this.scores.replaceChildren(...boardScores(scores, name));
+    this.presentation.redraw();
+  }
+
+  destroy(): void { this.presentation.reset(); }
 }
 
 function cards(label: string, items: Card[], empty: string): HTMLElement {

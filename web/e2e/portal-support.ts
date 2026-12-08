@@ -20,6 +20,24 @@ export async function fitsPhone(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
 }
 
+export const chess3DAsset = /\/assets\/chess-3d-[\w-]+\.js$/;
+
+export async function chessPixels(page: Page, png: Buffer, points: Record<string, readonly [number, number]>) {
+  return page.evaluate(async ({ bytes, points }) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${bytes}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(image, 0, 0);
+    return Object.fromEntries(Object.entries(points).map(([name, [x, y]]) => [
+      name, Array.from(ctx.getImageData(Math.round(x * image.width), Math.round(y * image.height), 1, 1).data).slice(0, 3),
+    ]));
+  }, { bytes: png.toString("base64"), points });
+}
+
 export function poolMark(stage: Locator, id: number) {
   return stage.locator(`[data-ball-id="${id}"]`).evaluate((mark: SVGGElement) => {
     const matrix = mark.getScreenCTM()!;

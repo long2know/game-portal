@@ -29,6 +29,7 @@ type PublicTable = {
 type Group = { game: InviteGame; tables: PublicTable[] };
 type Target = { kind: "directory" } | { kind: "invalid" } | ({ kind: "public" } & InviteTable) | { kind: "link"; code: string };
 type RenderPosition = typeof import("./watch-position").watchPosition;
+type ChessConstructor = typeof import("./watch-position").ChessWatchBoard;
 type BoardConstructor = typeof import("./watch-mahjong").MahjongWatchBoard;
 type HoldemConstructor = typeof import("./games/holdem-table").HoldemTable;
 const pollDelay = 4_000;
@@ -105,6 +106,7 @@ export function watch(main: HTMLElement, mount: string): void {
   let directoryLoaded = false;
   let paused = false;
   let mahjong: MahjongWatchBoard | undefined;
+  let chess: InstanceType<ChessConstructor> | undefined;
   let pool: PoolTable | undefined;
   let craps: CrapsTable | undefined;
   let feltRevision = -1;
@@ -129,6 +131,8 @@ export function watch(main: HTMLElement, mount: string): void {
     if (content.contains(document.activeElement)) heading.focus({ preventScroll: true });
     text(result, "");
     seats.replaceChildren();
+    chess?.destroy();
+    chess = undefined;
     board.replaceChildren();
     mahjong = undefined;
     pool?.destroy();
@@ -174,8 +178,8 @@ export function watch(main: HTMLElement, mount: string): void {
     text(notice, sections.length ? "" : "No public tables right now. Refresh to check again.");
   }
 
-  function paint(view: View, { renderPosition, createBoard, createHoldem, createPool, createCraps }: {
-    renderPosition?: RenderPosition; createBoard?: BoardConstructor; createHoldem?: HoldemConstructor;
+  function paint(view: View, { renderPosition, createBoard, createHoldem, createPool, createCraps, createChess }: {
+    renderPosition?: RenderPosition; createBoard?: BoardConstructor; createHoldem?: HoldemConstructor; createChess?: ChessConstructor;
     createPool?: typeof PoolTable; createCraps?: typeof CrapsTable;
   } = {}): void {
     const name = (seat: number) => view.seats.find(item => item.seat === seat)?.name || `Seat ${seat + 1}`;
@@ -186,6 +190,11 @@ export function watch(main: HTMLElement, mount: string): void {
     const key = JSON.stringify([view.game, view.revision, view.status, view.turnSeat, view.seats]);
     if (key !== rendered) {
       rendered = key;
+      if (chess && (view.game !== "chess" || !view.position)) {
+        if (board.contains(document.activeElement)) heading.focus({ preventScroll: true });
+        chess.destroy();
+        chess = undefined;
+      }
       if (view.game === "mahjong" && view.position && createBoard) {
         if (!mahjong) {
           mahjong = new createBoard();
@@ -238,9 +247,17 @@ export function watch(main: HTMLElement, mount: string): void {
             row.toggleAttribute("data-current", view.turnSeat === seat.seat);
             return row;
           }));
-          board.replaceChildren(el("h2", "", "Public play"), ...(view.position && renderPosition ?
-            renderPosition(view.game, view.position, name, view.status === "finished") :
-            [el("p", "muted", view.status === "waiting" ? "Play will appear here when the game starts." : "No moves have been played.")]));
+          if (view.game === "chess" && view.position && createChess) {
+            if (!chess) {
+              chess = new createChess();
+              board.replaceChildren(el("h2", "", "Public play"), chess.root);
+            }
+            chess.update(view.position, name, view.status === "finished");
+          } else {
+            board.replaceChildren(el("h2", "", "Public play"), ...(view.position && renderPosition ?
+              renderPosition(view.game, view.position, name, view.status === "finished") :
+              [el("p", "muted", view.status === "waiting" ? "Play will appear here when the game starts." : "No moves have been played.")]));
+          }
         }
       }
     }
@@ -297,9 +314,9 @@ export function watch(main: HTMLElement, mount: string): void {
         if (current.signal.aborted) return;
         paint(view, { createCraps: CrapsTable });
       } else {
-        const renderPosition = view.position ? (await import("./watch-position")).watchPosition : undefined;
+        const position = view.position ? await import("./watch-position") : undefined;
         if (current.signal.aborted) return;
-        paint(view, { renderPosition });
+        paint(view, { renderPosition: position?.watchPosition, createChess: position?.ChessWatchBoard });
       }
       if (document.activeElement === retry) heading.focus({ preventScroll: true });
       retry.hidden = true;

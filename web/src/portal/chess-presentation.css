@@ -1,0 +1,30 @@
+.chess-view { min-inline-size: 0; inline-size: 100%; }
+.chess-view-controls {
+  display: flex; align-items: center; flex-wrap: wrap;
+  gap: .35rem; margin-block-end: .45rem;
+  font-size: .83rem; color: var(--muted);
+}
+.chess-view-controls > span { margin-inline-end: .3rem; }
+.chess-view-controls .button { min-inline-size: 44px; min-block-size: 44px; padding: .3rem .6rem; }
+.chess-view-controls .button[aria-pressed="true"] { color: #24281b; background: #e4d2a4; }
+.chess-view-status { color: var(--muted); font-size: .83rem; }
+.chess-view-status:not(:empty) { margin-block-end: .45rem; }
+.chess-view-stage { position: relative; }
+
+/* Preserve the one logical board and its tab stop while the canvas paints it. */
+.chess-view-stage[data-perspective] > .chess-flat {
+  position: absolute; inset: 50% auto auto 50%;
+  inline-size: 1px; block-size: 1px; padding: 0; border: 0;
+  overflow: hidden; clip-path: inset(50%); pointer-events: none;
+}
+.chess-scene {
+  display: block; inline-size: 100%; aspect-ratio: 1.35;
+  border-radius: .45rem;
+  background: radial-gradient(ellipse at 60% 28%, #46594a, #26382c 72%, #202f26);
+}
+.chess-scene-playable { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.chess-watch { display: grid; gap: .55rem; inline-size: min(100%, 35rem); }
+
+@media (forced-colors: active) {
+  .chess-view-controls .button[aria-pressed="true"] { border-color: Highlight; }
+}

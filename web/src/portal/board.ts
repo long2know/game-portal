@@ -4,6 +4,7 @@ import type { Cell, MotionStep, Move, Position } from "./api";
 import { sideName, token } from "./art";
 import type { BoardId } from "./catalog";
 import { catalog } from "./catalog";
+import { ChessPresentation } from "./chess-presentation";
 import { button, el, svg, text } from "./dom";
 import { BoardMotion } from "./motion";
 
@@ -105,6 +106,7 @@ export class BoardView {
   private readonly cells = new Map<string, Square>();
   private readonly passButtons = new Map<string, HTMLButtonElement>();
   private readonly motion: BoardMotion;
+  private readonly presentation?: ChessPresentation;
   private position: Position | null = null;
   private focused: string | null = null;
   private selected: string | null = null;
@@ -131,7 +133,21 @@ export class BoardView {
     this.zoomNote.hidden = true;
     this.passNote.hidden = true;
     this.grid.addEventListener("keydown", event => this.navigate(event));
-    this.root.append(this.frame, this.chooser, el("div", "board-instructions", this.hint, this.keys),
+    if (game === "chess") {
+      this.presentation = new ChessPresentation(this.frame, () => [...this.cells.values()].map(({ cell, button }) => ({
+        ...cell,
+        selected: button.hasAttribute("data-selected"),
+        target: button.hasAttribute("data-target"),
+        last: button.hasAttribute("data-last"),
+        focused: button === document.activeElement,
+      })), id => {
+        const square = this.cells.get(id)?.button;
+        square?.focus({ preventScroll: true });
+        square?.click();
+      }, () => this.stopMotion());
+      for (const event of ["focusin", "focusout"]) this.grid.addEventListener(event, () => this.presentation?.redraw());
+    }
+    this.root.append(this.presentation?.root ?? this.frame, this.chooser, el("div", "board-instructions", this.hint, this.keys),
       el("div", "board-tools", this.actions, this.zoom), this.passNote, this.zoomNote);
     if (game === "xiangqi") this.keys.append(" Black at the top; Red at the bottom.");
   }
@@ -171,10 +187,14 @@ export class BoardView {
   }
 
   replay(before: Position, steps: MotionStep[]): void {
-    if (this.position) void this.motion.replay(before, this.position, steps, id => this.cells.get(id)?.shape);
+    if (this.position && !this.presentation?.active) {
+      void this.motion.replay(before, this.position, steps, id => this.cells.get(id)?.shape);
+    }
   }
 
   stopMotion(): void { this.motion.stop(); }
+
+  clearPresentation(): void { this.presentation?.reset(); }
 
   private build(position: Position): void {
     this.cells.clear();
@@ -311,6 +331,7 @@ export class BoardView {
       this.game === "gomoku" ? "Place a stone on a marked intersection." :
       this.game === "reversi" ? "Place a disc on a marked square." : "Choose a piece to see where it can move.";
     text(this.hint, instructions);
+    this.presentation?.redraw();
   }
 
   private showActions(): void {
@@ -348,7 +369,10 @@ export class BoardView {
       });
       const label = move.promotion ? `Promote to ${move.promotion}` : hops?.length
         ? `Route ${index + 1}: via ${hops.join(" → ")}` : `Route ${index + 1}: ${move.label}`;
-      const choice = button(label, "button secondary", () => this.send(move));
+      const choice = button(label, "button secondary", () => {
+        if (this.game === "chess") this.closeChoices(true);
+        this.send(move);
+      });
       choice.dataset.move = move.id;
       controls.append(choice);
     });

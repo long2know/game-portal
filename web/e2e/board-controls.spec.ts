@@ -1,14 +1,234 @@
 import { expect, test } from "@playwright/test";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import type { BoardCatalog, MoveReply, Table } from "../src/portal/api";
 import { accountDialog, fixtureSignIn, mockSignIn, postBody, ratedBoard, ratedTableId, recovered, shareCode } from "./account-support";
-import { fitsPhone, observeMotion, projected, receive, state, tap, urls } from "./portal-support";
+import { chess3DAsset, chessPixels, fitsPhone, observeMotion, projected, receive, state, tap, urls } from "./portal-support";
 
 const boardOnPage = (page: Page, name: string) => page.getByRole("group", { name: `${name} board`, exact: true });
+const cellOn = (board: Locator, id: string) => board.locator(`[data-cell="${id}"]`);
+const chessView = (page: Page) => page.getByRole("group", { name: "Chess board view", exact: true });
+async function tapModel(canvas: Locator, x: number, y: number) {
+  const { width, height } = (await canvas.boundingBox())!;
+  await canvas.tap({ position: { x: x * width, y: y * height } });
+}
 
 test.describe("mounted Jade Court table controls", () => {
   test.beforeEach(({ baseURL }) => {
     test.skip(!baseURL || !/^\/(?:game-)?portal\/?$/.test(new URL(baseURL).pathname), "Requires the mounted portal runtime.");
+  });
+
+  test("Chess defers 3D, then a raised pawn and its projected destination play one real move", async ({
+    page, browser, baseURL,
+  }, info) => {
+    const url = urls(baseURL!);
+    const assets: string[] = [];
+    page.on("request", read => {
+      if (chess3DAsset.test(new URL(read.url()).pathname)) assets.push(read.url());
+    });
+    await page.setViewportSize({ width: 320, height: 730 });
+    await page.goto(url());
+    await expect(page.getByRole("link", { name: "Set up Chess" })).toBeVisible();
+    expect(assets).toEqual([]);
+    await page.goto(url("reversi/"));
+    await expect(page.getByRole("button", { name: "Play a bot" })).toBeEnabled();
+    await expect(chessView(page)).toHaveCount(0);
+    expect(assets).toEqual([]);
+    await page.goto(url("chess/"));
+    const creating = receive(page, url("api/board/tables"), "POST");
+    await tap(page, "Invite a friend");
+    const waiting = await projected(await creating);
+    await expect(state(page)).toHaveText("Waiting for players");
+    await expect(chessView(page)).not.toBeVisible();
+    expect(assets).toEqual([]);
+
+    const peer = await browser.newContext({ hasTouch: true });
+    try {
+      const friend = await peer.newPage();
+      await friend.goto(await page.getByRole("textbox", { name: "Invite link" }).inputValue());
+      const joining = receive(friend, url("api/board/join"), "POST");
+      await tap(friend, "Join table");
+      expect((await projected(await joining)).id).toBe(waiting.id);
+      await page.bringToFront();
+      await expect(state(page)).toHaveText("Your turn");
+      const path = url(`api/board/tables/${waiting.id}`);
+      const initial: Table = await (await page.request.get(path)).json();
+      const move = initial.position!.moves.find(move => move.from === "e2" && move.to === "e4")!;
+      const writes: unknown[] = [];
+      page.on("request", read => {
+        if (read.method() === "POST" && read.url().startsWith(path + "/")) writes.push(read.postDataJSON());
+      });
+
+      const view = chessView(page);
+      const two = view.getByRole("button", { name: "2D" }), three = view.getByRole("button", { name: "3D" });
+      const board = boardOnPage(page, "Chess");
+      const canvas = page.locator("canvas.chess-scene");
+      await expect(two).toHaveAttribute("aria-pressed", "true");
+      await expect(board.getByRole("button")).toHaveCount(64);
+      await expect(canvas).toHaveCount(0);
+      expect(assets).toEqual([]);
+
+      const e2 = cellOn(board, "e2"), e4 = cellOn(board, "e4");
+      const d2 = cellOn(board, "d2");
+      await d2.tap();
+      let release = () => {};
+      const held = new Promise<void>(resolve => { release = resolve; });
+      await page.route(chess3DAsset, async route => { await held; await route.continue(); }, { times: 1 });
+      try {
+        const polling = receive(page, path, "GET");
+        await three.tap();
+        await expect(page.getByRole("status").filter({ hasText: "Loading 3D board…" })).toBeVisible();
+        expect((await projected(await polling)).revision).toBe(initial.revision);
+        await expect(d2).toHaveAttribute("aria-pressed", "true");
+      } finally { release(); }
+      await expect(three).toHaveAttribute("aria-pressed", "true");
+      expect(assets).toHaveLength(1);
+      expect(new URL(assets[0]).pathname).toContain(`${new URL(url()).pathname}assets/chess-3d-`);
+      await expect(d2).toHaveAttribute("aria-pressed", "true");
+      await expect(board.getByRole("button")).toHaveCount(64);
+      await fitsPhone(page);
+      const size = (await canvas.boundingBox())!;
+      expect(size.width).toBeGreaterThan(270);
+      expect(size.x + size.width).toBeLessThanOrEqual(320);
+
+      // These landmarks are in the visible frame, not derived from the app's picker.
+      // The pawn's head projects behind e2's ground footprint.
+      await tapModel(canvas, .04, .08);
+      await expect(d2).toHaveAttribute("aria-pressed", "true");
+      await tapModel(canvas, .532, .606);
+      await expect(e2).toHaveAttribute("aria-pressed", "true");
+      await expect(e2).toBeFocused();
+      await page.keyboard.press("ArrowUp");
+      await expect(cellOn(board, "e3")).toBeFocused();
+      await expect(e4).toHaveAttribute("data-target", "");
+      const phone = await canvas.screenshot({ path: info.outputPath("chess-320-selected.png") });
+      const landmarks = { e2Head: [.532, .606], e4Head: [.548, .457], e4Dot: [.548, .518] } as const;
+      const before = await chessPixels(page, phone, landmarks);
+      expect(before.e2Head[0]).toBeGreaterThan(190);
+      expect(before.e4Head[1]).toBeGreaterThan(before.e4Head[0]);
+      expect(before.e4Dot[0] - before.e4Dot[2]).toBeGreaterThan(45);
+
+      await two.tap();
+      await expect(canvas).toHaveCount(0);
+      await expect(e2).toBeVisible();
+      await expect(e2).toHaveAttribute("aria-pressed", "true");
+      await three.tap();
+      await expect(canvas).toBeVisible();
+      await expect(e4).toHaveAttribute("data-target", "");
+      expect(writes).toEqual([]);
+
+      const sending = receive(page, `${path}/moves`, "POST");
+      await tapModel(canvas, .548, .518);
+      const reply = await sending;
+      expect(reply.ok()).toBe(true);
+      const committed = await projected(reply);
+      expect(writes).toEqual([{ revision: initial.revision, moveId: move.id }]);
+      expect(committed.revision).toBe(initial.revision + 1);
+      expect(committed.position?.cells.find(cell => cell.id === "e4")).toMatchObject({ owner: 0, piece: "pawn" });
+      await expect(e4).toHaveAccessibleName("e4, white pawn");
+      await expect(e4).toHaveAttribute("data-last", "");
+      await expect(e2).toHaveAccessibleName("e2, empty");
+      const after = await chessPixels(page, await canvas.screenshot(), landmarks);
+      expect(after.e4Head[0]).toBeGreaterThan(before.e4Head[0] + 45);
+      expect(after.e2Head[0]).toBeLessThan(before.e2Head[0] - 25);
+
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await fitsPhone(page);
+      await expect.poll(async () => (await canvas.boundingBox())!.width).toBeGreaterThan(650);
+      await expect.poll(() => canvas.evaluate((surface: HTMLCanvasElement) =>
+        surface.width / surface.getBoundingClientRect().width)).toBeCloseTo(1, 1);
+      await page.screenshot({ path: info.outputPath("chess-desktop-committed.png"), fullPage: true });
+      await canvas.evaluate((surface: HTMLCanvasElement) => {
+        surface.getContext("webgl2")!.getExtension("WEBGL_lose_context")!.loseContext();
+      });
+      await expect(page.getByRole("status").filter({ hasText: "3D is unavailable. Showing the 2D board." })).toBeVisible();
+      await expect(two).toHaveAttribute("aria-pressed", "true");
+      await expect(e4).toBeVisible();
+      await expect(canvas).toHaveCount(0);
+      const restoring = receive(page, path, "GET");
+      await page.reload();
+      expect((await projected(await restoring)).revision).toBe(committed.revision);
+      await expect(e4).toHaveAccessibleName("e4, white pawn");
+      await expect(two).toHaveAttribute("aria-pressed", "true");
+      await expect(canvas).toHaveCount(0);
+      expect(assets).toHaveLength(1);
+      expect(writes).toHaveLength(1);
+    } finally { await peer.close(); }
+  });
+
+  test("Chess keeps selected 2D moves available if WebGL2 cannot initialize", async ({ page, baseURL }) => {
+    await page.addInitScript(() => {
+      const original = HTMLCanvasElement.prototype.getContext;
+      Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+        value(this: HTMLCanvasElement, type: string, options?: unknown) {
+          return type === "webgl2" ? null : Reflect.apply(original, this, [type, options]);
+        },
+      });
+    });
+    const url = urls(baseURL!);
+    await page.goto(url("chess/"));
+    const creating = receive(page, url("api/board/tables"), "POST");
+    await tap(page, "Play a bot");
+    const before = await projected(await creating);
+    const board = boardOnPage(page, "Chess");
+    await cellOn(board, "e2").tap();
+    await chessView(page).getByRole("button", { name: "3D" }).tap();
+    await expect(page.getByRole("status").filter({ hasText: "3D is unavailable. Showing the 2D board." })).toBeVisible();
+    await expect(cellOn(board, "e2")).toHaveAttribute("aria-pressed", "true");
+    await expect(cellOn(board, "e4")).toHaveAttribute("data-target", "");
+    const sending = receive(page, url(`api/board/tables/${before.id}/moves`), "POST");
+    await cellOn(board, "e4").tap();
+    expect(await projected(await sending)).toMatchObject({ revision: before.revision + 1 });
+    await expect(cellOn(board, "e4")).toHaveAccessibleName("e4, white pawn");
+  });
+
+  test("Chess 3D keeps keyboard promotion choices, cancellation focus and the chosen opaque ID", async ({ page, baseURL }) => {
+    const url = urls(baseURL!);
+    const playing = ratedBoard();
+    const start = playing.position!;
+    let position = start;
+    let revision = playing.revision;
+    start.cells = start.cells.map(cell => cell.id === "a7" ? { ...cell, owner: 0, piece: "pawn" } :
+      cell.id === "e2" ? { ...cell, owner: null, piece: null } : cell);
+    start.moves = ["queen", "rook", "bishop", "knight"].map(promotion =>
+      ({ from: "a7", to: "a8", label: promotion, promotion, id: `choice:${promotion}` }));
+    const table = () => ({ ...playing, rated: false, position, revision });
+    await page.route(url("api/board/tables"), route => route.fulfill({ json: table() }));
+    const path = url(`api/board/tables/${playing.id}`);
+    await page.route(path, route => route.fulfill({ json: table() }));
+    await page.route(`${path}/moves`, async route => {
+      expect(route.request().postDataJSON()).toEqual({ revision, moveId: "choice:knight" });
+      position = {
+        ...start, turn: 1, moves: [], lastMove: start.moves.at(-1)!,
+        cells: start.cells.map(cell => cell.id === "a7" ? { ...cell, piece: null, owner: null } :
+          cell.id === "a8" ? { ...cell, piece: "knight", owner: 0 } : cell),
+      };
+      revision++;
+      await route.fulfill({ json: table() });
+    });
+    await page.goto(url("chess/"));
+    await tap(page, "Play a bot");
+    await chessView(page).getByRole("button", { name: "3D" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("canvas.chess-scene")).toBeVisible();
+    const board = boardOnPage(page, "Chess");
+    await page.keyboard.press("Tab");
+    await expect(cellOn(board, "a7")).toBeFocused();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("ArrowUp");
+    await expect(cellOn(board, "a8")).toBeFocused();
+    await page.keyboard.press("Enter");
+    const choices = page.getByRole("region", { name: "Choose a move" });
+    await expect(choices.getByRole("button", { name: "Promote to queen" })).toBeFocused();
+    await expect(choices.getByRole("button", { name: /^Promote to/ })).toHaveText(start.moves.map(move => `Promote to ${move.promotion}`));
+    await page.keyboard.press("Escape");
+    await expect(cellOn(board, "a8")).toBeFocused();
+    await expect(choices).not.toBeVisible();
+    await page.keyboard.press("Enter");
+    const sending = receive(page, `${path}/moves`, "POST");
+    await choices.getByRole("button", { name: "Promote to knight" }).press("Enter");
+    expect((await sending).ok()).toBe(true);
+    await expect(cellOn(board, "a8")).toHaveAccessibleName("a8, white knight");
+    await expect(cellOn(board, "a8")).toBeFocused();
   });
 
   test("Chess shows supported Stockfish targets and uses the selected preset against a real bot", async ({ page, baseURL }) => {
@@ -392,6 +612,7 @@ test.describe("mounted Jade Court table controls", () => {
       await expect(visitor.getByText("You resigned.", { exact: true })).toBeVisible();
       await expect(state(page)).toHaveText("You won.");
       await expect(page.getByText("Onyx resigned.", { exact: true })).toBeVisible();
+      await expect(chessView(page).getByRole("button", { name: "3D" })).toBeVisible();
       await visitor.reload();
       await expect(visitor.getByRole("button", { name: "Invite a friend" })).toBeEnabled();
     } finally { await peer.close(); }

@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request, Response } from "@playwright/test";
 import type { ClientMessage, ServerMessage, Snapshot } from "../src/protocol";
+import type { Cell, Table } from "../src/portal/api";
 import type { CrapsView } from "../src/portal/games/craps-table";
 import type { HoldemPublicPosition } from "../src/portal/games/holdem-table";
 import type { PoolView } from "../src/portal/games/pool-types";
 import type { MahjongWatch } from "../src/portal/watch-mahjong";
 import { accountButton, accountDialog, recovered } from "./account-support";
-import { fitsPhone, poolMark, poolPixels, receive, tap, urls, withPoolTouches } from "./portal-support";
+import { chess3DAsset, chessPixels, fitsPhone, poolMark, poolPixels, receive, tap, urls, withPoolTouches } from "./portal-support";
 
 type Url = ReturnType<typeof urls>;
 type Card = { rank: number; suit: number };
@@ -23,6 +24,9 @@ type HoldemWitness = Omit<Witness, "position" | "seats"> & {
   seats: { seat: number; name: string; bot: boolean; occupied: boolean }[];
 };
 type MahjongWitness = MahjongWatch & { takeBotRoomId?: string };
+type ChessWitness = Omit<Witness, "position"> & {
+  position: { rows: number; columns: number; cells: Cell[]; scores: number[] | null; winners: number[] };
+};
 type Directory = { groups: { game: string; tables: { tableId: string; join?: "seat" | "bot" | "rated" | null }[] }[] };
 
 const publicRow = (directory: Directory, game: string, tableId: string) =>
@@ -551,7 +555,10 @@ test.describe("mounted watch and stats", () => {
     try {
       const viewer = await anonymous.newPage();
       const pokerRequests: string[] = [];
-      viewer.on("request", read => { if (pokerTableAsset.test(read.url())) pokerRequests.push(read.url()); });
+      viewer.on("request", read => {
+        const path = new URL(read.url()).pathname;
+        if (pokerTableAsset.test(path) || chess3DAsset.test(path)) pokerRequests.push(read.url());
+      });
       const response = receive(viewer, url("api/watch/read"), "POST");
       await viewer.goto(href);
       const view = await body<Witness>(await response);
@@ -561,7 +568,87 @@ test.describe("mounted watch and stats", () => {
       await expect(board.getByRole("img", { name: /white disc|black disc/ })).toHaveCount(4);
       expect(pokerRequests).toEqual([]);
       await expect(board.getByRole("button")).toHaveCount(0);
+      await expect(viewer.getByRole("group", { name: "Chess board view" })).toHaveCount(0);
       await fitsPhone(viewer);
+    } finally { await anonymous.close(); }
+  });
+
+  test("an anonymous Chess watcher keeps 3D through a real move and retires it on revocation", async ({
+    page, browser, baseURL,
+  }, info) => {
+    const url = urls(baseURL!);
+    await page.goto(url("chess/"));
+    const created = receive(page, url("api/board/tables"), "POST");
+    await tap(page, "Play a bot");
+    const table = await body<Table>(await created);
+    const { href } = await share(page, url, "chess", table.id);
+    const anonymous = await browser.newContext({ viewport: { width: 320, height: 730 }, hasTouch: true });
+    try {
+      const viewer = await anonymous.newPage();
+      const calls: string[] = [], assets: string[] = [];
+      viewer.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (path.includes("/api/")) calls.push(`${request.method()} ${path}`);
+        if (chess3DAsset.test(path)) assets.push(path);
+      });
+      const watchPath = url("api/watch/read");
+      const reading = receive(viewer, watchPath, "POST");
+      await viewer.goto(href);
+      const initial = await reading;
+      expect(await initial.request().headerValue("cookie")).toBeNull();
+      expect(await initial.headerValue("set-cookie")).toBeNull();
+      const before = await body<ChessWitness>(initial);
+      expect(Object.keys(before.position).sort()).toEqual(["cells", "columns", "rows", "scores", "winners"]);
+      expect(before.position.cells).toHaveLength(64);
+      const board = viewer.getByRole("group", { name: "Chess board", exact: true });
+      const view = viewer.getByRole("group", { name: "Chess board view", exact: true });
+      const canvas = viewer.locator("canvas.chess-scene");
+      await expect(view.getByRole("button", { name: "2D" })).toHaveAttribute("aria-pressed", "true");
+      await expect(board.getByRole("img", { name: "e2: white pawn", exact: true })).toBeVisible();
+      expect(assets).toEqual([]);
+      await view.getByRole("button", { name: "3D" }).tap();
+      await expect(canvas).toBeVisible();
+      expect(assets).toHaveLength(1);
+      await expect(board.getByRole("img")).toHaveCount(64);
+      await expect(board.getByRole("button")).toHaveCount(0);
+      const landmarks = { e2Head: [.532, .606], e4Head: [.548, .457] } as const;
+      const old = await chessPixels(viewer, await canvas.screenshot(), landmarks);
+      const surface = await canvas.elementHandle();
+
+      await page.bringToFront();
+      const moving = receive(page, url(`api/board/tables/${table.id}/moves`), "POST");
+      const player = page.getByRole("group", { name: "Chess board", exact: true });
+      await player.locator('[data-cell="e2"]').tap();
+      await player.locator('[data-cell="e4"]').tap();
+      const committed = await body<Table>(await moving);
+      expect(committed.revision).toBe(table.revision + 1);
+      const refreshing = viewer.waitForResponse(async response => response.ok() && response.url() === watchPath &&
+        (await response.json()).revision === committed.revision);
+      await viewer.bringToFront();
+      const after = await body<ChessWitness>(await refreshing);
+      expect(after.position.cells).toEqual(committed.position!.cells);
+      await expect(view.getByRole("button", { name: "3D" })).toHaveAttribute("aria-pressed", "true");
+      await expect(board.getByRole("img", { name: "e2: empty", exact: true })).toHaveCount(1);
+      await expect(board.getByRole("img", { name: "e4: white pawn", exact: true })).toHaveCount(1);
+      expect(await surface!.evaluate(node => node === document.querySelector("canvas.chess-scene"))).toBe(true);
+      const fresh = await chessPixels(viewer, await canvas.screenshot({ path: info.outputPath("chess-watch-320-committed.png") }), landmarks);
+      expect(fresh.e4Head[0]).toBeGreaterThan(old.e4Head[0] + 45);
+      expect(fresh.e2Head[0]).toBeLessThan(old.e2Head[0] - 25);
+      expect(assets).toHaveLength(1);
+      await expect(viewer.getByRole("link", { name: /Join|Take a bot seat/ })).toHaveCount(0);
+      await fitsPhone(viewer);
+
+      await page.bringToFront();
+      await tap(page, "Watch sharing");
+      const revoking = receive(page, url("api/watch/link"), "POST");
+      await tap(page, "Turn off watch link");
+      expect(await body(await revoking)).toEqual({ code: null });
+      await viewer.bringToFront();
+      await expect(viewer.getByText("This watch link is no longer available. Ask the host for a new link.")).toBeVisible();
+      await expect(canvas).toHaveCount(0);
+      await expect(board).toHaveCount(0);
+      expect([...new Set(calls)]).toEqual([`POST ${new URL(watchPath).pathname}`]);
+      expect(await anonymous.cookies()).toEqual([]);
     } finally { await anonymous.close(); }
   });
 
