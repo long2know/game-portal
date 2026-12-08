@@ -38,3 +38,49 @@
   .holdem-layout .feature-status { text-align: end; }
   .poker-wager .feature-hint { font-size: .78rem; }
 }
+
+@media (min-width: 96rem) and (min-height: 54rem) {
+  .shell:has(.feature-stack:not([hidden]) > .holdem-layout:not([hidden])) { inline-size: min(96%, 100rem); }
+  .feature:has(> .feature-stack:not([hidden]) > .holdem-layout:not([hidden])) {
+    /* A wide but shallow window still needs vertical space between the card lanes. */
+    max-inline-size: min(96rem, 100dvh + 35rem);
+    & > .feature-head .intro { max-inline-size: 68ch; }
+  }
+  .feature-stack:not([hidden]) > .holdem-layout:not([hidden]) {
+    grid-template-columns: minmax(0, 1fr) clamp(17rem, 19%, 20rem);
+    gap: clamp(1.35rem, 2vw, 2rem);
+    & > .poker-table { max-inline-size: none; }
+    & .poker-stage {
+      --plate: min(18.5cqi, 13rem);
+      --side-plate: min(17cqi, var(--plate));
+      --avatar: clamp(2.6rem, min(4.15cqi, 5dvh), 3.2rem);
+      --trim: clamp(.9rem, 1.65cqi, 1.35rem);
+      block-size: min(55cqi, 42rem, 100dvh - 18rem);
+    }
+    & .poker-board { inline-size: min(33%, 24rem); }
+    & .poker-hand-caption { font-size: clamp(.8rem, 1.2cqi, .92rem); }
+    & .poker-pot { font-size: clamp(1.35rem, 2.15cqi, 1.65rem); }
+    & .poker-community { gap: clamp(.5rem, .9cqi, .75rem); }
+    & .poker-nameplate { padding: clamp(.35rem, .6cqi, .55rem); }
+    & .poker-seat-name { font-size: clamp(.98rem, 1.45cqi, 1.12rem); }
+    & .poker-stack { font-size: clamp(.9rem, 1.25cqi, 1rem); }
+    & .poker-seat-marks :is(span, abbr), & .poker-no-cards { font-size: clamp(.76rem, 1.14cqi, .88rem); }
+    & .poker-seat-cards { --pocket-card: clamp(2.05rem, min(3.35cqi, 4.1dvh), 2.6rem); gap: 5px; }
+    & .poker-seat[data-spot^="side"] .poker-seat-cards { --pocket-card: clamp(1.9rem, min(2.9cqi, 3.7dvh), 2.3rem); }
+    & .poker-own { --pocket-card: clamp(3.4rem, min(5.3cqi, 6dvh), 4.2rem); }
+    & .poker-commitment { font-size: clamp(.87rem, 1.35cqi, 1.04rem); }
+    & .poker-stage:not(.poker-wide) .poker-seat:is([data-spot="far"], [data-spot^="upper"]) .poker-seat-cards {
+      top: calc(100% + 1.4rem);
+    }
+    & .poker-seat[data-spot="left"] { --cx: 31%; }
+    & .poker-seat[data-spot="right"] { --cx: 69%; }
+
+    /* Stagger the center wagers beside the pockets; corner and flank lanes stay separate. */
+    & .poker-wide .poker-seat[data-spot="near"] { --sy: 89%; --py: 74.5%; --chip-x: 61%; --chip-y: 71.5%; }
+    & .poker-wide .poker-seat[data-spot="far"] { --sy: 11.5%; --py: 31%; --chip-x: 60%; --chip-y: 30.5%; }
+    & .poker-wide .poker-seat[data-spot^="upper"] { --py: 33%; --chip-y: 33%; }
+    & .poker-wide .poker-seat[data-spot^="back"] { --py: 34%; --chip-x: 39%; --chip-y: 30.5%; }
+    & .poker-wide .poker-seat[data-spot^="side"] { --py: 66%; --chip-x: 28.5%; --chip-y: 65.4%; }
+    & .poker-wide .poker-seat[data-spot^="lower"] { --sy: 85.8%; --py: 71%; --chip-y: 70.6%; }
+  }
+}

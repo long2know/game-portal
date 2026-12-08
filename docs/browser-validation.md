@@ -181,6 +181,14 @@ clock is controlled for repeatable test dates, but the puzzles, art, and play
 paths are not fixtures. The catalog browser spec checks the complete cold
 portal byte budget, including the sheet that carries the Daily Court stamp.
 
+## Texas Hold’em
+
+Only a dealt player table widens at viewports of at least 96rem × 54rem.
+The [expansion spec](../web/e2e/expansion.spec.ts) deals eight seats on the live
+server and checks a 1897×1020 viewport for larger cards, portraits and chips,
+separate seat and wager lanes, and a visible side-by-side action rail. It also
+retains the 320 px portrait, 1366×900 desktop and 740×320 landscape checks.
+
 ## Flower cards and Ink Grids
 
 The [expansion spec](../web/e2e/expansion.spec.ts) opens a real two-guest Koi-Koi

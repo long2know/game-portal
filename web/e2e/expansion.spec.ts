@@ -151,6 +151,7 @@ const pokerCards = (page: Page) => page.getByRole("group", { name: "Your cards",
 const suitNames = ["clubs", "diamonds", "hearts", "spades"];
 const cardName = (rank: number, suit: string) => `${({ 1: "Ace", 11: "Jack", 12: "Queen", 13: "King", 14: "Ace" } as Record<number, string>)[rank] ?? rank} of ${suit}`;
 const pokerTable = (page: Page) => page.getByRole("region", { name: "Hold’em table", exact: true });
+const roomyPokerDesktop = { width: 1897, height: 1020 };
 
 async function assertPokerLayout(page: Page, { seat: me, position }: Table<Poker>) {
   const table = pokerTable(page);
@@ -1710,9 +1711,14 @@ test.describe("mounted Jade Court expansion", () => {
           artRequests.push(request.url());
         }
       });
+      if (players === 8) await page.setViewportSize(roomyPokerDesktop);
       await page.goto(url("holdem/"));
       const picker = page.getByRole("combobox", { name: "Players", exact: true });
       await expect(picker).toHaveValue("2");
+      if (players === 8) {
+        expect((await page.locator(".shell").boundingBox())!.width, "setup stays in the normal shell").toBeLessThan(1300);
+        await page.setViewportSize(portrait);
+      }
       if (players === 4) {
         await expect(picker).toHaveAccessibleDescription(/2–8 players.*seven bots.*seven seats/);
         await expect(picker.locator("option")).toHaveText([
@@ -1787,6 +1793,33 @@ test.describe("mounted Jade Court expansion", () => {
       }
       await expect(roster).toBeInViewport({ ratio: 1 });
       await page.screenshot({ path: info.outputPath(`holdem-${players}-seats-320.png`), fullPage: true });
+      if (players === 8) {
+        await page.setViewportSize(roomyPokerDesktop);
+        await page.evaluate(() => scrollTo(0, 0));
+        await fits(page);
+        await assertPokerLayout(page, opening);
+        const stage = pokerTable(page).locator(".poker-stage");
+        const rail = page.getByRole("heading", { name: "At the rail" }).locator("..");
+        const stageBox = (await stage.boundingBox())!;
+        const railBox = (await rail.boundingBox())!;
+        const own = (await pokerCards(page).first().boundingBox())!;
+        const slot = (await community.locator(":scope > *").first().boundingBox())!;
+        const portraitBox = (await roster.locator(".poker-portrait").first().boundingBox())!;
+        const chip = (await stage.locator(".poker-chip-stack").first().boundingBox())!;
+        await info.attach("Hold’em desktop geometry (CSS px)", {
+          body: JSON.stringify({ stage: stageBox, rail: railBox, own, slot, portrait: portraitBox, chip }, null, 2),
+          contentType: "application/json",
+        });
+        await page.screenshot({ path: info.outputPath("holdem-eight-1897x1020.png") });
+        expect(stageBox.width, "large desktop playing surface").toBeGreaterThanOrEqual(1000);
+        expect(own.width, "readable private face").toBeGreaterThanOrEqual(56);
+        expect(slot.width, "larger community face slot").toBeGreaterThanOrEqual(55);
+        expect(portraitBox.width, "readable seat portrait").toBeGreaterThanOrEqual(42);
+        expect(chip.width, "readable committed-chip icon").toBeGreaterThanOrEqual(18);
+        expect(railBox.x).toBeGreaterThan(stageBox.x + stageBox.width);
+        for (const item of [stage, rail, ...actions]) await expect(item).toBeInViewport({ ratio: 1 });
+        await action.click({ trial: true });
+      }
       if (players >= 6) {
         const label = players === 6 ? "six" : "eight";
         await page.setViewportSize({ width: 1366, height: 900 });
@@ -1887,6 +1920,8 @@ test.describe("mounted Jade Court expansion", () => {
     await expect(button(page, "Invite players")).toBeEnabled();
     await expect(pokerTable(page)).toHaveCount(0);
     await fits(page);
+    await page.setViewportSize(roomyPokerDesktop);
+    expect((await page.locator(".shell").boundingBox())!.width, "waiting stays in the normal shell").toBeLessThan(1300);
   });
 
   test("Hold’em uses street totals and a seated next-hand control against a bot", async ({ page, baseURL }, info) => {
