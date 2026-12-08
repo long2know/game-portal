@@ -370,7 +370,7 @@ export class BoardView {
       const label = move.promotion ? `Promote to ${move.promotion}` : hops?.length
         ? `Route ${index + 1}: via ${hops.join(" → ")}` : `Route ${index + 1}: ${move.label}`;
       const choice = button(label, "button secondary", () => {
-        if (this.game === "chess") this.closeChoices(true);
+        if (this.presentation?.active) this.closeChoices(true);
         this.send(move);
       });
       choice.dataset.move = move.id;

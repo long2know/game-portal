@@ -181,7 +181,7 @@ test.describe("mounted Jade Court table controls", () => {
     await expect(cellOn(board, "e4")).toHaveAccessibleName("e4, white pawn");
   });
 
-  test("Chess 3D keeps keyboard promotion choices, cancellation focus and the chosen opaque ID", async ({ page, baseURL }) => {
+  for (const mode of ["2D", "3D"]) test(`Chess ${mode} preserves promotion behavior through a delayed reply`, async ({ page, baseURL }) => {
     const url = urls(baseURL!);
     const playing = ratedBoard();
     const start = playing.position!;
@@ -195,8 +195,11 @@ test.describe("mounted Jade Court table controls", () => {
     await page.route(url("api/board/tables"), route => route.fulfill({ json: table() }));
     const path = url(`api/board/tables/${playing.id}`);
     await page.route(path, route => route.fulfill({ json: table() }));
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
     await page.route(`${path}/moves`, async route => {
       expect(route.request().postDataJSON()).toEqual({ revision, moveId: "choice:knight" });
+      await held;
       position = {
         ...start, turn: 1, moves: [], lastMove: start.moves.at(-1)!,
         cells: start.cells.map(cell => cell.id === "a7" ? { ...cell, piece: null, owner: null } :
@@ -208,8 +211,10 @@ test.describe("mounted Jade Court table controls", () => {
     await page.goto(url("chess/"));
     await tap(page, "Play a bot");
     await chessView(page).getByRole("button", { name: "3D" }).focus();
-    await page.keyboard.press("Enter");
-    await expect(page.locator("canvas.chess-scene")).toBeVisible();
+    if (mode === "3D") {
+      await page.keyboard.press("Enter");
+      await expect(page.locator("canvas.chess-scene")).toBeVisible();
+    }
     const board = boardOnPage(page, "Chess");
     await page.keyboard.press("Tab");
     await expect(cellOn(board, "a7")).toBeFocused();
@@ -225,10 +230,21 @@ test.describe("mounted Jade Court table controls", () => {
     await expect(choices).not.toBeVisible();
     await page.keyboard.press("Enter");
     const sending = receive(page, `${path}/moves`, "POST");
-    await choices.getByRole("button", { name: "Promote to knight" }).press("Enter");
+    const knight = choices.getByRole("button", { name: "Promote to knight" });
+    try {
+      await knight.press("Enter");
+      if (mode === "3D") {
+        await expect(choices).not.toBeVisible();
+        await expect(cellOn(board, "a8")).toBeFocused();
+      } else {
+        await expect(choices).toBeVisible();
+        await expect(knight).toBeDisabled();
+      }
+    } finally { release(); }
     expect((await sending).ok()).toBe(true);
     await expect(cellOn(board, "a8")).toHaveAccessibleName("a8, white knight");
-    await expect(cellOn(board, "a8")).toBeFocused();
+    await expect(choices).not.toBeVisible();
+    if (mode === "3D") await expect(cellOn(board, "a8")).toBeFocused();
   });
 
   test("Chess shows supported Stockfish targets and uses the selected preset against a real bot", async ({ page, baseURL }) => {
