@@ -1960,7 +1960,10 @@ test.describe("mounted Jade Court Mahjong", () => {
       await tap(page, "Add bot to West seat");
       await tap(page, "Add bot to North seat");
       await tap(page, "Mark ready");
+      // The peer must apply the host's readiness snapshot before sending its own revision-checked command.
+      await expect(peer.getByText("East · Host · Online · Ready", { exact: true })).toBeVisible();
       await tap(peer, "Mark ready");
+      await expect(page.getByText("South · Online · Ready", { exact: true })).toBeVisible();
       await tap(page, "Start match");
       await tap(page, "Pause");
       await expect(peer.getByText("Table paused", { exact: true })).toBeVisible();
