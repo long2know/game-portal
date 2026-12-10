@@ -203,8 +203,55 @@ async function dragPool(page: Page, stage: Locator, touch: boolean, dx: number, 
   } finally { await session.detach(); }
 }
 
-const poolFrame = (stage: Locator) => stage.screenshot({ scale: "css",
+const poolFrame = (stage: Locator, path?: string) => stage.screenshot({ path, scale: "css",
   style: ".pool-stage { outline: none !important } .pool-stage svg { visibility: hidden }" });
+
+async function poolSurface(page: Page, stage: Locator, ids: number[], path?: string) {
+  const png = await poolFrame(stage, path);
+  const balls = await stage.evaluate((node, { ids, viewWidth, viewHeight, ballRadius }) => {
+    const { width, height } = node.getBoundingClientRect();
+    return ids.map(id => {
+      const mark = node.querySelector<SVGGElement>(`[data-ball-id="${id}"]`)!;
+      const { e, f } = mark.transform.baseVal.getItem(0).matrix;
+      const { a } = mark.transform.baseVal.getItem(1).matrix;
+      // Use the WebGL overlay's viewBox in stage-local pixels, independent of page scrolling.
+      return { x: width * (.5 + e / viewWidth), y: height * (.5 + f / viewHeight), radius: a * width / viewWidth * ballRadius };
+    });
+  }, { ids, viewWidth, viewHeight, ballRadius });
+  return page.evaluate(async ({ bytes, balls }) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${bytes}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = Math.ceil(2 * Math.max(...balls.map(ball => ball.radius))) + 1;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+    const points = balls.map(({ x, y, radius }) => {
+      const left = Math.floor(x - radius), top = Math.floor(y - radius), side = Math.ceil(2 * radius) + 1;
+      ctx.clearRect(0, 0, side, side);
+      ctx.drawImage(image, left, top, side, side, 0, 0, side, side);
+      const { data } = ctx.getImageData(0, 0, side, side);
+      if (!data[3]) throw new Error("Cannot read the opaque Pool scene from its screenshot");
+      let red = 0, redX = 0, redY = 0, ink = 0, inkX = 0, inkY = 0, cap = 0, capArea = 0;
+      for (let j = 0; j < side; j++) for (let i = 0; i < side; i++) {
+        const u = (left + i + .5 - x) / radius, v = (top + j + .5 - y) / radius;
+        if (u * u + v * v > .91 * .91) continue;
+        const [r, g, b] = data.subarray(4 * (j * side + i), 4 * (j * side + i) + 3);
+        const oxide = Math.max(0, r - 1.3 * g - 12);
+        red += oxide; redX += u * oxide; redY += v * oxide;
+        if (r < 94 && r > g * 1.06 && g > b) { ink++; inkX += u; inkY += v; }
+        if (Math.hypot(u - .67, v - .50) < .15) { cap += r - g; capArea++; }
+      }
+      return { x, y, radius, red, redX: redX / Math.max(1, red), redY: redY / Math.max(1, red),
+        ink, inkX: inkX / Math.max(1, ink), inkY: inkY / Math.max(1, ink), cap: cap / Math.max(1, capArea) };
+    });
+    canvas.width = 0;
+    return points;
+  }, { bytes: png.toString("base64"), balls });
+}
+
+async function freezePoolClock(page: Page) {
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 500));
+}
 
 async function capturePoolViews(page: Page, stage: Locator, size: number, info: TestInfo, browserName: string) {
   const orbit = button(page, "Orbit");
@@ -831,6 +878,151 @@ test.describe("mounted felt tables", () => {
       expect(rendered.x).toBeCloseTo(point.x, 5);
       expect(rendered.y).toBeCloseTo(point.y, 5);
     }
+  });
+
+  test("Pool rolls the cue spots in the authoritative shot for the player and anonymous watcher", async ({ page, browser, baseURL }, info) => {
+    const base = baseURL!;
+    const viewport = { width: 1440, height: 900 };
+    const peer = await browser.newPage();
+    const viewer = await browser.newPage({ viewport, reducedMotion: "no-preference" });
+    try {
+      await page.setViewportSize(viewport);
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await Promise.all([page.clock.install(), viewer.clock.install()]);
+      await setupFelt(page, base, "pool");
+      await page.getByRole("combobox", { name: "Players", exact: true }).selectOption("2");
+      await page.getByRole("combobox", { name: "Table visibility", exact: true }).selectOption("public");
+      const waiting = await startFelt<PoolReply>(page, base, "pool", "Invite a friend",
+        { players: 2, bots: false, visibility: "public", variant: "eight-ball" });
+      await peer.goto(new URL(`pool/#join=${waiting.id}`, base).href);
+      const join = receive(peer, `${api(base, "pool")}/join`, "POST");
+      await button(peer, "Join table").click();
+      const opened = await payload<PoolReply>(await join);
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect(button(page, "Shoot")).toBeEnabled();
+
+      const watchUrl = new URL(`api/watch/public/pool/${waiting.id}`, base).href;
+      const watched = receive(viewer, watchUrl, "GET");
+      await viewer.goto(new URL(`watch/#table=pool/${waiting.id}`, base).href);
+      expect(await payload<{ position: PoolView }>(await watched)).toMatchObject({ position: opened.position });
+      await expect(viewer.getByRole("region", { name: "Shot controls" })).toHaveCount(0);
+      await page.getByRole("slider", { name: /^Aim angle/ }).press("Home");
+      await page.getByRole("slider", { name: /^Power/ }).evaluate((input: HTMLInputElement) => {
+        input.value = "14";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const scenes = await Promise.all([page, viewer].map(async (client, i) => {
+        const role = i === 0 ? "player" : "watch";
+        const stage = client.locator(".pool-stage");
+        await expect(stage).toHaveAttribute("data-renderer", "webgl2");
+        await button(client, "Overhead view").press("Enter");
+        await button(client, "Zoom in").press("Enter");
+        await expect(stage.locator(".pool-number:visible")).toHaveCount(0);
+        await freezePoolClock(client);
+        const capture = async (label: string) => (await poolSurface(client, stage, [0],
+          info.outputPath(`pool-real-${role}-${label}.png`)))[0];
+        return { stage, role, client, capture, before: await capture("before") };
+      }));
+
+      const posted = receive(page, `${tableUrl(base, "pool", opened)}/actions`, "POST");
+      await button(page, "Shoot").press("Enter");
+      const response = await posted;
+      expect(response.request().postDataJSON()).toEqual({ revision: opened.revision, action: { kind: "shoot", angle: 0, power: .14 } });
+      const committed = await payload<PoolReply>(response);
+      assertShot(committed.actionMotion, opened.position);
+      const current = receive(viewer, watchUrl, "GET");
+      await viewer.evaluate(() => window.dispatchEvent(new Event("online")));
+      const publicReply = await payload<{ position: PoolView }>(await current);
+      expect(publicReply.position.motion).toEqual(committed.position.motion);
+      expect(publicReply).not.toHaveProperty("actionMotion");
+
+      for (const { stage, role, client, capture, before } of scenes) {
+        await expect(stage).toHaveAttribute("data-replaying");
+        await client.clock.fastForward(24);
+        const moving = await capture("rolling");
+        const offset = moving.redX - before.redX;
+        const centerTravel = (moving.x - before.x) / moving.radius;
+        const predicted = Math.sin(centerTravel);
+        await info.attach(`Pool ${role} cue travel`, {
+          body: JSON.stringify({ before, moving, centerTravel, offset, predicted }),
+          contentType: "application/json",
+        });
+        expect(moving.x).toBeGreaterThan(before.x + .26 * before.radius);
+        expect(moving.red).toBeGreaterThan(30);
+        expect(offset, `${role}: the oxide mark rolls forward relative to the cue center`).toBeGreaterThan(.28);
+        expect(Math.abs(offset - predicted)).toBeLessThan(.20);
+        await client.clock.fastForward(committed.position.motion!.frameMs * committed.position.motion!.frames.length);
+        await expect(stage).not.toHaveAttribute("data-replaying");
+        const settled = await capture("settled");
+        expect(settled.redX - before.redX, `${role}: finishing the shot must not restore the opening marks`).toBeGreaterThan(.15);
+        await button(client, "Table view").press("Enter");
+        await button(client, "Overhead view").press("Enter");
+        expect((await poolSurface(client, stage, [0]))[0]).toEqual(settled);
+      }
+      expect(await viewer.context().cookies()).toEqual([]);
+    } finally { await Promise.all([peer.close(), viewer.close()]); }
+  });
+
+  test("Pool surface marks follow long segments, reversals and the settled pose at fixed replay times", async ({ page, baseURL }, info) => {
+    const base = baseURL!;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.clock.install();
+    await setupFelt(page, base, "pool");
+    const table = await startFelt<PoolReply>(page, base, "pool", "Play solo", { players: 1, bots: false, variant: "eight-ball" });
+    const url = tableUrl(base, "pool", table);
+    const distance = (2 * Math.PI + Math.PI / 6) * ballRadius, reverse = Math.PI / 3 * ballRadius;
+    const pose = (dx: number, cueDY: number, stripeDY: number) => table.position.balls.map(ball => {
+      if (ball.id === 0) return { ...ball, x: .72 + dx, y: .32 + cueDY };
+      if (ball.id === 3) return { ...ball, x: .76 + dx, y: .58 };
+      if (ball.id === 11) return { ...ball, x: 1.12, y: .35 + stripeDY };
+      return ball;
+    });
+    const end = pose(distance - reverse, reverse / 2, distance);
+    const frames = [pose(0, 0, 0), pose(distance, 0, distance), pose(distance - reverse, 0, distance), end, end];
+    await page.route(`${url}/actions`, async route => {
+      const response = await route.fetch();
+      const committed = await response.json() as PoolReply;
+      await route.fulfill({ response, json: { ...committed,
+        position: { ...committed.position, balls: end, ballInHand: false },
+        actionMotion: { fromShotNumber: table.position.shotNumber, frameMs: 120, frames } } });
+    }, { times: 1 });
+    const stage = page.locator(".pool-stage");
+    await expect(stage).toHaveAttribute("data-renderer", "webgl2");
+    await button(page, "Overhead view").press("Enter");
+    for (let i = 0; i < 3; i++) await button(page, "Zoom in").press("Enter");
+    await page.getByRole("slider", { name: /^Power/ }).press("Home");
+    await freezePoolClock(page);
+    const capture = (name?: string) => poolSurface(page, stage, [0, 3, 11], name && info.outputPath(`pool-controlled-${name}.png`));
+    await button(page, "Shoot").press("Enter");
+    await expect(stage).toHaveAttribute("data-replaying");
+    const opening = await capture("before");
+    await page.clock.fastForward(16);
+    const early = await capture("rolling");
+    expect(early[0].redX - opening[0].redX, "the long segment must roll forward (not take the shortest arc)").toBeGreaterThan(.40);
+    expect(early[1].ink).toBeGreaterThan(2);
+    expect(early[1].inkX - opening[1].inkX, "solid numerals foreshorten and move with the sphere").toBeGreaterThan(.25);
+    expect(early[2].inkY - opening[2].inkY, "the stripe's numeral follows cross-table travel").toBeGreaterThan(.35);
+    expect(early[2].cap - opening[2].cap, "the cream cap gives way to the red stripe").toBeGreaterThan(25);
+    await button(page, "Table view").press("Enter");
+    await button(page, "Overhead view").press("Enter");
+    expect(await capture(), "redrawing the same sample cannot add roll").toEqual(early);
+
+    await page.clock.fastForward(224);
+    const reversed = await capture("reversed");
+    expect(reversed[0].redX - opening[0].redX).toBeLessThan(-.25);
+    await page.clock.runFor(142);
+    const held = await capture("stationary");
+    expect(held[0].redX - opening[0].redX).toBeLessThan(-.25);
+    expect(held[0].redY - opening[0].redY, "the next segment rotates about a new table axis").toBeGreaterThan(.20);
+    await page.clock.runFor(64);
+    expect(await capture(), "repeated stationary samples do not move the markings").toEqual(held);
+    await button(page, "Skip replay").press("Enter");
+    await expect(stage).not.toHaveAttribute("data-replaying");
+    expect(await capture("settled"), "skipping to the committed layout keeps the terminal marks").toEqual(held);
+    await info.attach("Pool controlled surface measurements", {
+      body: JSON.stringify({ opening, early, reversed, held }), contentType: "application/json",
+    });
   });
 
   for (const players of [3, 4]) {

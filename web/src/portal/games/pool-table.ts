@@ -4,6 +4,7 @@ import { feltName, feltRosterName, noFeltMotion, osReducedMotion } from "./felt"
 import { PoolFullscreen } from "./pool-fullscreen";
 import { ballColor, ballRadius, defaultPoolCamera, poolRenderer, project, unproject, viewHeight, viewWidth,
   type PoolCamera, type PoolCameraMode } from "./pool-gl";
+import { poolRoll, type PoolOrientations } from "./pool-roll";
 import { PoolTouch } from "./pool-touch";
 import { poolPockets, poolVariants, type PoolBall, type PoolMotion, type PoolPoint, type PoolView } from "./pool-types";
 
@@ -87,12 +88,12 @@ function ballMark(id: number) {
   if (stripe) flat.append(svg("path", {
     d: "M-.019-.011H.019A.022.022 0 0 1 .019.011H-.019A.022.022 0 0 1-.019-.011Z", fill: tone,
   }));
-  ref.append(flat);
   if (id > 0) {
     const numeral = svg("text", { y: .0006, "text-anchor": "middle", "dominant-baseline": "central", "font-size": id > 9 ? .0142 : .0175 });
     numeral.textContent = String(id);
-    ref.append(svg("circle", { class: "pool-number", r: .013 }), numeral);
+    flat.append(svg("circle", { class: "pool-number", r: .013 }), numeral);
   }
+  ref.append(flat);
   return ref;
 }
 
@@ -138,6 +139,8 @@ export class PoolTable {
   private won = false;
   private balls: PoolBall[] = [];
   private displayed: PoolBall[] = [];
+  private orientations: PoolOrientations = [];
+  private displayedOrientations: PoolOrientations = [];
   private targetId: number | null = null;
   private shotNumber = -1;
   private aim?: PoolAim;
@@ -182,12 +185,13 @@ export class PoolTable {
     this.root = el("div", "felt-table pool-table", this.presentation, this.roster, details);
     this.fullscreen = new PoolFullscreen(this.root, this.presentation, () => this.resetGestures());
     header.append(this.fullscreen.control);
-    this.resize = new ResizeObserver(() => this.paint(this.displayed));
+    this.resize = new ResizeObserver(() => this.redraw());
     this.resize.observe(this.stage);
     const { signal } = this.preferences;
     this.touch = new PoolTouch(this.stage, () => !!this.renderer, event => this.startTouch(event), factor => this.zoom(factor), signal);
     this.canvas.addEventListener("webglcontextlost", event => {
       event.preventDefault();
+      this.renderer?.destroy();
       this.renderer = undefined;
       this.mode();
       this.stop();
@@ -267,7 +271,7 @@ export class PoolTable {
   private openRenderer(): void {
     this.renderer = poolRenderer(this.canvas);
     this.mode();
-    this.paint(this.displayed);
+    this.redraw();
   }
 
   private mode(): void {
@@ -377,7 +381,7 @@ export class PoolTable {
 
   private updateCamera(): void {
     this.reflectCamera();
-    this.paint(this.displayed);
+    this.redraw();
   }
 
   private selectCamera(mode: PoolCameraMode): void {
@@ -401,7 +405,7 @@ export class PoolTable {
     const angle = this.camera.yaw + yaw;
     this.camera = { ...this.camera, yaw: Math.atan2(Math.sin(angle), Math.cos(angle)),
       pitch: clamp(this.camera.pitch + pitch, minPitch, maxPitch) };
-    this.paint(this.displayed);
+    this.redraw();
   }
 
   private zoom(factor: number): boolean {
@@ -437,6 +441,7 @@ export class PoolTable {
   show(position: PoolView, roster: Seat[], viewer: number | null, aim?: PoolAim, trace?: PoolMotion, newTable = false): void {
     if (newTable) {
       this.shotNumber = -1;
+      this.orientations = [];
       this.presented3D = this.orbiting = false;
       this.camera = { ...defaultPoolCamera };
       this.resetGestures();
@@ -513,33 +518,37 @@ export class PoolTable {
   }
 
   private replay({ frameMs, frames }: PoolMotion, previousAim?: Sightline): void {
-    if (noFeltMotion() || !this.stage.clientWidth || !Number.isFinite(frameMs) || frameMs <= 0 || frameMs > 130 ||
+    if (!Number.isFinite(frameMs) || frameMs <= 0 || frameMs > 130 ||
       frames.length < 2 || frames.length > 40 || frames.some(frame => frame.length !== this.balls.length ||
         frame.some(ball => !Number.isInteger(ball.id) || !this.marks[ball.id] || !Number.isFinite(ball.x) || !Number.isFinite(ball.y)))) return;
+    const rolling = poolRoll(frames, this.orientations);
+    // Keep only observed travel, even when skipping to a committed layout after unseen bot shots.
+    this.orientations = rolling.settled;
+    if (noFeltMotion() || !this.stage.clientWidth) { this.paint(this.balls); return; }
     const cue = frames[0].find(ball => ball.id === 0 && !ball.pocketed) ?? previousAim?.cue ?? { x: .42, y: .5 };
     const target = frames[0].find(ball => ball.id !== 0 && !ball.pocketed);
     this.replayAnchor = { cue, angle: previousAim?.angle ?? (target ? Math.atan2(target.y - cue.y, target.x - cue.x) : 0) };
     this.stage.setAttribute("data-replaying", "");
     this.motion.hidden = this.skip.hidden = false;
-    this.paint(frames[0]);
+    const opening = rolling.sample(0, 0);
+    this.paint(opening.balls, opening.orientations);
     const start = performance.now();
     const tick = (now: number) => {
       const sample = Math.max(0, now - start) / frameMs;
       if (noFeltMotion() || !this.stage.isConnected || sample >= frames.length - 1) { this.stop(); return; }
-      const i = Math.floor(sample), t = sample - i;
-      this.paint(frames[i].map(ball => {
-        const next = frames[i + 1].find(next => next.id === ball.id);
-        // A pocket or spot is a discrete change, not a path across the cloth.
-        return !next || ball.pocketed !== next.pocketed || ball.pocketed ? ball :
-          { ...ball, x: ball.x + (next.x - ball.x) * t, y: ball.y + (next.y - ball.y) * t };
-      }));
+      const i = Math.floor(sample);
+      const { balls, orientations } = rolling.sample(i, sample - i);
+      this.paint(balls, orientations);
       this.animation = requestAnimationFrame(tick);
     };
     this.animation = requestAnimationFrame(tick);
   }
 
-  private paint(balls: PoolBall[]): void {
+  private redraw(): void { this.paint(this.displayed, this.displayedOrientations); }
+
+  private paint(balls: PoolBall[], orientations = this.orientations): void {
     this.displayed = balls;
+    this.displayedOrientations = orientations;
     const staging = this.stage.hasAttribute("data-replaying");
     const aim = staging ? undefined : this.aim;
     const renderer = this.renderer;
@@ -555,7 +564,7 @@ export class PoolTable {
     const drawn = balls.filter(ball => !ball.pocketed && !(aim?.ballInHand && ball.id === 0));
     if (aim?.ballInHand) drawn.push({ ...aim.cue, id: 0, pocketed: false });
     const anchor = this.replayAnchor;
-    renderer?.draw(drawn, this.camera, aim ?? (anchor && { ...anchor, visible: false }));
+    renderer?.draw(drawn, orientations, this.camera, aim ?? (anchor && { ...anchor, visible: false }));
     this.paintGrip(aim);
     for (const [id, mark] of this.marks.entries()) {
       const ball = drawn.find(ball => ball.id === id);

@@ -3,6 +3,7 @@ import {
   type PoolCamera, type PoolRenderAim,
 } from "./pool-camera";
 import { makePoolMeshes, paint, rgb } from "./pool-mesh";
+import { upright, type PoolOrientations } from "./pool-roll";
 import type { PoolBall, PoolPoint } from "./pool-types";
 
 export { ballRadius, defaultPoolCamera, viewHeight, viewWidth } from "./pool-camera";
@@ -28,14 +29,52 @@ export const ballColor = (id: number) => colors[id < 9 ? id : id - 8];
 const ballColors = Array.from({ length: 16 }, (_, id) => rgb(ballColor(id)));
 const size = 1024;
 const capacity = 16;
+const instanceStride = 10;
+const markSize = 32;
+
+// Original rounded numerals on a 4×6 stroke grid; "/" lifts the pen.
+const digits = [
+  "10 30 41 45 36 16 05 01 10", "02 20 26/06 46", "01 10 30 41 42 04 06 46",
+  "01 10 30 41 42 33 23/33 44 45 36 16 05", "30 04 44/36 30", "40 00 03 33 44 45 36 16 05",
+  "41 30 10 02 05 16 36 45 44 33 03", "00 40 16", "10 30 41 42 33 13 02 01 10/13 04 05 16 36 45 44 33",
+  "43 13 02 01 10 30 41 44 36 16 05",
+];
+
+function numeralMasks(): Uint8Array {
+  const layer = markSize * markSize;
+  const pixels = new Uint8Array(layer * capacity);
+  for (let id = 1; id < capacity; id++) {
+    const label = String(id), pair = label.length > 1;
+    const sx = pair ? 2.4 : 3.8, sy = pair ? 3.1 : 3.5, spacing = pair ? 12.5 : 0;
+    const left = (markSize - (4 * sx + spacing)) / 2, top = (markSize - 6 * sy) / 2;
+    [...label].forEach((digit, i) => {
+      for (const stroke of digits[Number(digit)].split("/")) {
+        const points = stroke.split(" ").map(p => [left + spacing * i + sx * Number(p[0]), top + sy * Number(p[1])]);
+        for (let j = 1; j < points.length; j++) {
+          const [x, y] = points[j - 1], dx = points[j][0] - x, dy = points[j][1] - y;
+          const length2 = dx * dx + dy * dy, width = pair ? 1.96 : 2.16;
+          for (let v = 0; v < markSize; v++) for (let u = 0; u < markSize; u++) {
+            const a = u + .5 - x, b = v + .5 - y;
+            const t = Math.max(0, Math.min(1, (a * dx + b * dy) / length2));
+            const alpha = Math.max(0, Math.min(1, width - Math.hypot(a - t * dx, b - t * dy)));
+            const index = id * layer + v * markSize + u;
+            pixels[index] = Math.max(pixels[index], Math.round(255 * alpha));
+          }
+        }
+      }
+    });
+  }
+  return pixels;
+}
 
 const vertices = `#version 300 es
 layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec3 color;
 layout(location=3) in float finish;
-layout(location=4) in vec4 ballPose;
+layout(location=4) in vec2 ballCenter;
 layout(location=5) in vec4 ballPaint;
+layout(location=6) in vec4 ballOrientation;
 uniform int model;
 uniform vec3 move;
 uniform vec4 turn;
@@ -44,7 +83,7 @@ vec3 cueTurn(vec3 p) {
   return vec3(turn.x * q.x - turn.y * q.y, turn.y * q.x + turn.x * q.y, q.z);
 }
 vec3 worldPosition() {
-  if (model == 1) return position + ballPose.xyz;
+  if (model == 1) return position + vec3(ballCenter, ${ballRadius});
   if (model == 2) return cueTurn(position) + move;
   return position;
 }`;
@@ -55,14 +94,16 @@ out vec3 local, point, n;
 out vec4 lightClip;
 flat out vec3 tone;
 flat out int surface;
-flat out float roll;
+flat out int ballId;
+flat out vec4 orientation;
 void main() {
   local = position;
   point = worldPosition();
   n = model == 2 ? cueTurn(normal) : normal;
   tone = model == 1 ? ballPaint.rgb : color;
-  surface = int(model == 1 ? ballPaint.w : finish);
-  roll = model == 1 ? ballPose.w : 0.;
+  ballId = int(ballPaint.w);
+  surface = model == 1 ? (ballId > 8 ? ${paint.stripe} : ${paint.ball}) : int(finish);
+  orientation = ballOrientation;
   lightClip = lightSpace * vec4(point, 1.);
   gl_Position = viewSpace * vec4(point, 1.);
 }`;
@@ -82,9 +123,11 @@ in vec3 local, point, n;
 in vec4 lightClip;
 flat in vec3 tone;
 flat in int surface;
-flat in float roll;
+flat in int ballId;
+flat in vec4 orientation;
 uniform vec3 eye;
 uniform highp sampler2DShadow shadowMap;
+uniform highp sampler2DArray numerals;
 out vec4 outColor;
 const vec3 key = vec3(${keyPosition.join(",")});
 const vec3 warm = vec3(1., .93, .77);
@@ -137,6 +180,29 @@ float floorboard(vec2 uv) {
   float joint = min(smoothstep(.003, .008 + aa.x, d.x), smoothstep(.007, .012 + aa.y, d.y));
   return (.84 + hash(floor(board)) * .18) * mix(.81, 1., joint) * wood(uv);
 }
+float cap(float facing, float edge) {
+  float aa = max(.003, .63 * fwidth(facing));
+  return smoothstep(edge - aa, edge + aa, facing);
+}
+vec3 ballSurface(vec3 base) {
+  // Only the material rotates. Geometry, shadows and the lighting normal stay in world space.
+  vec3 v = normalize(local), q = -orientation.xyz;
+  vec3 p = v + 2. * cross(q, cross(q, v) + orientation.w * v);
+  if (ballId == 0) {
+    float spot = max(cap(p.z, .965), cap(dot(p, vec3(-.808, .575, .129)), .979));
+    spot = max(spot, cap(dot(p, vec3(.263, -.617, -.742)), .972));
+    return mix(base, vec3(.62, .258, .169), spot);
+  }
+  if (surface == ${paint.stripe}) {
+    float band = abs(dot(p, normalize(vec3(.12, .95, .29))));
+    base = mix(base, vec3(.944, .910, .800), cap(band, .465));
+  }
+  float facing = abs(p.z);
+  vec2 face = vec2(p.x * (p.z < 0. ? -1. : 1.), p.y) / 1.24 + .5;
+  float ink = texture(numerals, vec3(face, float(ballId))).r;
+  vec3 label = mix(vec3(.967, .923, .803), vec3(.110, .084, .062), ink);
+  return mix(mix(base, vec3(.819, .744, .589), cap(facing, .782)), label, cap(facing, .820));
+}
 void main() {
   vec3 norm = normalize(n);
   vec3 toKey = normalize(key - point);
@@ -147,11 +213,7 @@ void main() {
   vec3 base = tone;
   vec3 color;
   if (surface >= ${paint.ball}) {
-    if (surface == ${paint.stripe}) {
-      vec3 axis = normalize(vec3(cos(roll) * .67, sin(roll) * .67, .74));
-      float cap = abs(dot(local / ${ballRadius}, axis));
-      base = mix(base, vec3(.944, .910, .800), smoothstep(.431, .495, cap));
-    }
+    base = ballSurface(base);
     float reflection = max(0., dot(norm, normalize(toKey + toEye)));
     float softbox = pow(reflection, 21.);
     float polished = pow(reflection, 105.);
@@ -235,7 +297,7 @@ export function poolRenderer(canvas: HTMLCanvasElement) {
   const resources: (() => void)[] = [];
   const free = () => { for (const dispose of resources.splice(0).reverse()) dispose(); };
   const keep = <T>(item: T | null, dispose: (item: T) => void): T => {
-    if (!item) throw new Error("Cannot allocate Pool geometry or shadow map");
+    if (!item) throw new Error("Cannot allocate Pool WebGL resources");
     resources.push(() => dispose(item));
     return item;
   };
@@ -246,6 +308,7 @@ export function poolRenderer(canvas: HTMLCanvasElement) {
       model: gl.getUniformLocation(p, "model"), move: gl.getUniformLocation(p, "move"), turn: gl.getUniformLocation(p, "turn"),
       view: gl.getUniformLocation(p, "viewSpace"), light: gl.getUniformLocation(p, "lightSpace"),
       eye: gl.getUniformLocation(p, "eye"), shadow: gl.getUniformLocation(p, "shadowMap"),
+      numerals: gl.getUniformLocation(p, "numerals"),
     });
     const colorPass = uniforms(colorProgram), shadowPass = uniforms(shadowProgram);
     const mesh = (data: Float32Array) => {
@@ -263,15 +326,26 @@ export function poolRenderer(canvas: HTMLCanvasElement) {
     const scene = makePoolMeshes();
     const room = mesh(scene.room), table = mesh(scene.table), cue = mesh(scene.cue), sphere = mesh(scene.sphere);
     const instances = keep(gl.createBuffer(), b => gl.deleteBuffer(b));
-    const ballData = new Float32Array(capacity * 8);
+    const ballData = new Float32Array(capacity * instanceStride);
     gl.bindBuffer(gl.ARRAY_BUFFER, instances);
     gl.bufferData(gl.ARRAY_BUFFER, ballData.byteLength, gl.DYNAMIC_DRAW);
-    for (let i = 4; i < 6; i++) {
+    for (const [i, width, offset] of [[4, 2, 0], [5, 4, 2], [6, 4, 6]]) {
       gl.enableVertexAttribArray(i);
-      gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 32, (i - 4) * 16);
+      gl.vertexAttribPointer(i, width, gl.FLOAT, false, instanceStride * 4, offset * 4);
       gl.vertexAttribDivisor(i, 1);
     }
     gl.bindVertexArray(null);
+
+    const atlas = keep(gl.createTexture(), t => gl.deleteTexture(t));
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlas);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1 + Math.log2(markSize), gl.R8, markSize, markSize, capacity);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, markSize, markSize, capacity, gl.RED, gl.UNSIGNED_BYTE, numeralMasks());
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
     const depth = keep(gl.createTexture(), t => gl.deleteTexture(t));
     gl.activeTexture(gl.TEXTURE0);
@@ -296,6 +370,7 @@ export function poolRenderer(canvas: HTMLCanvasElement) {
     gl.useProgram(colorProgram);
     gl.uniformMatrix4fv(colorPass.light, false, lightSpace);
     gl.uniform1i(colorPass.shadow, 0);
+    gl.uniform1i(colorPass.numerals, 1);
     gl.useProgram(shadowProgram);
     gl.uniformMatrix4fv(shadowPass.light, false, lightSpace);
     gl.enable(gl.DEPTH_TEST);
@@ -327,25 +402,28 @@ export function poolRenderer(canvas: HTMLCanvasElement) {
         drawMesh(cue);
       }
     };
-    const updateBalls = (balls: PoolBall[]) => {
+    const updateBalls = (balls: PoolBall[], orientations: PoolOrientations) => {
       let n = 0, dirty = false;
       for (const ball of balls) {
         const tint = ballColors[ball.id];
         if (ball.pocketed || !tint || !Number.isFinite(ball.x) || !Number.isFinite(ball.y)) continue;
-        const i = n * 8, x = Math.fround(ball.x), y = Math.fround(ball.y), roll = Math.fround(.33 + 1.41 * ball.id);
-        if (ballData[i] !== x || ballData[i + 1] !== y || ballData[i + 3] !== roll) {
+        const i = n * instanceStride, x = Math.fround(ball.x), y = Math.fround(ball.y);
+        const q = orientations[ball.id] ?? upright;
+        const moved = ballData[i] !== x || ballData[i + 1] !== y;
+        if (moved || ballData[i + 5] !== ball.id || q.some((value, j) => ballData[i + 6 + j] !== Math.fround(value))) {
+          shadowDirty ||= moved;
           dirty = true;
-          ballData[i] = x; ballData[i + 1] = y; ballData[i + 2] = ballRadius; ballData[i + 3] = roll;
-          ballData[i + 4] = tint[0]; ballData[i + 5] = tint[1]; ballData[i + 6] = tint[2];
-          ballData[i + 7] = ball.id > 8 ? paint.stripe : paint.ball;
+          ballData[i] = x; ballData[i + 1] = y;
+          ballData.set(tint, i + 2); ballData[i + 5] = ball.id;
+          ballData.set(q, i + 6);
         }
         if (++n === capacity) break;
       }
       if (n && dirty) {
         gl.bindBuffer(gl.ARRAY_BUFFER, instances);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, ballData, 0, n * 8);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, ballData, 0, n * instanceStride);
       }
-      shadowDirty ||= dirty || ballCount !== n;
+      shadowDirty ||= ballCount !== n;
       ballCount = n;
     };
     const updateCue = (sight: PoolRenderAim) => {
@@ -362,7 +440,7 @@ export function poolRenderer(canvas: HTMLCanvasElement) {
       cueX = x; cueY = y; headingX = dx; headingY = dy; cuePitch = pitch;
     };
     return {
-      draw(balls: PoolBall[], camera: PoolCamera = defaultPoolCamera, aim?: PoolRenderAim) {
+      draw(balls: PoolBall[], orientations: PoolOrientations, camera: PoolCamera = defaultPoolCamera, aim?: PoolRenderAim) {
         if (!active || gl.isContextLost()) { view = undefined; return; }
         const w = canvas.clientWidth, h = canvas.clientHeight;
         if (!w || !h) return;
@@ -377,7 +455,7 @@ export function poolRenderer(canvas: HTMLCanvasElement) {
           view = makePoolView(camera, aspect, sight);
           last = { aspect, camera: { ...camera }, x: sight.cue.x, y: sight.cue.y, angle: sight.angle };
         }
-        updateBalls(balls);
+        updateBalls(balls, orientations);
         updateCue(sight);
         if (shadowDirty) {
           gl.bindTexture(gl.TEXTURE_2D, null);
