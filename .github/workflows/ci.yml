@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  BUILD_VERSION: 0.9.10
+  BUILD_VERSION: 0.9.11
   SOURCE_COMMIT: ${{ github.sha }}
 
 jobs:
