@@ -38,6 +38,22 @@
   .seat-actor[data-place="far"] { --actor-x: 83%; }
 }
 
+.seat-portraits .seat-actor {
+  --actor-size: clamp(36px, min(14cqw, 26cqh), 76px);
+  height: var(--actor-size);
+  background-size: 400% 100%;
+  background-repeat: no-repeat;
+  background-color: #173e39;
+  border: 2px solid #ebc58b;
+  border-radius: 22% 8%;
+  box-shadow: 0 0 0 2px #362720, 0 4px 8px #102321b5, inset 0 0 0 1px #2c211b;
+}
+.seat-portraits .seat-actor:is([data-mood="ready"], [data-mood="win"], [data-gesture]) {
+  border-color: #fff4c4;
+  box-shadow: 0 0 0 2px #c0904b, 0 0 14px #ffd77a9e;
+}
+.seat-portraits [data-facing] { display: none; }
+
 .seat-actor [data-joint] {
   transform-box: view-box;
   transform-origin: 0 0;

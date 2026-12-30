@@ -490,6 +490,7 @@ for (const [width, height, faces, label] of [
   test(`Kong Cannon uses one offered tile at ${width}×${height} (controlled snapshots)`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     const turn = kongCandidate(40, "sum", 3);
+    turn.game!.seats[1].discards = ["b1", "b4", "b7", "d5", "d8", "c3", "c4", "c5", "c6"];
     const wire = await open(page, turn, true);
     if (width === 320) {
       await page.addStyleTag({ content: ".turn-title { font-family: monospace; letter-spacing: .12rem; }" });
@@ -507,6 +508,11 @@ for (const [width, height, faces, label] of [
     await expect(choices).toHaveClass(width === 320 ? /phone-claim/ : "choice-list kong-claim");
     await expect(page.locator(".hall-dial-roll")).toBeHidden();
     await assertKongArt(discards.locator(".tile-art"), [...faces], 24, 28);
+    if (width === 1280) {
+      const panel = (await discards.boundingBox())!;
+      const right = (await page.locator(".river--right").boundingBox())!;
+      expect(panel.x + panel.width).toBeLessThan(right.x);
+    }
     const river = page.locator(".river--left .last-discard");
     await expect(river).toHaveCount(2);
     for (const [i, face] of faces.entries()) await expect(river.nth(i).locator("use")).toHaveAttribute("href", new RegExp(`#lt-${face}$`));
@@ -1604,6 +1610,126 @@ test("backed deal packets, turquoise draw and public discard travel without stea
   await seek(page, 337);
   const landing = await midpoint(toss), target = await midpoint(river);
   expect(Math.hypot(landing.x - target.x, landing.y - target.y)).toBeLessThan(4);
+});
+
+test("Enhanced hands place public tiles from the relative seat and release them on interruption", async ({ page }) => {
+  let state = frame(31);
+  state.self.seat = 2;
+  const wire = await open(page, state);
+  await expect(page.locator(".seat-actor")).toHaveCount(4);
+  const hand = page.locator(".effect-hand");
+  for (const [seat, place] of [[2, "near"], [3, "right"], [0, "far"], [1, "left"]] as const) {
+    state = discardFrom(state, seat, seat === 2 ? "d9" : "c3");
+    wire.publish(state);
+    await expect(hand).toHaveAttribute("data-place", place);
+    await expect(hand.locator("svg")).toBeVisible();
+    await expect(hand).toHaveCSS("pointer-events", "none");
+    const river = page.locator(`.river--${place} .last-discard`);
+    const target = await midpoint(river);
+    const finger = hand.locator("[data-finger]").first();
+    await seek(page, 90);
+    const grip = await finger.evaluate(node => getComputedStyle(node).transform);
+    await seek(page, 245);
+    expect(distance(await midpoint(hand), target)).toBeLessThan(2);
+    expect(distance(await midpoint(page.locator(".effect-flight.in-hand")), target)).toBeLessThan(2);
+    expect(await finger.evaluate(node => getComputedStyle(node).transform)).not.toBe(grip);
+    await seek(page, 420);
+    expect(distance(await midpoint(hand), target)).toBeGreaterThan(8);
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+    await expect(hand).toHaveCount(0);
+    await expect(river.locator(".tile-face")).toHaveCSS("opacity", "1");
+  }
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  wire.publish(discardFrom(state, 3, "c7"));
+  await expect(page.locator(".river--right .last-discard use")).toHaveAttribute("href", /#lt-c7$/);
+  await expect(page.locator(`${layer} > *`)).toHaveCount(0);
+});
+
+test("table style, discard hand and imported portraits stay local and preserve the current turn", async ({ page }) => {
+  const first = frame(10);
+  for (const seat of first.game!.seats) seat.discards = ["b1", "d3", "c6", "d9", "c1", "b2", "b3", "d1", "c2"];
+  const wire = await open(page, first);
+  const profiles: unknown[] = [];
+  await page.route("**/api/profile", route => {
+    const profile = route.request().postDataJSON();
+    profiles.push(profile);
+    return route.fulfill({ json: { ...profile, resumeRoomId: first.roomId } });
+  });
+  const settings = page.getByRole("button", { name: "Settings" });
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  const style = dialog.getByLabel("Table style");
+  const animate = dialog.getByLabel("Animate discard hand");
+  const save = async () => {
+    await dialog.getByRole("button", { name: "Save settings" }).tap();
+    await expect(dialog.getByText("Settings saved.", { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "Close dialog" }).tap();
+    expect(profiles.at(-1)).toEqual({ displayName: "River",
+      preferences: { sound: false, music: false, volume: .7, reducedMotion: false } });
+  };
+  await expect(page.locator(".seat-actor")).toHaveCount(4);
+  const tile = page.getByRole("button", { name: "9 dots, drawn tile" });
+  await tile.tap();
+  const size = () => page.locator(".river .tile-art").evaluateAll(tiles =>
+    Math.min(...tiles.map(tile => Math.min(tile.getBoundingClientRect().width, tile.getBoundingClientRect().height))));
+  const enhanced = await size();
+  expect(enhanced).toBeGreaterThan(12);
+  await settings.tap();
+  await expect(style).toHaveValue("enhanced");
+  await expect(animate).toBeChecked();
+  await animate.uncheck();
+  await dialog.getByText("Import seat portraits").tap();
+  const picker = dialog.getByLabel("Portrait strip");
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 128;
+    canvas.height = 32;
+    const ctx = canvas.getContext("2d")!;
+    ["red", "gold", "green", "blue"].forEach((color, i) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(i * 32, 0, 32, 32);
+    });
+    return canvas.toDataURL().split(",")[1];
+  });
+  await picker.setInputFiles({ name: "invalid.png", mimeType: "image/png", buffer: Buffer.from("not an image") });
+  await expect(dialog.getByText(/Choose a valid PNG/)).toBeVisible();
+  await picker.setInputFiles({ name: "seats.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  const preview = dialog.getByRole("img", { name: "Seat portraits in seat order" });
+  await expect(preview).toBeVisible();
+  const strip = await preview.getAttribute("src");
+  await save();
+  await expect(tile).toHaveAttribute("aria-pressed", "true");
+  expect(wire.commands).toEqual([]);
+  const portraits = () => page.locator(".seat-actor").evaluateAll(nodes =>
+    nodes.map(node => getComputedStyle(node).backgroundImage));
+  expect(await portraits()).toEqual(seats.map(() => `url("${strip}")`));
+  await expect(actor(page, 0).locator("[data-facing]")).toBeHidden();
+  const discard = discardFrom(first, 0, "d9");
+  wire.publish(discard);
+  await expect(page.locator(".effect-flight--discard.effect-flight")).toHaveCount(1);
+  await expect(page.locator(".effect-hand")).toHaveCount(0);
+  await settings.tap();
+  await style.selectOption("classic");
+  await expect(animate).toBeDisabled();
+  await save();
+  await expect(actor(page, 0).locator("[data-facing]")).toBeVisible();
+  expect(await portraits()).toEqual(seats.map(() => "none"));
+  expect(await size()).toBeLessThan(enhanced * .75);
+  await page.reload();
+  await expect(page.locator(".seat-actor")).toHaveCount(4);
+  expect(await size()).toBeLessThan(enhanced * .75);
+  wire.publish(discardFrom(discard, 1, "c4"));
+  await expect(page.locator(".effect-flight--discard.effect-flight")).toHaveCount(1);
+  await expect(page.locator(".effect-hand")).toHaveCount(0);
+  await settings.tap();
+  await expect(style).toHaveValue("classic");
+  await style.selectOption("enhanced");
+  await expect(animate).not.toBeChecked();
+  await expect(preview).toHaveAttribute("src", strip!);
+  await dialog.getByRole("button", { name: "Remove portraits" }).tap();
+  await save();
+  expect(await size()).toBeCloseTo(enhanced);
+  expect(await portraits()).toEqual(seats.map(() => "none"));
+  expect(wire.commands).toEqual([]);
 });
 
 test("distinct stamp bursts and two seat-local wins fit the short landscape lead-in", async ({ page }, testInfo) => {

@@ -6,6 +6,8 @@ import { canHandoff, isOngoing } from "./mahjong-lifecycle";
 import { mahjongHostDraft } from "./next-host";
 import type { Guest, Payloads, Preferences, Snapshot } from "./protocol";
 import { field, nameField, submit, toggle } from "./screens";
+import { tableLook, type TableLook } from "./table-look";
+import "./settings.css";
 
 interface Settings {
   guest: Guest;
@@ -18,7 +20,8 @@ interface Settings {
   reviewTurns?: () => void;
   leave: (payload: Payloads["leaveRoom"]) => boolean;
   releasingSeat: () => boolean;
-  save: (name: string, prefs: Preferences, form: HTMLFormElement, control: HTMLButtonElement, choices?: AudioChoices) => void;
+  save: (name: string, prefs: Preferences, form: HTMLFormElement, control: HTMLButtonElement,
+    look: TableLook, choices?: AudioChoices) => void;
 }
 
 function select(options: [string, string][], value: string): HTMLSelectElement {
@@ -30,6 +33,91 @@ function select(options: [string, string][], value: string): HTMLSelectElement {
   }
   input.value = value;
   return input;
+}
+
+async function portraitStrip(file: File): Promise<string> {
+  if (file.size > 1_048_576) throw new Error();
+  const header = new DataView(await file.slice(0, 24).arrayBuffer());
+  const side = header.getUint32(20);
+  if (header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
+    side < 16 || side > 512 || header.getUint32(16) !== side * 4) throw new Error();
+  const image = new Image();
+  image.src = URL.createObjectURL(file);
+  try {
+    await image.decode();
+    const canvas = el("canvas");
+    canvas.height = Math.min(side, 96);
+    canvas.width = canvas.height * 4;
+    canvas.getContext("2d")!.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL();
+  } finally {
+    URL.revokeObjectURL(image.src);
+  }
+}
+
+function tableSettings() {
+  const look = tableLook();
+  const style = select([["enhanced", "Enhanced"], ["classic", "Classic"]], look.classic ? "classic" : "enhanced");
+  const hand = toggle("Animate discard hand", look.hand);
+  const cast = select([["jade", "Jade Court"], ["local", "My portraits"]], look.usePortraits ? "local" : "jade");
+  const preview = el("img");
+  preview.alt = "Seat portraits in seat order";
+  const picker = el("input");
+  picker.type = "file";
+  picker.accept = "image/png";
+  const status = el("p", "note");
+  status.setAttribute("role", "status");
+  let portraits = look.portraits;
+  let loading = false;
+  const remove = button("Remove portraits", "btn subtle", () => {
+    portraits = undefined;
+    cast.value = "jade";
+    picker.value = "";
+    preview.removeAttribute("src");
+    text(status, "Save settings to remove these portraits.");
+    update();
+  });
+  const details = el("details", "portrait-picker", el("summary", "", "Import seat portraits"),
+    el("p", "note", "Choose a PNG up to 1 MB with four square portraits side by side, in seat order. Each square must be 16–512 pixels wide."),
+    field("Portrait strip", picker), status);
+  const note = el("p", "note");
+  const group = el("fieldset", "table-look", el("legend", "", "Table appearance"),
+    field("Table style", style), hand.field, note, field("Seat characters", cast),
+    el("div", "row-actions", preview, remove), details,
+    el("p", "note", "Appearance and portraits stay in this browser only."));
+  function update(): void {
+    const classic = style.value === "classic";
+    hand.input.disabled = cast.disabled = classic;
+    cast.options[1].disabled = !portraits;
+    text(note, classic ? "Classic restores the original table, characters and tile motion." :
+      "Reduced motion always turns off the hand.");
+    details.hidden = classic;
+    preview.hidden = remove.hidden = classic || !portraits;
+    if (portraits) preview.src = portraits;
+    remove.disabled = picker.disabled = loading;
+  }
+  style.addEventListener("change", update);
+  picker.addEventListener("change", async () => {
+    const file = picker.files?.[0];
+    if (!file) return;
+    loading = true;
+    update();
+    try {
+      portraits = await portraitStrip(file);
+      cast.value = "local";
+      text(status, "Preview ready. Save settings to use these portraits.");
+    } catch {
+      text(status, "Choose a valid PNG with four square portraits as described above.");
+    } finally {
+      loading = false;
+      picker.value = "";
+      update();
+    }
+  });
+  update();
+  return { group, read: (): TableLook | undefined => loading ? undefined : {
+    classic: style.value === "classic", hand: hand.input.checked, usePortraits: cast.value === "local", portraits,
+  } };
 }
 
 export function showSettings({ guest, snapshot, available, portal, audio, modal, opener, reviewTurns, leave, releasingSeat, save }: Settings): (enabled: boolean) => void {
@@ -104,7 +192,8 @@ export function showSettings({ guest, snapshot, available, portal, audio, modal,
       }));
     }, () => text(recordings, "Changsha recordings are unavailable. Table cues still play."));
   }
-  form.append(motion.field, actions);
+  const appearance = tableSettings();
+  form.append(motion.field, appearance.group, actions);
   const roomId = snapshot()?.roomId;
   const room = () => {
     const state = snapshot();
@@ -203,9 +292,14 @@ export function showSettings({ guest, snapshot, available, portal, audio, modal,
       modal.message("Save all three Changsha recordings before enabling this voice.");
       return;
     }
+    const look = appearance.read();
+    if (!look) {
+      modal.message("Wait for the portrait preview, then save again.");
+      return;
+    }
     const prefs: Preferences = { sound: sound.input.checked, music: music.input.checked,
       volume: Number(volume.value) / 100, reducedMotion: motion.input.checked };
-    save(displayName, prefs, form, control, voice ? { track: chosenTrack(), voice: voice.value as AudioChoices["voice"] } : undefined);
+    save(displayName, prefs, form, control, look, voice ? { track: chosenTrack(), voice: voice.value as AudioChoices["voice"] } : undefined);
   });
   update(available);
   show();

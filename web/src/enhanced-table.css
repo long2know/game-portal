@@ -1,0 +1,188 @@
+/* Size the four rivers in the felt's own coordinates, before perspective is applied. */
+.play.enhanced .board-stage { container: stage / size; }
+.play.enhanced .board-plane { container: felt / size; }
+.play.enhanced :is(.board-center, .river) {
+  --dial: clamp(68px, 23cqh, 132px);
+  --across: 6;
+  --along: 6;
+  --face: min(5.4cqw, 8.5cqh, 52px);
+  --row-gap: clamp(.6px, .2cqh, 1.5px);
+}
+.play.enhanced .board-center--dial { --dial-size: var(--dial); }
+.play.enhanced .board-center .wall-count { font-size: clamp(1rem, 4.7cqh, 1.7rem); }
+.enhanced .wall--far { top: 12%; }
+.enhanced .wall--near { top: 93%; }
+.enhanced .backs--far { top: 4%; }
+.play.enhanced .river {
+  --river-columns: var(--across);
+  --distance: calc(var(--dial) / 2 + max(4px, 1cqh));
+  --rows: max(2, round(up, calc(var(--tiles, 0) / var(--river-columns)), 1));
+  --room: calc(33.5cqh - var(--distance));
+  --river-size: min(var(--face), calc((var(--room) / var(--rows) - var(--row-gap)) * .8));
+  top: 50%; left: 50%; width: max-content; gap: var(--row-gap);
+  grid-template-columns: repeat(var(--river-columns), var(--river-size));
+  transform-origin: 50% 0;
+  transform: translate(-50%, calc(var(--discard-rise) * tan(var(--table-tilt, 28deg))))
+    rotate(var(--turn, 0deg)) translateY(var(--distance));
+}
+.play.enhanced .river--far { --turn: 180deg; }
+.play.enhanced .river--left { --turn: 90deg; }
+.play.enhanced .river--right { --turn: -90deg; }
+.play.enhanced :is(.river--left, .river--right) {
+  --river-columns: var(--along);
+  --distance: max(calc(var(--dial) / 2 + var(--offer-space, 18px)), calc((var(--face) + var(--row-gap)) * var(--across) / 2 + 5px));
+  --room: calc(34cqw - var(--distance));
+  --river-size: min(1.09 * var(--face), calc((var(--room) / var(--rows) - var(--row-gap)) * .8));
+}
+/* Keep both public Kong faces between the rivers. Phone claim buttons have their own panel. */
+@container felt (width >= 380px) {
+  .play.enhanced .board-plane:has(.board-center > .kong-discards:not([hidden])) .river { --offer-space: 56px; }
+  .play.enhanced .board-center:has(> .kong-discards:not([hidden])) { left: calc(50% - 49px); }
+}
+@container felt (height < 200px) {
+  .play.enhanced .board-center > .kong-discards {
+    padding: 0 3px; gap: 0;
+    .kong-title { font-size: 10px; }
+    .tile-target { height: 38px; }
+  }
+}
+@container felt (width < 380px) {
+  .play.enhanced .board-center:has(> .kong-discards:not([hidden])) {
+    grid-template-columns: 1fr 1fr; gap: 0; width: 86px; height: auto; z-index: 1;
+    border-radius: 7px; background: #1b3229; box-shadow: 0 0 0 1px #a68b60;
+    .hall-dial-plate { visibility: hidden; }
+    .table-caption, .center-wall { font-size: 8px; padding-bottom: 2px; }
+    .wall-count { font-size: 10px; }
+    .kong-discards { position: static; transform: none; grid-area: 1 / 1 / 2 / 3; padding: 2px; border: 0; gap: 1px; }
+    .kong-title { font-size: 10px; }
+    .tile-target { height: 38px; }
+  }
+}
+.play.enhanced .river-tile { width: 100%; max-width: none; --tile-inset: .25px; }
+.play.enhanced .river-tile > .tile-target {
+  isolation: auto;
+  --upper: #e6d8b9;
+  --lower: #398778;
+  box-shadow: 0 2px 4px #071b18ba;
+}
+.play.enhanced .river .tile-face {
+  overflow: hidden; border: 0; border-radius: clamp(1.5px, .55cqh, 4px);
+  background: linear-gradient(145deg, #fffef6 18%, #fff9ea 68%, #f3e7ce);
+  box-shadow: inset 0 0 0 .6px #b8a987, inset 1px 1px #fff;
+}
+.play.enhanced .river .tile-art { width: 100%; height: 100%; filter: contrast(1.15) saturate(1.22); }
+.play.enhanced .river .river-tile.last-discard .tile-face {
+  z-index: 2; background: #d8fffa; outline: 2px solid #89f9ef;
+  box-shadow: inset 0 0 0 1px #259a96, 0 0 0 3px #124b4f, 0 0 12px 3px #43f2d8ae;
+}
+
+@media (max-width: 630px) and (orientation: portrait) {
+  .play.enhanced .board-stage { --plane-inset: 7% 4% 9%; --table-tilt: 22deg; }
+  .play.enhanced:has(.local-melds[hidden]) .board-stage {
+    --reserve: 398px;
+    height: clamp(242px, calc(100dvh - var(--safe-t) - var(--safe-b) - var(--reserve)), min(110vw, 485px));
+  }
+  @media (max-width: 369px) {
+    .play.enhanced:has(.local-melds[hidden]) .board-stage { --reserve: 458px; }
+  }
+}
+
+@container stage (width < 810px) {
+  .play.enhanced .board-stage :is(.seat-label--left, .seat-label--right) {
+    max-inline-size: 18%;
+  }
+  .play.enhanced .seat-actor[data-place="near"] { --actor-x: max(17%, 13% + 24px); --actor-y: 84%; }
+  .play.enhanced .seat-actor[data-place="far"] { --actor-x: min(83%, 87% - 24px); --actor-y: 19%; }
+}
+
+@media (orientation: landscape) and (max-height: 520px) and (min-width: 630px) {
+  .play.enhanced .board-stage { --plane-inset: 1% 5% 5%; --table-tilt: 27deg; }
+}
+
+@container felt (width < 660px) {
+  .play.enhanced .river { --room: calc(35cqh - var(--distance)); }
+  .play.enhanced :is(.river--left, .river--right) { --room: calc(31cqw - var(--distance)); }
+  .play.enhanced :is(.river--left, .river--right):has(> :nth-child(13)) { --along: 7; }
+  .play.enhanced .center-trigger { left: calc(100% + 2px); }
+}
+@container stage (width < 810px) or ((height < 310px) and (aspect-ratio > 1.95)) {
+  .play.enhanced .board-stage > :is(.seat-label--left, .seat-label--right) .seat-inspect {
+    display: grid; gap: 1px; justify-items: center; text-align: center;
+    grid-template-columns: minmax(0, 1fr);
+    > :is(.seat-wind, .seat-inspect-mark) { display: none; }
+    .seat-label-text { max-width: 100%; }
+    .seat-ledger { display: flex; align-items: center; gap: 3px; }
+  }
+}
+@container stage ((height < 310px) and (aspect-ratio > 1.95)) or (height < 200px) {
+  .play.enhanced .board-stage > .exposed-trigger { inline-size: min(14%, 76px); }
+  .play.enhanced:not(:has(.exposed-panel:not([hidden]))) .board-stage > .seat-label--far {
+    left: calc(min(14%, 76px) + 3px); max-inline-size: 12%; transform: none;
+  }
+  .play.enhanced:not(:has(.exposed-panel:not([hidden]))) .board-stage > .seat-label--near {
+    left: auto; right: 14%; max-inline-size: max(46px, 12%); transform: none;
+  }
+  .play.enhanced .board-stage > .seat-label .seat-inspect {
+    display: grid; gap: 1px; justify-items: center; text-align: center; padding-inline: 2px;
+    grid-template-columns: minmax(0, 1fr);
+    > :is(.seat-wind, .seat-inspect-mark) { display: none; }
+    .seat-label-text { max-width: 100%; }
+    .seat-ledger { display: flex; align-items: center; gap: 3px; }
+  }
+  .play.enhanced .seat-cast:not(.seat-portraits) .seat-actor { --actor-size: clamp(50px, 13.5cqw, 92px); }
+  .play.enhanced .seat-actor[data-place="near"] { --actor-x: 18%; --actor-y: 82%; }
+  .play.enhanced .seat-actor[data-place="far"] { --actor-x: 82%; --actor-y: 18%; }
+  .play.enhanced .seat-actor[data-place="left"] { --actor-x: 18%; --actor-y: 43%; }
+  .play.enhanced .seat-actor[data-place="right"] { --actor-x: 91%; --actor-y: 78%; }
+}
+@container stage (width < 410px) and (height < 200px) {
+  .play.enhanced .board-stage > .exposed-trigger { inline-size: 54px; font-size: .65rem; }
+  .play.enhanced:not(:has(.exposed-panel:not([hidden]))) .board-stage > .seat-label--far {
+    left: 57px; max-inline-size: 47px;
+  }
+}
+/* With the rack alongside the board, keep the four inspector buttons on the outer rails. */
+@container stage (width < 360px) and (height < 200px) {
+  .play.enhanced:not(:has(.exposed-panel:not([hidden]))) .board-stage {
+    > .exposed-trigger { top: -4px; inline-size: 48px; }
+    > .seat-label { inline-size: 48px; max-inline-size: none; }
+    > .seat-label--left { top: 50%; transform: translateY(-50%); }
+    > .seat-label--near { left: 0; right: auto; bottom: -4px; }
+    > .seat-label--far { left: auto; right: 0; }
+    > .seat-label--right { top: auto; bottom: 0; }
+  }
+  .play.enhanced .board-stage .seat-cast .seat-actor { --actor-size: clamp(28px, 36cqw - 65px, 50px); }
+  .play.enhanced .seat-actor:is([data-place="left"], [data-place="near"]) { --actor-x: calc(48px + var(--actor-size) / 2); }
+  .play.enhanced .seat-actor:is([data-place="far"], [data-place="right"]) { --actor-x: calc(100% - 48px - var(--actor-size) / 2); }
+  .play.enhanced .seat-actor[data-place="left"] { --actor-y: 18%; }
+  .play.enhanced .seat-actor[data-place="right"] { --actor-y: 82%; }
+}
+@container felt ((height < 245px) and (aspect-ratio > 1.95)) or (height < 172px) {
+  .play.enhanced .board-center, .play.enhanced .river {
+    --dial: clamp(48px, 32cqh, 76px);
+    --face: min(3.5cqw, 9.8cqh);
+    --across: 10;
+    --along: 7;
+    --rows: max(1, round(up, calc(var(--tiles) / var(--river-columns)), 1));
+  }
+  .play.enhanced :is(.river--left, .river--right) { --river-size: min(var(--face), calc((var(--room) / var(--rows) - var(--row-gap)) * .8)); }
+  .play.enhanced :is(.river--near, .river--far) { --distance: calc(var(--dial) / 2 + 2px); }
+  .play.enhanced .board-center .table-caption { font-size: 7px; }
+  .play.enhanced .board-center .center-wall { font-size: 8px; }
+  .play.enhanced .board-center .wall-count { font-size: 14px; }
+}
+@container felt (width < 316px) and (height < 172px) {
+  .play.enhanced :is(.board-center, .river) {
+    --dial: clamp(42px, 30cqh, 48px);
+    --face: 3cqw;
+    --across: 8;
+  }
+  .play.enhanced :is(.river--near, .river--far) { --room: calc(39cqh - var(--distance)); }
+  .play.enhanced :is(.river--right, .river--left) { --room: max(17px, 24cqw - var(--distance)); }
+  .play.enhanced :is(.wall, .backs) { --lane-length: 6px; }
+  .play.enhanced .wall--near { top: 96%; }
+  .play.enhanced .wall--far { top: 10%; }
+  .play.enhanced .board-center .hall-dial-wind { font-size: 7px; }
+  .play.enhanced .board-center .wall-count { font-size: 11px; }
+  .play.enhanced .board-center .table-caption { font-size: 6px; }
+}

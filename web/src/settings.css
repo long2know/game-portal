@@ -1,0 +1,12 @@
+.table-look {
+  display: grid; gap: 8px; min-width: 0; margin: 0; padding: 8px 12px 12px;
+  background: var(--well); border: 1px solid var(--line); border-radius: 10px;
+}
+.table-look legend { padding: 0 5px; color: var(--gold); font-weight: 700; }
+.table-look .row-actions:has(img[hidden]) { display: none; }
+.table-look img { width: min(100%, 224px); border-radius: 6px; }
+.table-look :is(.check, .field):has(:disabled) { color: var(--muted); cursor: default; }
+.portrait-picker { min-width: 0; }
+.portrait-picker summary { padding-block: 11px; color: var(--jade); cursor: pointer; }
+.portrait-picker .field { margin-block: 6px; }
+.portrait-picker .note:empty { display: none; }

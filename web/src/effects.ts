@@ -1,10 +1,12 @@
 import "./effects.css";
-import { el, svg } from "./dom";
+import handArt from "./discard-hand.svg?raw";
+import { el, places, svg } from "./dom";
 import type { Face, Meld } from "./protocol";
 import { tileFace } from "./tile";
 
 type Point = { x: number; y: number };
 type Flight = "deal" | "draw" | "discard";
+type Place = typeof places[number];
 type Stamp = Meld["kind"] | "reveal" | "win";
 
 const ink: Record<Stamp, { label: string; path: string }> = {
@@ -71,6 +73,7 @@ export class TableEffects {
 
   flight(
     layer: DOMRect, kind: Flight, from: Point, to: Point, face: Face | null, delay = 0, landing?: Element,
+    hand?: Place,
   ): void {
     const node = el("span", `effect-flight effect-flight--${kind}`, tileFace(face));
     node.style.setProperty("--trail-turn", `${Math.atan2(to.y - from.y, to.x - from.x)}rad`);
@@ -80,6 +83,42 @@ export class TableEffects {
     const curl = (kind === "discard" ? 1 : -1) * clamp(distance * .13, 9, 24);
     const at = (t: number, lift: number, turn: number, scale: number) =>
       `translate(${(to.x - from.x) * t + curl * lift}px,${(to.y - from.y) * t - hop * lift}px) translate(-50%,-50%) rotate(${turn}deg) scale(${scale})`;
+    if (hand && landing) {
+      const sleeve = el("span", "effect-hand");
+      sleeve.dataset.place = hand;
+      sleeve.innerHTML = handArt;
+      node.classList.add("in-hand");
+      this.anchor(sleeve, from, layer);
+      const angle = -90 * places.indexOf(hand);
+      // Carry the same tile to contact, then let only the wrist retreat toward its seat.
+      const reach = [
+        { time: 0, transform: at(0, 0, angle - 10, .84), opacity: 0 },
+        { time: 60, transform: at(.19, .3, angle - 7, .96), opacity: 1 },
+        { time: 150, transform: at(.68, .46, angle + 4, 1.04), opacity: 1, easing: "ease-out" },
+        { time: 245, transform: at(1, 0, angle, .96), opacity: 1 },
+      ];
+      const carry = (duration: number) => reach.map(({ time, ...frame }) => ({ ...frame, offset: time / duration }));
+      this.play(node, [...carry(340), { transform: at(1, 0, angle, .68), opacity: 0, offset: .81 },
+        { transform: at(1, 0, angle, .68), opacity: 0 }], 340);
+      this.play(sleeve, [...carry(480), { transform: at(.98, .03, angle + 2, 1), opacity: 1, offset: .61, easing: "ease-in" },
+        { transform: at(.38, .3, angle - 6, 1.07), opacity: 1, offset: .86 },
+        { transform: at(-.12, .08, angle - 10, 1.1), opacity: 0 }], 480);
+      for (const finger of sleeve.querySelectorAll<SVGGElement>("[data-finger]")) {
+        const spread = Number(finger.dataset.finger);
+        const grip = `rotate(${-spread}deg) scaleY(.68)`;
+        this.play(finger, [
+          { transform: grip }, { transform: grip, offset: .33 },
+          { transform: `rotate(${spread}deg) scaleY(1.04)`, offset: .59 },
+          { transform: "none" },
+        ], 480, 0, false);
+      }
+      this.play(landing, [
+        { opacity: 0, filter: "brightness(1)", offset: 0 }, { opacity: 0, offset: .64 },
+        { opacity: 1, filter: "brightness(1.24)", offset: .72 }, { opacity: 1, filter: "brightness(1)" },
+      ], 340, 0, false);
+      this.impact(layer, to, kind, 245);
+      return;
+    }
     const duration = kind === "deal" ? 410 : kind === "draw" ? 390 : 340;
     this.play(node, [
       { transform: at(0, 0, -17, .7), opacity: 0, easing: "ease-out" },

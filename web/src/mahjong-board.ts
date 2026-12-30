@@ -78,6 +78,7 @@ function updateLane(
   text(lane.score, total);
   lane.plate.title = `${isDealer ? "Dealer" : direction}${presence} · ${game.concealedCount} concealed · Table total: ${total} · Match total: ${game.total}`;
   lane.river.setAttribute("aria-label", `${direction} discards, oldest first`);
+  if (lane.inspect) lane.river.style.setProperty("--tiles", String(game.discards.length));
   blocks(lane.wall, wall);
   blocks(lane.backs, own ? 0 : game.concealedCount);
   if (!own) setMelds(lane.melds, publicMelds(game.melds), dealer);

@@ -1,5 +1,6 @@
 import "./phone-claims.css";
 import "./kong.css";
+import "./enhanced-table.css";
 import type { ActorMoment, CastPose, SeatCast } from "./actors";
 import { button, el, places, reconcile, text, wind } from "./dom";
 import { center, seatSpot, TableEffects } from "./effects";
@@ -10,6 +11,7 @@ import { canManageMatch, isTwoTileKongProfile, rulesProfile, tableScore } from "
 import { meldKey, meldNames, setMelds } from "./melds";
 import { MeldViewer } from "./meld-viewer";
 import type { Game, GameSeat, Meld, Option, OptionKind, RoomSeat, Seat, Snapshot, Tile } from "./protocol";
+import { tableLook } from "./table-look";
 import { faceName, tileFace, tileLabel } from "./tile";
 
 const optionNames: Record<OptionKind, string> = {
@@ -135,6 +137,7 @@ export class TableView {
   private options: Option[] = [];
 
   constructor(private readonly hooks: TableHooks) {
+    this.applyLook();
     this.root.setAttribute("aria-label", "Mahjong table");
     this.root.tabIndex = -1;
     this.stage.prepend(this.exposed.trigger);
@@ -238,12 +241,24 @@ export class TableView {
       !matchMedia(reducedMotionQuery).matches;
   }
 
+  applyLook(): void {
+    const { classic, hand, usePortraits, portraits } = tableLook();
+    const enhanced = !classic;
+    if (this.root.classList.contains("enhanced") !== enhanced || !hand && this.effects.root.querySelector(".effect-hand")) {
+      this.effects.clear();
+    }
+    this.root.classList.toggle("enhanced", enhanced);
+    this.#cast?.setPortraits(enhanced && usePortraits ? portraits : undefined);
+    if (this.#discardLook?.isConnected) this.#cast?.lookAt(this.#discardLook);
+  }
+
   async #loadCast(): Promise<void> {
     const layer = el("div", "seat-cast");
     try {
       const { SeatCast } = await import("./actors");
       layer.setAttribute("aria-hidden", "true");
       const cast = this.#cast = new SeatCast(layer, this.board.center);
+      this.applyLook();
       const actors = Array.from(layer.querySelectorAll<SVGSVGElement>("[data-actor-seat]"));
       this.stage.addEventListener("click", event => {
         // The illustration stays pointer-transparent so it cannot intercept a real control.
@@ -507,7 +522,10 @@ export class TableView {
         const from = (own ? discardOrigin : undefined) ?? center(lane.label);
         const to = center(target);
         moments.push({ seat, gesture: "discard", target });
-        render.push(() => this.effects.flight(surface, "discard", from, to, face, 0, target.querySelector(".tile-face") ?? undefined));
+        const look = tableLook();
+        const place = !look.classic && look.hand ? places[(seat - self.seat + 4) % 4] : undefined;
+        render.push(() => this.effects.flight(surface, "discard", from, to, face, 0,
+          target.querySelector(".tile-face") ?? undefined, place));
       }
       for (const { lane, seat, kind } of calls) {
         const spot = seatSpot(stage, lane.label);

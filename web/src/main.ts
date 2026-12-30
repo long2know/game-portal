@@ -15,6 +15,7 @@ import { HomeScreen, WaitingRoom, iconButton } from "./screens";
 import { errorMessage, TableSession } from "./session";
 import type { Connection } from "./session";
 import type { TableCue, TableView } from "./table";
+import { saveTableLook, type TableLook } from "./table-look";
 
 const connectionText: Record<Connection, string> = {
   connecting: "Connecting", syncing: "Syncing", online: "Online", offline: "Offline",
@@ -449,13 +450,13 @@ class LanternTable {
         } : undefined,
         leave: payload => this.command({ op: "leaveRoom", payload }),
         releasingSeat: () => this.session.releasingSeat,
-        save: (name, prefs, form, control, choices) => void this.saveSettings(name, prefs, form, control, choices),
+        save: (name, prefs, form, control, look, choices) => void this.saveSettings(name, prefs, form, control, look, choices),
       });
     } catch { this.showNotice("Settings couldn’t load. Please try again."); }
   }
 
   private async saveSettings(name: string, preferences: Preferences, form: HTMLElement, save: HTMLButtonElement,
-    choices?: AudioChoices): Promise<void> {
+    look: TableLook, choices?: AudioChoices): Promise<void> {
     if (this.profileBusy) return;
     this.profileBusy = true;
     save.disabled = true;
@@ -464,11 +465,15 @@ class LanternTable {
     try {
       const guest = await api.profile({ displayName: name, preferences });
       const remembered = !choices || this.audio.saveChoices(choices);
+      const savedLook = saveTableLook(look);
+      this.table?.applyLook();
       this.setGuest(guest);
       if (fromPortal) {
         try { localStorage.setItem(`${appPath}court-music`, preferences.music ? "on" : "off"); } catch { /* Optional. */ }
       }
-      if (form.isConnected) this.modal.message(remembered ? "Settings saved." : "Settings saved. This browser can’t remember the audio choices after you leave.");
+      const local = !remembered && !savedLook ? "audio and table" : !remembered ? "audio" : "table";
+      if (form.isConnected) this.modal.message(remembered && savedLook ? "Settings saved." :
+        `Settings saved. This browser can’t remember the ${local} choices after you leave.`);
     } catch (error) {
       if (form.isConnected) this.modal.message(error instanceof HttpError ? errorMessage(error.code) : "Couldn’t save settings. Please try again.");
     } finally {

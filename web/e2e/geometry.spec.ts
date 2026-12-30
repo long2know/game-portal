@@ -190,6 +190,25 @@ test("projected plane and real lane taps survive orientation and inset padding",
   await writeFile(testInfo.outputPath("plane-geometry.json"), JSON.stringify({ ...landscape, compact, dealer }, null, 2));
 });
 
+test("compact four-Kong discards stay clear of the characters and seat labels", async ({ page }) => {
+  await page.setViewportSize({ width: 667, height: 320 });
+  await page.goto(`${fixture}?feedback&insets&kongs`);
+  await expect(page.locator(".seat-actor")).toHaveCount(4);
+  await page.evaluate(() => (window as FeedbackWindow).feedbackFixture.paint("discard", false));
+  const marks = page.locator(".river .tile-art");
+  await expect(marks).toHaveCount(37);
+  const covered = await marks.evaluateAll(tiles => {
+    const obstacles = [...document.querySelectorAll(".seat-actor, .seat-label, .board-center")]
+      .map(node => node.getBoundingClientRect());
+    return tiles.filter(tile => {
+      const rect = tile.getBoundingClientRect();
+      const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+      return obstacles.some(box => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom);
+    }).map(tile => tile.closest(".river")!.getAttribute("aria-label"));
+  });
+  expect(covered).toEqual([]);
+});
+
 test("wrapped discard confirmation does not move the compact rack", async ({ page }) => {
   await page.setViewportSize({ width: 740, height: 320 });
   await page.goto(`${fixture}?insets&dealer`);

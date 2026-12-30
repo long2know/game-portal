@@ -37,6 +37,19 @@
   background: linear-gradient(90deg, transparent, var(--color) 61%, var(--light));
 }
 .effect-flight .tile-face { inset: 0 1px 2px 0; border-radius: 6px; }
+.effect-flight.in-hand {
+  width: clamp(20px, min(6vw, 5.6vh), 49px); height: auto; aspect-ratio: 4 / 5;
+  border: 0; background: #327f73; border-radius: 4px;
+  box-shadow: 0 4px #215349, 0 8px 9px #10251d69;
+}
+.effect-flight.in-hand::before { content: none; }
+.effect-hand { position: absolute; width: 0; height: 0; pointer-events: none; }
+.effect-hand svg {
+  position: absolute; width: clamp(77px, min(24vw, 21vh), 176px); height: auto;
+  transform: translate(-50%, -1.5%); filter: drop-shadow(2px 6px 5px #0b151b66);
+}
+.effect-hand [data-finger] { transform-box: fill-box; transform-origin: center bottom; }
+.enhanced .effect-impact.effect-flight--discard { --light: #effff6; --color: #4ddcca; }
 .effect-impact {
   position: absolute;
   width: 33px;

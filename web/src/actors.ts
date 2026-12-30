@@ -323,6 +323,14 @@ export class SeatCast {
     root.replaceChildren(...this.actors.map(actor => actor.root));
   }
 
+  setPortraits(strip?: string): void {
+    this.root.classList.toggle("seat-portraits", !!strip);
+    this.actors.forEach(({ root }, seat) => {
+      root.style.backgroundImage = strip ? `url("${strip}")` : "";
+      root.style.backgroundPosition = strip ? `${seat * 100 / 3}% center` : "";
+    });
+  }
+
   setIdle(allowed: boolean, restart = false): void {
     this.root.toggleAttribute("data-idling", allowed);
     if (allowed && restart) {

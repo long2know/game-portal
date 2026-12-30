@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 190 720">
+  <defs>
+    <linearGradient id="hand-silk">
+      <stop stop-color="#102e34"/><stop offset=".26" stop-color="#285a60"/>
+      <stop offset=".63" stop-color="#337975"/><stop offset=".9" stop-color="#19494b"/><stop offset="1" stop-color="#102d37"/>
+    </linearGradient>
+    <linearGradient id="hand-cuff">
+      <stop stop-color="#966039"/><stop offset=".32" stop-color="#ffdb91"/>
+      <stop offset=".65" stop-color="#fff1bd"/><stop offset="1" stop-color="#b78046"/>
+    </linearGradient>
+    <linearGradient id="hand-light" x1="0" x2="1" y1=".35" y2=".1">
+      <stop stop-color="#d88e77"/><stop offset=".16" stop-color="#f6bca1"/>
+      <stop offset=".47" stop-color="#ffdac1"/><stop offset=".8" stop-color="#ffe5cf"/><stop offset="1" stop-color="#efb198"/>
+    </linearGradient>
+    <pattern id="hand-stitch" width="42" height="42" patternUnits="userSpaceOnUse" patternTransform="rotate(-7)">
+      <path d="m0 21 21-21 21 21-21 21ZM12 21l9-9 9 9-9 9Z" fill="none" stroke="#99ddd0" stroke-width="1.2" opacity=".25"/>
+      <path d="m21 16 3 5-3 5-3-5Z" fill="#f1d19a" opacity=".35"/>
+    </pattern>
+  </defs>
+  <g fill="url(#hand-light)" stroke="#98584e" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round">
+    <g data-finger="6">
+      <path d="M133 112q6-22 12-39l9-24q5-10 12-8 7 2 5 13l-9 32-8 34Z"/>
+      <path d="M155 52q4-13 11-9 5 2 0 13l-3 2-8-3Z" fill="#f9c6bb" stroke="#d68e83"/>
+      <path d="m148 78 7 1" fill="none" stroke="#df9f89"/>
+    </g>
+    <g data-finger="3">
+      <path d="m107 92 9-45 7-24q3-10 12-9t9 13l-5 34q0 20-4 43Z"/>
+      <path d="M125 28q1-12 9-11 8 0 6 12l-4 4-10-2Z" fill="#ffd1c6" stroke="#dc948c"/>
+      <path d="m132 19 4 1" fill="none" stroke="#fff4df" stroke-width="2"/>
+      <path d="m120 57 9-1m-7 4h5" fill="none" stroke="#df9f89"/>
+    </g>
+    <g data-finger="-1">
+      <path d="M78 96q3-21 3-46l2-33Q84 4 94 4q10 0 11 13l2 32 3 44Z"/>
+      <path d="M86 18Q86 7 94 7t8 12l-3 4H88Z" fill="#ffd6ca" stroke="#dc948c"/>
+      <path d="m91 10 6-1" fill="none" stroke="#fff4df" stroke-width="2"/>
+      <path d="M86 48q4-2 10-1m-8 4h6" fill="none" stroke="#df9f89"/>
+    </g>
+    <g data-finger="-5">
+      <path d="M47 99Q48 78 46 60l-2-31q0-12 10-13 9-1 12 11l6 31 6 35Z"/>
+      <path d="M47 30q-1-11 7-11 7-1 9 11l-2 4-12 1Z" fill="#ffd1c6" stroke="#dc948c"/>
+      <path d="m51 23 6-1" fill="none" stroke="#fff4df" stroke-width="2"/>
+      <path d="m51 59 10-3m-8 6 6-2" fill="none" stroke="#df9f89"/>
+    </g>
+    <path d="M58 107Q38 104 28 88L14 73Q3 70 5 84q2 9 15 23l21 32q8 12 25 23Z"/>
+    <path d="M9 77q6-1 12 10l-6 4q-8-8-6-14Z" fill="#ffd1c6" stroke="#dc948c"/>
+    <path d="M47 90q9-10 23-7 10-7 23-5 13-3 26 4 9-3 21 7l15 14c5 20-8 50-10 70l5 58-85 4 2-54q0-14-12-28l-16-26Z" stroke="none"/>
+    <path d="M47 87q0 11-5 16m30-21 4 7m30-11-1 7m32 1-4 8m21 12c4 19-9 49-9 67l5 58-85 4 2-54q0-14-12-28" fill="none"/>
+    <path d="M33 111q27 15 44 51l5 15 46-2-54 11-8-15q-8-14-18-25Z" fill="#d28275" opacity=".44" stroke="none"/>
+    <path d="M84 94q9 10 14 35m27-34-9 34" fill="none" stroke="#fff5df" stroke-width="4" opacity=".5"/>
+    <path d="M53 188q35 8 103-11l4 17q-62 21-110 12Z" fill="#f6e8cc" stroke="#886148"/>
+    <path d="M42 198q61 10 124-12l24 534H1Z" fill="url(#hand-silk)" stroke="#173237" stroke-width="3"/>
+    <path d="M42 198q61 10 124-12l24 534H1Z" fill="url(#hand-stitch)" stroke="none"/>
+    <path d="M42 198q61 10 124-12l1 11q-72 22-126 12Zm-2 19q58 8 127-13v4q-67 22-127 13Z" fill="url(#hand-cuff)" stroke="#6d4837"/>
+    <path d="m104 194 17 12-13 19-17-13Z" fill="url(#hand-cuff)" stroke="#775139"/>
+    <path d="m105 200 10 7-8 11-10-7Z" fill="#4bc7a9" stroke="#215553"/>
+    <path d="M44 231q12 51 1 232l-33 239Zm112-13q-20 106 29 456l-9-328Z" fill="#0e2936" opacity=".42" stroke="none"/>
+  </g>
+</svg>
