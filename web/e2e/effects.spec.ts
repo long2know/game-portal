@@ -512,6 +512,12 @@ for (const [width, height, faces, label] of [
       const panel = (await discards.boundingBox())!;
       const right = (await page.locator(".river--right").boundingBox())!;
       expect(panel.x + panel.width).toBeLessThan(right.x);
+      // Exercise the wider title metrics seen on the Linux runner.
+      await page.addStyleTag({ content: ".kong-discards .kong-title { letter-spacing: .12em; }" });
+      for (const item of [discards, discards.locator(".kong-title")]) {
+        const box = (await item.boundingBox())!;
+        expect(box.x + box.width).toBeLessThan(right.x);
+      }
     }
     const river = page.locator(".river--left .last-discard");
     await expect(river).toHaveCount(2);

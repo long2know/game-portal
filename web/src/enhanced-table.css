@@ -35,6 +35,7 @@
   --river-size: min(1.09 * var(--face), calc((var(--room) / var(--rows) - var(--row-gap)) * .8));
 }
 /* Keep both public Kong faces between the rivers. Phone claim buttons have their own panel. */
+.play.enhanced .board-center > .kong-discards { max-width: 92px; white-space: normal; }
 @container felt (width >= 380px) {
   .play.enhanced .board-plane:has(.board-center > .kong-discards:not([hidden])) .river { --offer-space: 56px; }
   .play.enhanced .board-center:has(> .kong-discards:not([hidden])) { left: calc(50% - 49px); }
